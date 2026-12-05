@@ -1191,6 +1191,8 @@ impl ApprovedWeeks {
 /// 1. Every required workday has either an approved entry, is a holiday, covered
 ///    by an approved absence, or is before the user's start date.
 /// 2. NO day in the week has any unapproved entry (draft, submitted, rejected).
+/// 3. NO working day in the week is covered by an absence request still
+///    waiting for a decision (see [`days_awaiting_absence_decision`]).
 ///
 /// Unlike a plain "everything up to this date counts" cutoff, each week is
 /// judged independently: a rejected or still-open week never gets folded into
@@ -1250,6 +1252,15 @@ pub async fn approved_weeks(
     let unapproved_dates = reports_db
         .unapproved_entry_dates_in_range(user_id, history_from, history_to)
         .await?;
+    let undecided_absence_rows = reports_db
+        .undecided_absence_ranges_in_period(user_id, history_from, history_to)
+        .await?;
+    let undecided_absence_days = days_awaiting_absence_decision(
+        &undecided_absence_rows,
+        &category_flags,
+        history_from,
+        history_to,
+    );
 
     // Walk every elapsed week from the user's first week through the most
     // recent one, deciding approval independently for each. (`history_from`
@@ -1265,7 +1276,24 @@ pub async fn approved_weeks(
             let day = current_monday + Days::new(d);
             unapproved_dates.contains(&day)
         });
+        // An absence request nobody has decided yet leaves its week open, just
+        // like a submitted entry does. Approving a vacation request takes the
+        // day's target away, approving a cancellation brings it back, so the
+        // week's figure is not known before the decision. Counting the week
+        // anyway charged the requested day's full target against zero hours:
+        // the balance showed a deficit that vanished the moment the request
+        // was approved. A request on a day without a target (a day the
+        // contract does not work, a public holiday, a day before the start
+        // date) changes nothing, so it holds nothing back.
+        let week_awaits_absence_decision = (0..7i64).any(|d| {
+            let day = current_monday + Days::new(d);
+            undecided_absence_days.contains(&day)
+                && day >= user_start_date
+                && schedule_history.on(day).covers(day)
+                && !holiday_set.contains(&day)
+        });
         if !week_has_unapproved
+            && !week_awaits_absence_decision
             && week_is_accounted_for(
                 current_monday,
                 &holiday_set,
@@ -2073,6 +2101,30 @@ pub fn expand_absence_date_set(
     set
 }
 
+/// The days in `[from, to]` covered by an absence request still waiting for a
+/// decision, as far as that decision changes their target.
+///
+/// A flextime-cost category keeps the day's target whether the request is
+/// approved or not: the day off is paid for out of the balance either way. Its
+/// request therefore changes nothing the balance shows and is left out.
+/// Holding its week back would also hide the hours worked on the other days of
+/// that week, which are exactly what the request is meant to be paid from: the
+/// floor check run when the request is approved would no longer see them and
+/// could refuse a day off the person has in fact earned.
+fn days_awaiting_absence_decision(
+    undecided_ranges: &[(Date, Date, String)],
+    category_flags: &AbsenceCategoryFlags,
+    from: Date,
+    to: Date,
+) -> std::collections::HashSet<Date> {
+    let target_changing_ranges: Vec<(Date, Date, String)> = undecided_ranges
+        .iter()
+        .filter(|(_, _, kind)| absence_removes_target(category_flags, kind))
+        .cloned()
+        .collect();
+    expand_absence_date_set(&target_changing_ranges, from, to, category_flags)
+}
+
 /// Sorts category totals descending by minutes, then ascending by name.
 pub fn sort_categories_desc(cats: &mut [CategoryTotal]) {
     cats.sort_by(|a, b| {
@@ -2461,7 +2513,7 @@ async fn bookings_handed_in(
 }
 
 /// How many weeks of `[from, to]` the user has handed in, and how many weeks
-/// the period covers at all.
+/// of the period asked them to hand something in at all.
 ///
 /// Weeks are counted whole. A period that starts on a Wednesday still stands or
 /// falls with that entire calendar week (`judged` says whether the days it is
@@ -2471,6 +2523,9 @@ async fn bookings_handed_in(
 /// cannot be missing, and neither can the one still being worked before its
 /// Friday. Handing it in early is still possible; it simply joins the count on
 /// Friday as already handed in.
+///
+/// A week whose judged days asked nothing of the person is not counted at all
+/// (see [`week_asks_for_submission`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn weeks_submission_counts(
     pool: &crate::db::DatabasePool,
@@ -2498,7 +2553,22 @@ pub async fn weeks_submission_counts(
     // completeness is shown: they cannot book on a day a pending request covers.
     let (holiday_set, absent_days, submitted_dates, incomplete_dates, schedule_history) =
         load_week_check_data(pool, user_id, &week_mondays, true).await?;
-    let submitted = week_mondays
+    let counted_mondays: Vec<Date> = week_mondays
+        .into_iter()
+        .filter(|monday| {
+            week_asks_for_submission(
+                *monday,
+                &holiday_set,
+                &absent_days,
+                &submitted_dates,
+                &incomplete_dates,
+                user_start_date,
+                &schedule_history,
+                judged,
+            )
+        })
+        .collect();
+    let submitted = counted_mondays
         .iter()
         .filter(|monday| {
             check_weeks_all_submitted(
@@ -2513,7 +2583,44 @@ pub async fn weeks_submission_counts(
             )
         })
         .count();
-    Ok((submitted as i64, week_mondays.len() as i64))
+    Ok((submitted as i64, counted_mondays.len() as i64))
+}
+
+/// Whether the judged days of a week asked the person to hand anything in: a
+/// working day of their contract, on or after their start date, that no public
+/// holiday or absence excuses — or a booking of any status, because a booking
+/// has to be handed in whatever day it lies on.
+///
+/// A week that asked nothing cannot be missing, and it cannot be handed in
+/// either, so the Submissions tile leaves it out of both numbers. Counting it
+/// read as a week handed in: a month that begins on a Saturday counted the week
+/// before it, whose judged part is two weekend days, and a part-timer who had
+/// handed in nothing at all read "1 of 6 weeks". A week the person was away
+/// for, or one whose only working day in the month is a public holiday, is the
+/// same case. Bookings keep a week in the count so the tile never reads "all handed
+/// in" while a draft on a day off still waits; the month report's own verdict
+/// (`check_weeks_all_submitted`) already counts that draft as missing.
+#[allow(clippy::too_many_arguments)]
+fn week_asks_for_submission(
+    week_monday: Date,
+    holiday_set: &std::collections::HashSet<Date>,
+    absent_days: &std::collections::HashSet<Date>,
+    submitted_dates: &std::collections::HashSet<Date>,
+    incomplete_dates: &std::collections::HashSet<Date>,
+    user_start_date: Date,
+    history: &crate::time_calc::WorkScheduleHistory,
+    judged: JudgedDays,
+) -> bool {
+    (0..7i64)
+        .map(|d| week_monday + Days::new(d))
+        .filter(|day| *day >= user_start_date && day_is_judged(*day, judged))
+        .any(|day| {
+            submitted_dates.contains(&day)
+                || incomplete_dates.contains(&day)
+                || (history.on(day).covers(day)
+                    && !holiday_set.contains(&day)
+                    && !absent_days.contains(&day))
+        })
 }
 
 /// The weeks of a month a user has not handed in, judged only on the days that
@@ -3429,6 +3536,140 @@ mod tests {
                 None,
             ));
         }
+    }
+
+    /// A week only joins the Submissions count when its judged days asked
+    /// something of the person. August 2026 begins on a Saturday, so the week
+    /// of 27 July reaches into it with two weekend days only.
+    #[test]
+    fn week_asks_for_submission_only_when_something_was_due_or_booked() {
+        let monday = ymd(2026, 7, 27).unwrap();
+        let first_of_august = ymd(2026, 8, 1).unwrap();
+        let august = Some((first_of_august, ymd(2026, 8, 31).unwrap()));
+        let long_ago = ymd(2020, 1, 1).unwrap();
+        let nothing = HashSet::new();
+        let saturday: HashSet<Date> = [first_of_august].into();
+        let whole_working_week: HashSet<Date> =
+            (0..5).map(|offset| monday + Days::new(offset)).collect();
+        let asks = |holidays: &HashSet<Date>,
+                    absent: &HashSet<Date>,
+                    submitted: &HashSet<Date>,
+                    incomplete: &HashSet<Date>,
+                    history: &crate::time_calc::WorkScheduleHistory,
+                    judged: JudgedDays| {
+            week_asks_for_submission(
+                monday, holidays, absent, submitted, incomplete, long_ago, history, judged,
+            )
+        };
+
+        // August's part of the week is a weekend: nothing was due in it.
+        assert!(!asks(
+            &nothing,
+            &nothing,
+            &nothing,
+            &nothing,
+            &day_count(5),
+            august
+        ));
+        // Judged whole, as a freely chosen range does, it has five working days.
+        assert!(asks(
+            &nothing,
+            &nothing,
+            &nothing,
+            &nothing,
+            &day_count(5),
+            None
+        ));
+        // A booking on the Saturday has to be handed in, so the week counts.
+        assert!(asks(
+            &nothing,
+            &nothing,
+            &nothing,
+            &saturday,
+            &day_count(5),
+            august
+        ));
+        assert!(asks(
+            &nothing,
+            &nothing,
+            &saturday,
+            &nothing,
+            &day_count(5),
+            august
+        ));
+        // Working days that a public holiday or an absence excuses ask nothing.
+        assert!(!asks(
+            &whole_working_week,
+            &nothing,
+            &nothing,
+            &nothing,
+            &day_count(5),
+            None
+        ));
+        assert!(!asks(
+            &nothing,
+            &whole_working_week,
+            &nothing,
+            &nothing,
+            &day_count(5),
+            None
+        ));
+        // Somebody working Monday and Tuesday only, away on both, owes nothing
+        // for the rest of the week either.
+        let monday_and_tuesday: HashSet<Date> = [monday, monday + Days::new(1)].into();
+        assert!(!asks(
+            &nothing,
+            &monday_and_tuesday,
+            &nothing,
+            &nothing,
+            &works(&[1, 2]),
+            None
+        ));
+        // Days before the start date never count.
+        assert!(!week_asks_for_submission(
+            monday,
+            &nothing,
+            &nothing,
+            &nothing,
+            &nothing,
+            ymd(2026, 8, 3).unwrap(),
+            &day_count(5),
+            None,
+        ));
+    }
+
+    /// A request for a day off paid from flextime keeps the day's target
+    /// whatever is decided, so only the other requests hold a week back.
+    #[test]
+    fn days_awaiting_absence_decision_leave_out_days_off_paid_from_flextime() {
+        let flags = AbsenceCategoryFlags {
+            by_slug: [
+                (
+                    "vacation".to_string(),
+                    CategoryFlagSet {
+                        is_flextime_cost: false,
+                    },
+                ),
+                (
+                    "flextime_reduction".to_string(),
+                    CategoryFlagSet {
+                        is_flextime_cost: true,
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let monday = ymd(2026, 5, 4).unwrap();
+        let friday = monday + Days::new(4);
+        let requests = vec![
+            (monday, monday + Days::new(1), "vacation".to_string()),
+            (friday, friday, "flextime_reduction".to_string()),
+        ];
+
+        let days = days_awaiting_absence_decision(&requests, &flags, monday, monday + Days::new(6));
+
+        assert_eq!(days, HashSet::from([monday, monday + Days::new(1)]));
     }
 
     #[test]

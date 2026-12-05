@@ -1418,6 +1418,32 @@ impl ReportDb {
         ))
     }
 
+    /// Absence ranges in a period that still wait for a decision: a request
+    /// nobody has approved or turned down yet (`requested`), or an approved
+    /// absence somebody asked to cancel (`cancellation_pending`). Either
+    /// decision can change the target of the days the absence covers, which is
+    /// why the flextime balance leaves such a week out until it is made.
+    pub async fn undecided_absence_ranges_in_period(
+        &self,
+        user_id: i64,
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, Date, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.start_date, a.end_date, c.slug \
+             FROM absences a JOIN absence_categories c ON c.id = a.category_id \
+             WHERE a.user_id=$1 AND a.status IN ('requested','cancellation_pending') \
+             AND a.end_date >= $2 AND a.start_date <= $3",
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
+    }
+
     /// Returns true when an undecided absence request overlaps the period.
     /// The report-upload gate uses this as a hard stop: even if the affected
     /// days already have submitted entries, the month is not final until the

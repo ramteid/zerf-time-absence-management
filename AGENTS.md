@@ -771,7 +771,14 @@ days alone.
 report's Submissions tile ("x of y weeks", month *and* custom range) — it hangs
 off `build_month` and `build_range_for_page` only, never the plain
 `build_range` the CSV and PDF paths use, so a team PDF does not pay for a week
-scan per person.
+scan per person. It counts only weeks whose judged days asked for something
+(`week_asks_for_submission`): a working day that no holiday or absence excuses,
+or a booking of any status. A week that asked nothing is neither missing nor
+handed in. Counting it as handed in made a month beginning on a Saturday read
+"1 of 6 weeks" for somebody who had handed in nothing, because the week before
+it reaches in with two weekend days. Bookings keep a week in the count so the
+tile cannot read "all handed in" while `check_weeks_all_submitted` still sees a
+draft on a day off.
 
 **System Log and admin alerts** (`log_capture.rs`): every `warn!` and `error!`
 lands in `app_logs`, the admins' System Log, and every captured *error* is
@@ -961,6 +968,17 @@ so the day read) still lies before their own start date.
 A week is judged only once it is over: `approved_weeks` never looks at the week
 containing today, because "every required day is approved" would be a verdict on
 a week that can still gain entries.
+
+An absence request still waiting for a decision (`requested`, or
+`cancellation_pending`) on one of a week's target days keeps that week out too,
+like a submitted entry does (`days_awaiting_absence_decision`). The decision
+changes the day's target, so the week's figure is not known before it.
+Counting the week anyway charged a requested vacation day's full target against
+zero hours, and the deficit vanished when the request was approved. A
+flextime-cost category is the exception: its day keeps the target whatever is
+decided. Holding its week back would also hide the hours that pay for the day
+from `validate_flextime_balance`, which then refused to approve a day off
+earned in the same week.
 
 ### Build
 

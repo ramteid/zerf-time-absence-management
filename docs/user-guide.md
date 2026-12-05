@@ -537,14 +537,17 @@ Only **crediting entries** count as actual work hours in this calculation. Non-c
 
 **Only fully approved weeks count toward the flextime balance.** A week counts
 once it has been approved and nothing in it is still waiting for approval or was
-rejected. Approval always covers the whole week, so how many days you worked in
-it makes no difference. A week you booked nothing in does not count as handed
-in — unless nothing was due in it, every working day being a public holiday or
-covered by an approved absence. A week that does not meet this bar adds neither
-hours nor targets, so it can never pull your balance down or up — whether it
-is the most recent week, or an older one still waiting to be corrected and
-resubmitted while a later week has already been approved. The balance is
-shown "as of" the most recent week that does count; see below.
+rejected. That includes absence requests: while a request or a cancellation
+request for one of the week's working days is still open, the week waits for
+that decision too. Only a request for a day off taken from your flextime does
+not hold the week back. Approval always covers the whole week, so how many days
+you worked in it makes no difference. A week you booked nothing in does not
+count as handed in — unless nothing was due in it, every working day being a
+public holiday or covered by an approved absence. A week that does not meet this
+bar adds neither hours nor targets, so it can never pull your balance down or
+up — whether it is the most recent week, or an older one still waiting to be
+corrected and resubmitted while a later week has already been approved. The
+balance is shown "as of" the most recent week that does count; see below.
 
 Wherever a balance is shown (dashboard, reports, team overview, balance chart,
 CSV and PDF exports) the date it refers to is shown right next to it, as
@@ -1126,7 +1129,12 @@ Zerf distinguishes between workflow coverage and work-credit math.
   counted completely, and it makes no difference on how many days of it you
   booked. In a month view only that month's own days decide — hand in the last
   days of the month and the week counts, whatever you book afterwards. A freely
-  chosen range judges its boundary weeks as whole weeks. The week you are
+  chosen range judges its boundary weeks as whole weeks. Weeks in which you had
+  nothing to hand in are not counted. For example, a month that begins on a
+  Saturday does not count its first weekend as a week. The same goes for a week
+  in which public holidays and absences cover all your working days. A week in
+  which you booked something always counts. If nothing in the period had to be
+  handed in, the tile is not shown. The week you are
   currently working joins the count on its Friday. You can submit it earlier,
   as soon as you know you will not book anything else in it. Missing weeks are
   always named first; the note about the current week only appears when

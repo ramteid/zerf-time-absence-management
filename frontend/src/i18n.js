@@ -95,7 +95,7 @@ const TRANSLATIONS = {
       "Used to calculate the prorated leave-account entitlement for employees who already worked before they started using the application. Leave empty to use the start date.",
     "Counts as work": "Counts as work",
     help_submission_status:
-      "How many weeks of the selected period have been submitted. A week counts as submitted no matter how many days were booked in it; a week that overlaps the start or end of the period counts as a whole week. The week currently running counts from its Friday, when it is effectively over and can be submitted.",
+      "How many weeks of the selected period have been submitted. A week counts as submitted no matter how many days were booked in it; a week that overlaps the start or end of the period counts as a whole week. Weeks in which there was nothing to submit are not counted, for example when only a weekend of the week falls into the period, or when public holidays and absences cover all of its working days. The week currently running counts from its Friday, when it is effectively over and can be submitted.",
     Approvals: "Approvals",
     "All approved": "All approved",
     Incomplete: "Incomplete",
@@ -1352,7 +1352,7 @@ const TRANSLATIONS = {
     help_medical_certificate_relevant:
       "Abwesenheiten dieser Kategorie zählen für die Schwelle durchgehender Krankheitstage, die in den Admin-Einstellungen konfiguriert ist. Sobald ein durchgehender Krankheitszeitraum diese Schwelle erreicht, werden die betroffenen Anträge als eAU-pflichtig markiert. Unabhängig von den obigen Optionen — eine Kategorie kann sich wie eine Krankmeldung verhalten, ohne dies zu zählen, oder umgekehrt.",
     help_submission_status:
-      "Zeigt, wie viele Wochen des gewählten Zeitraums eingereicht sind. Eine Woche zählt als eingereicht, egal an wie vielen Tagen gebucht wurde; eine Woche, die über Anfang oder Ende des Zeitraums hinausragt, zählt als ganze Woche. Die laufende Woche zählt ab ihrem Freitag mit, wenn sie praktisch vorbei ist und eingereicht werden kann.",
+      "Zeigt, wie viele Wochen des gewählten Zeitraums eingereicht sind. Eine Woche zählt als eingereicht, egal an wie vielen Tagen gebucht wurde; eine Woche, die über Anfang oder Ende des Zeitraums hinausragt, zählt als ganze Woche. Wochen, in denen nichts einzureichen war, zählen nicht mit, etwa wenn von der Woche nur ein Wochenende in den Zeitraum fällt oder wenn Feiertage und Abwesenheiten alle ihre Arbeitstage abdecken. Die laufende Woche zählt ab ihrem Freitag mit, wenn sie praktisch vorbei ist und eingereicht werden kann.",
     Approvals: "Genehmigungen",
     "All approved": "Alle genehmigt",
     Incomplete: "Unvollständig",

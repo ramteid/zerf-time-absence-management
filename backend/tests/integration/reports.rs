@@ -2336,6 +2336,299 @@ async fn a_rejected_week_behind_the_cutoff_does_not_pull_the_balance_down() {
     app.cleanup().await;
 }
 
+fn iso(day: Date) -> String {
+    day.strftime("%Y-%m-%d").to_string()
+}
+
+/// Book `minutes` from 08:00 on each of `days`, hand them in and approve them.
+async fn book_and_approve_days(
+    emp: &TestClient,
+    lead: &TestClient,
+    days: &[Date],
+    cat_id: i64,
+    minutes: i64,
+) {
+    let end_time = (hms(8, 0, 0).unwrap() + jiff::SignedDuration::from_mins(minutes))
+        .strftime("%H:%M")
+        .to_string();
+    let mut entry_ids = Vec::new();
+    for day in days {
+        let (st, body) = emp
+            .post(
+                "/api/v1/time-entries",
+                &json!({
+                    "entry_date": iso(*day),
+                    "start_time": "08:00",
+                    "end_time": end_time,
+                    "category_id": cat_id,
+                    "comment": "worked"
+                }),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "create entry: {body}");
+        entry_ids.push(id(&body));
+    }
+    let (st, body) = emp
+        .post("/api/v1/time-entries/submit", &json!({"ids": entry_ids}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "submit entries: {body}");
+    let (st, body) = lead
+        .post(
+            "/api/v1/time-entries/batch-approve",
+            &json!({"ids": entry_ids}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "approve entries: {body}");
+}
+
+/// The flextime balance the report shows for `day`, and the date it is valid for.
+async fn flextime_balance_on(client: &TestClient, day: Date) -> (i64, String) {
+    let day_iso = iso(day);
+    let (st, body) = client
+        .get(&format!(
+            "/api/v1/reports/flextime?from={day_iso}&to={day_iso}"
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "flextime report: {body}");
+    let balance = body["days"][0]["cumulative_min"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("no balance in {body}"));
+    let as_of = body["balance_as_of"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no balance date in {body}"))
+        .to_string();
+    (balance, as_of)
+}
+
+/// An absence request nobody has decided yet keeps its week out of the
+/// flextime balance, just like a submitted entry does. Counting the week anyway
+/// charged the requested day's full target against zero hours: the balance
+/// showed a deficit that disappeared again the moment the request was approved.
+#[tokio::test]
+async fn an_undecided_absence_request_keeps_its_week_out_of_the_balance() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, emp_id, emp_pw, _default_monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "undecided-absence").await;
+    let lead = login_change_pw(&app, "lead-undecided-absence@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-undecided-absence@example.com", &emp_pw).await;
+
+    // Two elapsed weeks in the year before the reference date, which has no
+    // seeded holidays (see the previous test). The start date is anchored to
+    // the first week so no older history reaches the balance.
+    let settled_week = next_monday(-49);
+    let week_with_request = next_monday(-42);
+    sqlx::query("UPDATE users SET start_date=$1 WHERE id=$2")
+        .bind(settled_week.to_sql())
+        .bind(emp_id)
+        .execute(&app.state.pool)
+        .await
+        .expect("anchor the start date to the first test week");
+    let per_day_target = per_day_target_minutes(39);
+    book_and_decide_week(&emp, &lead, settled_week, cat_id, per_day_target, true).await;
+
+    // The second week: Friday requested as vacation, Monday to Thursday
+    // approved with 30 minutes over the target each, two hours in all.
+    let friday = week_with_request + Days::new(4);
+    let (st, body) = emp
+        .post(
+            "/api/v1/absences",
+            &json!({"kind": "vacation", "start_date": iso(friday), "end_date": iso(friday)}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "request the Friday off: {body}");
+    let vacation_id = id(&body);
+    let monday_to_thursday: Vec<Date> = (0..4i64)
+        .map(|offset| week_with_request + Days::new(offset))
+        .collect();
+    book_and_approve_days(
+        &emp,
+        &lead,
+        &monday_to_thursday,
+        cat_id,
+        per_day_target + 30,
+    )
+    .await;
+
+    let week_sunday = week_with_request + Days::new(6);
+    let (balance, as_of) = flextime_balance_on(&emp, week_sunday).await;
+    assert_eq!(
+        (balance, as_of),
+        (0, iso(settled_week + Days::new(6))),
+        "while the request waits for a decision, its week is not settled: the \
+         balance must neither charge the Friday's target nor move past the first week"
+    );
+
+    let (st, body) = lead
+        .post(
+            &format!("/api/v1/absences/{vacation_id}/approve"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "approve the vacation: {body}");
+    let (balance, as_of) = flextime_balance_on(&emp, week_sunday).await;
+    assert_eq!(
+        (balance, as_of),
+        (120, iso(week_sunday)),
+        "once approved, the week counts: the vacation day asks for no hours and \
+         Monday to Thursday bring their two hours"
+    );
+
+    app.cleanup().await;
+}
+
+/// A day off paid for out of flextime keeps its target whether the request is
+/// approved or not, so an open request of that kind holds no week back. The
+/// hours worked on the other days of the same week are what pays for the day,
+/// and the balance check run on approval has to see them.
+#[tokio::test]
+async fn a_flextime_day_off_can_be_approved_against_hours_of_its_own_week() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, emp_id, emp_pw, _default_monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "flextime-day-off").await;
+    let lead = login_change_pw(&app, "lead-flextime-day-off@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-flextime-day-off@example.com", &emp_pw).await;
+
+    let week = next_monday(-42);
+    sqlx::query("UPDATE users SET start_date=$1 WHERE id=$2")
+        .bind(week.to_sql())
+        .bind(emp_id)
+        .execute(&app.state.pool)
+        .await
+        .expect("anchor the start date to the test week");
+    // Monday to Thursday two hours over the target each: eight hours, enough
+    // for the Friday's target of 7:48 with twelve minutes to spare.
+    let per_day_target = per_day_target_minutes(39);
+    let monday_to_thursday: Vec<Date> = (0..4i64).map(|offset| week + Days::new(offset)).collect();
+    book_and_approve_days(
+        &emp,
+        &lead,
+        &monday_to_thursday,
+        cat_id,
+        per_day_target + 120,
+    )
+    .await;
+
+    let friday = week + Days::new(4);
+    let (st, body) = emp
+        .post(
+            "/api/v1/absences",
+            &json!({"kind": "flextime_reduction", "start_date": iso(friday), "end_date": iso(friday)}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "request the Friday off: {body}");
+    let (st, body) = lead
+        .post(
+            &format!("/api/v1/absences/{}/approve", id(&body)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "the week's own overtime pays for the Friday, so approving it must pass \
+         the balance check: {body}"
+    );
+
+    let (balance, _) = flextime_balance_on(&emp, week + Days::new(6)).await;
+    assert_eq!(balance, 4 * 120 - per_day_target);
+
+    app.cleanup().await;
+}
+
+/// The Submissions tile of a month report: weeks handed in, weeks counted.
+async fn month_week_counts(client: &TestClient, month: &str) -> (i64, i64) {
+    let (st, report) = client
+        .get(&format!("/api/v1/reports/month?month={month}"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "month report: {report}");
+    (
+        report["weeks_submitted"].as_i64().unwrap_or(-1),
+        report["weeks_total"].as_i64().unwrap_or(-1),
+    )
+}
+
+/// The Submissions tile counts only weeks that asked the person to hand
+/// something in. A month that begins on a Saturday overlaps the week before it
+/// by two weekend days; counting that week read as a week handed in, so an
+/// employee who had handed in nothing saw "1 of 6 weeks". A booking still
+/// brings a week into the count, whatever day it lies on.
+#[tokio::test]
+async fn the_submission_count_leaves_out_weeks_that_asked_nothing() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, _lead_pw, _emp_id, emp_pw, _default_monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "weeks-asked").await;
+    let emp = login_change_pw(&app, "emp-weeks-asked@example.com", &emp_pw).await;
+
+    // A month of the year before the reference date, which is over and has no
+    // seeded holidays. Every calendar year has a month beginning on a Saturday.
+    let previous_year = reference_date().year_number() - 1;
+    let first_day = (1..=12)
+        .filter_map(|month| ymd(previous_year, month, 1))
+        .find(|day| day.weekday() == jiff::civil::Weekday::Saturday)
+        .expect("every calendar year has a month that begins on a Saturday");
+    let month = first_day.strftime("%Y-%m").to_string();
+    let following_monday = first_day + Days::new(2);
+    let weeks_with_a_weekday = {
+        let mut mondays = std::collections::HashSet::new();
+        let mut day = following_monday;
+        while day <= first_day.last_of_month() {
+            if day.weekday().to_monday_zero_offset() < 5 {
+                mondays.insert(zerf::time_calc::week_monday(day));
+            }
+            day += Days::new(1);
+        }
+        mondays.len() as i64
+    };
+
+    assert_eq!(
+        month_week_counts(&emp, &month).await,
+        (0, weeks_with_a_weekday),
+        "nothing is handed in, and the weekend the month begins with is no week of its own"
+    );
+
+    create_and_submit_entry(&emp, &iso(following_monday), cat_id).await;
+    assert_eq!(
+        month_week_counts(&emp, &month).await,
+        (1, weeks_with_a_weekday),
+        "one submitted day hands its week in"
+    );
+
+    // A draft on the first Saturday has to be handed in, so that week now counts.
+    let (st, body) = emp
+        .post(
+            "/api/v1/time-entries",
+            &json!({
+                "entry_date": iso(first_day), "start_time": "08:00", "end_time": "12:00",
+                "category_id": cat_id, "comment": "weekend"
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "book the Saturday: {body}");
+    let saturday_entry = id(&body);
+    assert_eq!(
+        month_week_counts(&emp, &month).await,
+        (1, weeks_with_a_weekday + 1),
+        "a draft on a day off still waits to be handed in"
+    );
+
+    let (st, body) = emp
+        .post(
+            "/api/v1/time-entries/submit",
+            &json!({"ids": [saturday_entry]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "submit the Saturday: {body}");
+    assert_eq!(
+        month_week_counts(&emp, &month).await,
+        (2, weeks_with_a_weekday + 1)
+    );
+
+    app.cleanup().await;
+}
+
 /// The Submissions tile counts whole weeks of the shown period. Submitting a
 /// single day hands its week in, and a period that only covers part of a week
 /// still counts that week as a whole — the employee submits weeks, not days.

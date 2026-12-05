@@ -648,8 +648,9 @@
         <!-- The Submissions tile counts whole weeks of the shown period, so it
              works for a custom range as well. `weeks_total` is absent for
              people without a submission obligation (assistants, zero-hour
-             users) and zero for a period whose weeks have not started yet —
-             both are cases where the tile has nothing to say. -->
+             users) and zero for a period with no due week that asked for
+             anything (weeks not started yet, or covered by holidays and
+             absences) — both are cases where the tile has nothing to say. -->
         {#if reportData.monthReport.weeks_total}
           {@const weeksSubmitted = reportData.monthReport.weeks_submitted ?? 0}
           {@const weeksTotal = reportData.monthReport.weeks_total}
