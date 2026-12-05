@@ -20,4 +20,9 @@ FROM caddy:2-alpine
 ARG ZERF_GIT_COMMIT=unknown
 LABEL org.opencontainers.image.revision="${ZERF_GIT_COMMIT}"
 ENV ZERF_GIT_COMMIT=${ZERF_GIT_COMMIT}
+# Install the Alpine security fixes published since the caddy image was built
+# (OpenSSL, zstd and busybox, for example); the official tag only picks them
+# up with the next Caddy release. The commit argument above changes with every
+# commit, so the build cache never serves this layer with old packages.
+RUN apk upgrade --no-cache
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy

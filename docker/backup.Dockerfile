@@ -10,6 +10,13 @@
 # than the server it connects to.
 FROM alpine:3
 
+# Every RUN below sees this argument, and it changes with every commit, so the
+# build cache never serves the package layer with outdated packages.
+ARG ZERF_GIT_COMMIT=unknown
+LABEL org.opencontainers.image.revision="${ZERF_GIT_COMMIT}"
+
+# `apk upgrade` installs the security fixes published since the alpine image
+# was built.
 # curl is needed for Nextcloud WebDAV uploads.
 # ca-certificates ensures HTTPS connections are trusted.
 # zip/unzip are needed to bundle backup files into a single archive and
@@ -22,7 +29,8 @@ FROM alpine:3
 # app_settings, which would silently break the backup-interval scheduling
 # (every timestamp would fail to parse and read back as epoch 0, making the
 # daemon think a backup is always overdue).
-RUN apk add --no-cache \
+RUN apk upgrade --no-cache && \
+    apk add --no-cache \
         postgresql18-client curl ca-certificates zip unzip openssl coreutils
 
 # Bake the backup script into the image so it is self-contained: the published

@@ -161,6 +161,8 @@ services:
       # the image (it is no longer bind-mounted). Matches the app image build.
       context: ..
       dockerfile: docker/backup.Dockerfile
+      args:
+        ZERF_GIT_COMMIT: ${ZERF_GIT_COMMIT:-unknown}
     container_name: zerf-backup
     restart: unless-stopped
     read_only: true

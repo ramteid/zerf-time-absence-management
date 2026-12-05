@@ -81,7 +81,14 @@ LABEL org.opencontainers.image.revision="${ZERF_GIT_COMMIT}" \
       org.opencontainers.image.version="${ZERF_VERSION}"
 
 # Minimal runtime deps: `tini` for signal handling and `wget` for health checks.
+#
+# `apt-get upgrade` installs the Debian security fixes published since the
+# base image was built. The debian:trixie-slim tag lags behind them, and the
+# CI image scan (Trivy) fails on a fixed HIGH/CRITICAL vulnerability. This
+# layer is not served stale from the build cache: every RUN after an ARG sees
+# that ARG, and ZERF_GIT_COMMIT above changes with each commit.
 RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
     apt-get install -y --no-install-recommends ca-certificates tini wget && \
     rm -rf /var/lib/apt/lists/*
 
