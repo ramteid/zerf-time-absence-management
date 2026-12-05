@@ -15,7 +15,12 @@ import {
   go,
   toasts,
 } from "../../stores.js";
-import { setLanguage, setAbsenceCategoryCache } from "../../i18n.js";
+import {
+  setLanguage,
+  setAbsenceCategoryCache,
+  formatHours,
+} from "../../i18n.js";
+import { fmtDate } from "../../format.js";
 import { MASKED_ABSENCE_COLOR } from "../../colors.js";
 
 vi.mock("svelte", async () => {
@@ -116,14 +121,19 @@ function monthReportFixture(overrides = {}) {
     target_min: 480,
     actual_min: 480,
     diff_min: 0,
-    submitted_min: 480,
+    logged_min: 480,
     full_month_target_min: 480,
+    weekly_hours: [{ from: "2026-06-01", weekly_hours: 40 }],
     category_totals: { Development: 480 },
     weeks_all_submitted: true,
     current_week_status: "approved",
     ...overrides,
   };
 }
+
+// What the server sends for a period without a work target (assistants,
+// contracts without weekly hours).
+const NO_WORK_TARGET = [{ from: "2026-06-01", weekly_hours: null }];
 
 function leaveBalanceFixture(overrides = {}) {
   return {
@@ -271,7 +281,11 @@ describe("PersonReport", () => {
 
   it("hides the Submissions card, the target subtext, and flextime for an assistant", async () => {
     getMonthReport.mockResolvedValue(
-      monthReportFixture({ target_min: 0, full_month_target_min: 0 }),
+      monthReportFixture({
+        target_min: 0,
+        full_month_target_min: 0,
+        weekly_hours: NO_WORK_TARGET,
+      }),
     );
     component = mount(PersonReport, {
       target,
@@ -290,9 +304,116 @@ describe("PersonReport", () => {
     expect(getFlextimeReport).not.toHaveBeenCalled();
   });
 
+  it("compares everything booked with the target so far in the running month", async () => {
+    // 10 hours booked, drafts included, against the 8 hours due up to today:
+    // ahead, not behind, although the whole month asks for far more.
+    getMonthReport.mockResolvedValue(
+      monthReportFixture({
+        logged_min: 600,
+        actual_min: 480,
+        target_min: 480,
+        full_month_target_min: 10080,
+      }),
+    );
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 1, users, periodMode: "month", month: "2026-06" },
+    });
+    await waitForText(target, "Logged");
+
+    const loggedCard = [...target.querySelectorAll(".stat-card")].find((c) =>
+      c.textContent.includes("Logged"),
+    );
+    expect(loggedCard.textContent).toContain(formatHours(10));
+    expect(loggedCard.querySelector(".stat-card-sub").textContent).toBe(
+      `of ${formatHours(8)} target so far`,
+    );
+  });
+
+  it("states a finished month's target without 'so far'", async () => {
+    getMonthReport.mockResolvedValue(
+      monthReportFixture({ month: "2026-05", target_min: 9600 }),
+    );
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 1, users, periodMode: "month", month: "2026-05" },
+    });
+    await waitForText(target, "Logged");
+
+    const loggedCard = [...target.querySelectorAll(".stat-card")].find((c) =>
+      c.textContent.includes("Logged"),
+    );
+    expect(loggedCard.querySelector(".stat-card-sub").textContent).toBe(
+      `of ${formatHours(160)} target`,
+    );
+  });
+
+  it("shows the weekly hours of the period, split where they changed", async () => {
+    // Today's contract says 40 hours; the period was worked under 20, then 30.
+    getMonthReport.mockResolvedValue(
+      monthReportFixture({
+        weekly_hours: [
+          { from: "2026-06-01", weekly_hours: 20 },
+          { from: "2026-06-10", weekly_hours: 30 },
+        ],
+      }),
+    );
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 1, users, periodMode: "month", month: "2026-06" },
+    });
+    await waitForText(target, "Weekly hours");
+
+    expect(target.querySelector(".weekly-hours-tag").textContent.trim()).toBe(
+      `Weekly hours: ${formatHours(20)} · from ${fmtDate("2026-06-10")}: ${formatHours(30)}`,
+    );
+  });
+
+  it("shows no weekly hours for a period without a work target", async () => {
+    getMonthReport.mockResolvedValue(
+      monthReportFixture({ weekly_hours: NO_WORK_TARGET }),
+    );
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 2, users, periodMode: "month", month: "2026-06" },
+    });
+    await waitForText(target, "Logged");
+
+    expect(target.querySelector(".weekly-hours-tag")).toBeNull();
+  });
+
+  it("gives time off against flextime its own absence card", async () => {
+    getUserAbsencesInRange.mockResolvedValue([
+      {
+        id: 1,
+        user_id: 1,
+        kind: "flextime_reduction",
+        start_date: "2026-06-08",
+        end_date: "2026-06-09",
+        status: "approved",
+        days: 2,
+      },
+    ]);
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 1, users, periodMode: "month", month: "2026-06" },
+    });
+    await waitForText(target, "Flextime Reduction");
+
+    const flextimeCard = [...target.querySelectorAll(".stat-card")].find((c) =>
+      c.textContent.includes("Flextime Reduction"),
+    );
+    expect(flextimeCard).toBeDefined();
+    expect(flextimeCard.textContent).toContain("2");
+  });
+
   it("renders every leave account for an assistant, including a zero account", async () => {
     getMonthReport.mockResolvedValue(
-      monthReportFixture({ target_min: 0, full_month_target_min: 0 }),
+      monthReportFixture({
+        target_min: 0,
+        full_month_target_min: 0,
+        weekly_hours: NO_WORK_TARGET,
+      }),
     );
     getLeaveBalances.mockResolvedValue([
       leaveBalanceFixture({
@@ -316,7 +437,11 @@ describe("PersonReport", () => {
 
   it("shows leave-account values for an assistant with a real entitlement", async () => {
     getMonthReport.mockResolvedValue(
-      monthReportFixture({ target_min: 0, full_month_target_min: 0 }),
+      monthReportFixture({
+        target_min: 0,
+        full_month_target_min: 0,
+        weekly_hours: NO_WORK_TARGET,
+      }),
     );
     getLeaveBalances.mockResolvedValue([
       leaveBalanceFixture({

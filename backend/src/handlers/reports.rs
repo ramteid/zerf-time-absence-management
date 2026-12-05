@@ -1,15 +1,11 @@
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::User;
 use crate::report_pdf::render_timesheet_pdf;
-use crate::roles::is_assistant_role;
 use crate::services::reports::{
-    active_reportable_team_members, all_weeks_submitted_for_month, assert_can_access_user,
-    build_flextime_for_user, build_month, build_month_without_submission_status,
-    build_overtime_rows_for_year, build_range, build_range_for_page, build_team_timesheet_sections,
-    build_timesheet_section, csv_response, flextime_adjustments_in_range,
-    flextime_adjustments_through, month_bounds, parse_report_time, pdf_response,
-    sort_categories_desc, validate_range, CategoryTotal, FlextimeDay, LeaveAccountCategory,
-    LeaveAccountUsage, MonthReport, MonthRow, TeamReport, TeamRow, UserCategoryRow,
+    active_reportable_team_members, assert_can_access_user, build_flextime_for_user, build_month,
+    build_overtime_rows_for_year, build_range, build_range_for_page, build_team_report,
+    build_team_timesheet_sections, build_timesheet_section, category_totals, team_category_report,
+    validate_range, CategoryTotal, FlextimeDay, MonthReport, MonthRow, TeamReport, UserCategoryRow,
 };
 use crate::AppState;
 use axum::{
@@ -17,10 +13,8 @@ use axum::{
     response::Response,
     Json,
 };
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
 
 /// Flextime ledger plus the date the closing balance is stated as of (the end
 /// of the user's last fully approved week). Days after that date are listed but
@@ -185,269 +179,9 @@ pub async fn team(
     if !requester.is_lead() {
         return Err(AppError::Forbidden);
     }
-
-    // Admins see all active time-tracking users; team leads see themselves and
-    // their direct reports when those users track time.
-    let team_members = active_reportable_team_members(&app_state, &requester).await?;
-
-    let today = crate::services::settings::app_today(&app_state.pool).await;
-    let (month_start, month_end) = month_bounds(&query.month)?;
-
-    // Load account columns and every account-booked absence range in two
-    // bounded queries before fan-out. This avoids a user × account query
-    // pattern as categories are added over time.
-    let leave_account_definitions: Vec<_> = app_state
-        .db
-        .users
-        .list_leave_account_definitions()
-        .await?
-        .into_iter()
-        .filter(|definition| definition.start_year <= month_start.year())
-        .collect();
-    let account_ids: Vec<_> = leave_account_definitions
-        .iter()
-        .map(|definition| definition.category_id)
-        .collect();
-    let team_member_ids: Vec<_> = team_members.iter().map(|member| member.id).collect();
-    let account_ranges = if team_member_ids.is_empty() || account_ids.is_empty() {
-        Vec::new()
-    } else {
-        app_state
-            .db
-            .absences
-            .leave_account_absence_ranges_for_users(
-                &team_member_ids,
-                &account_ids,
-                month_start,
-                month_end,
-            )
-            .await?
-    };
-    let mut account_ranges_by_user: HashMap<(i64, i64), Vec<(NaiveDate, NaiveDate)>> =
-        HashMap::new();
-    for range in account_ranges {
-        account_ranges_by_user
-            .entry((range.user_id, range.leave_account_category_id))
-            .or_default()
-            .push((range.start_date, range.end_date));
-    }
-    // Sent once at the top level rather than repeated per row — the client
-    // binds every row's `leave_account_usage` entries back to a column via
-    // `category_id`.
-    let leave_account_categories: Vec<LeaveAccountCategory> = leave_account_definitions
-        .iter()
-        .map(|definition| LeaveAccountCategory {
-            category_id: definition.category_id,
-            name: definition.category_name.clone(),
-            color: definition.color.clone(),
-        })
-        .collect();
-    let leave_account_definitions = Arc::new(leave_account_definitions);
-    let account_ranges_by_user = Arc::new(account_ranges_by_user);
-
-    // Taken includes today; everything the month still holds after it is planned.
-    let leave_taken_end = today.min(month_end);
-
-    // Spawn one Tokio task per team member so all per-user DB round-trips
-    // run concurrently.  A semaphore caps simultaneous DB-holding tasks at 8
-    // so a large team cannot exhaust the connection pool even under concurrency.
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(8));
-    let handles: Vec<_> = team_members
-        .into_iter()
-        .map(|team_member| {
-            let pool = app_state.pool.clone();
-            let query_month = query.month.clone();
-            let sem = semaphore.clone();
-            let account_definitions = leave_account_definitions.clone();
-            let account_ranges = account_ranges_by_user.clone();
-            tokio::spawn(async move {
-                let _permit = sem.acquire().await.expect("semaphore closed");
-                let team_member_is_assistant = is_assistant_role(&team_member.role);
-                // Submission-completeness exemption also covers zero-weekly-hours
-                // non-assistants (matches the monthly reminder's eligibility
-                // filter) — unlike `team_member_is_assistant`, which stays
-                // role-only for the flextime/overtime fields below.
-                let team_member_submission_exempt = !crate::roles::has_submission_obligation(
-                    &team_member.role,
-                    team_member.weekly_hours,
-                );
-                let month_report =
-                    build_month_without_submission_status(&pool, team_member.id, &query_month)
-                        .await?;
-
-                let absence_count_start = month_start.max(team_member.start_date);
-
-                let mut leave_account_usage = Vec::with_capacity(account_definitions.len());
-                for definition in account_definitions.iter() {
-                    let ranges = account_ranges
-                        .get(&(team_member.id, definition.category_id))
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
-                    // Count the whole month once and then split the counted days
-                    // at today. Counting "up to today" and "from tomorrow" as two
-                    // windows applies the weekly cap to each of them, so a week
-                    // off that happens to straddle today was billed twice.
-                    let counted_days = crate::services::absence_balance::counted_workdays_for_user(
-                        &pool,
-                        team_member.id,
-                        ranges,
-                        absence_count_start,
-                        month_end,
-                    )
-                    .await?;
-                    let taken_days = counted_days
-                        .iter()
-                        .filter(|day| **day <= leave_taken_end)
-                        .count() as f64;
-                    let planned_days = counted_days.len() as f64 - taken_days;
-                    leave_account_usage.push(LeaveAccountUsage {
-                        category_id: definition.category_id,
-                        taken_days,
-                        planned_days,
-                    });
-                }
-
-                let sick_end = today.min(month_end);
-                let sick_workdays = if absence_count_start <= sick_end {
-                    crate::services::absence_balance::auto_approve_workdays(
-                        &pool,
-                        team_member.id,
-                        absence_count_start,
-                        sick_end,
-                    )
-                    .await?
-                } else {
-                    0.0
-                };
-
-                // `month_movement` is (target, actual, diff) of the month as the
-                // flextime balance counts it. It is read off the very row the
-                // balance is, so the column and the balance beside it can never
-                // disagree about which weeks are in.
-                let (flextime_balance_min, flextime_balance_as_of, month_movement) =
-                    if team_member_is_assistant {
-                        (None, None, None)
-                    } else {
-                        // Build the overtime rows for the selected month's year so
-                        // the balance reflects the end of the selected period, not
-                        // today. The rows already stop contributing after the
-                        // flextime cutoff (end of the last fully approved week), so
-                        // the row for query_month holds the balance as of the
-                        // earlier of that month's end and the cutoff.
-                        let (overtime_rows, cutoff_date) =
-                            build_overtime_rows_for_year(&pool, team_member.id, month_start.year())
-                                .await?;
-                        let row = overtime_rows.iter().find(|r| r.month == query_month);
-                        let balance_min = match row {
-                            Some(row) => row.cumulative_min,
-                            // No row for the month: the member had not started yet,
-                            // or the month is still ahead of today. Either way no
-                            // worked time counts, leaving only admin bookings.
-                            None => {
-                                flextime_adjustments_through(
-                                    &pool,
-                                    team_member.id,
-                                    team_member.start_date,
-                                    month_end.min(
-                                        crate::services::reports::flextime_effective_through(
-                                            &pool,
-                                            team_member.start_date,
-                                        )
-                                        .await,
-                                    ),
-                                )
-                                .await?
-                            }
-                        };
-                        // Only weeks that are fully approved take part in the
-                        // balance, on the target side as well as on the hours
-                        // side. Comparing every day's target up to today with
-                        // the approved hours alone showed each week still
-                        // waiting for approval as a full week of missing time.
-                        let movement = row
-                            .map(|row| (row.target_min, row.actual_min, row.diff_min))
-                            .unwrap_or((0, 0, 0));
-                        (
-                            Some(balance_min),
-                            Some(month_end.min(cutoff_date)),
-                            Some(movement),
-                        )
-                    };
-
-                let weeks_all_submitted = all_weeks_submitted_for_month(
-                    &pool,
-                    team_member.id,
-                    month_start,
-                    month_end,
-                    team_member.start_date,
-                    team_member_submission_exempt,
-                )
-                .await?;
-
-                Ok::<TeamRow, AppError>(TeamRow {
-                    user_id: team_member.id,
-                    name: format!("{} {}", team_member.first_name, team_member.last_name),
-                    target_min: month_movement
-                        .map(|(target, _, _)| target)
-                        .unwrap_or(month_report.target_min),
-                    actual_min: month_movement
-                        .map(|(_, actual, _)| actual)
-                        .unwrap_or(month_report.actual_min),
-                    diff_min: month_movement.map(|(_, _, diff)| diff),
-                    adjustment_min: if team_member_is_assistant {
-                        None
-                    } else {
-                        Some(
-                            // Capped at today like the balance itself: a
-                            // booking dated later this month has not moved it
-                            // yet, so counting it here would make the monthly
-                            // diff disagree with the balance beside it.
-                            flextime_adjustments_in_range(
-                                &pool,
-                                team_member.id,
-                                team_member.start_date,
-                                month_start,
-                                month_end.min(
-                                    crate::services::reports::flextime_effective_through(
-                                        &pool,
-                                        team_member.start_date,
-                                    )
-                                    .await,
-                                ),
-                            )
-                            .await?,
-                        )
-                    },
-                    leave_account_usage,
-                    sick_days: sick_workdays,
-                    flextime_balance_min,
-                    flextime_balance_as_of,
-                    weeks_all_submitted,
-                })
-            })
-        })
-        .collect();
-
-    // Await handles in spawn order (preserves team_members ordering).
-    // On error, abort any not-yet-awaited handles so they release their DB
-    // connections instead of running detached until the pool times out.
-    let mut result: AppResult<Vec<TeamRow>> = Ok(Vec::with_capacity(handles.len()));
-    for (i, handle) in handles.into_iter().enumerate() {
-        if result.is_err() {
-            handle.abort();
-            continue;
-        }
-        match handle.await {
-            Ok(Ok(row)) => result.as_mut().unwrap().push(row),
-            Ok(Err(e)) => result = Err(e),
-            Err(_) => result = Err(AppError::Internal(format!("team report task {i} panicked"))),
-        }
-    }
-
-    Ok(Json(TeamReport {
-        leave_account_categories,
-        rows: result?,
-    }))
+    Ok(Json(
+        build_team_report(&app_state, &requester, &query.month).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -462,54 +196,9 @@ pub async fn categories(
     requester: User,
     Query(query): Query<CategoryQuery>,
 ) -> AppResult<Json<Vec<CategoryTotal>>> {
-    validate_range(query.from, query.to)?;
-    // Clamp to today so category reports include current-day entries but no future dates.
-    let effective_to = query
-        .to
-        .min(crate::services::settings::app_today(&app_state.pool).await);
-    if query.from > effective_to {
-        return Ok(Json(Vec::new()));
-    }
-
-    // When no user_id is given: leads see team aggregate. Non-leads must provide
-    // user_id explicitly (user-guide: team report scope is leads/admins only).
-    let target_user_id = if let Some(uid) = query.user_id {
-        assert_can_access_user(&app_state, &requester, uid).await?;
-        Some(uid)
-    } else if requester.is_lead() {
-        None
-    } else {
-        return Err(AppError::Forbidden);
-    };
-    // Category breakdown reports include all non-rejected entries regardless of
-    // crediting status (user-guide: "not only crediting categories").
-    let rows = app_state
-        .db
-        .reports
-        .category_rows_for_scope(
-            requester.id,
-            requester.is_admin(),
-            target_user_id,
-            query.from,
-            effective_to,
-        )
-        .await?;
-    let mut category_minutes_map: HashMap<(String, String), i64> = HashMap::new();
-    for (category, color, start_time, end_time) in rows {
-        let minutes =
-            (parse_report_time(&end_time)? - parse_report_time(&start_time)?).num_minutes();
-        *category_minutes_map.entry((category, color)).or_insert(0) += minutes;
-    }
-    let mut sorted_totals: Vec<CategoryTotal> = category_minutes_map
-        .into_iter()
-        .map(|((category, color), minutes)| CategoryTotal {
-            category,
-            color,
-            minutes,
-        })
-        .collect();
-    sort_categories_desc(&mut sorted_totals);
-    Ok(Json(sorted_totals))
+    Ok(Json(
+        category_totals(&app_state, &requester, query.user_id, query.from, query.to).await?,
+    ))
 }
 
 pub async fn team_categories(
@@ -520,63 +209,9 @@ pub async fn team_categories(
     if !requester.is_lead() {
         return Err(AppError::Forbidden);
     }
-    validate_range(query.from, query.to)?;
-    // Clamp to today so team category reports include current-day entries.
-    let effective_to = query
-        .to
-        .min(crate::services::settings::app_today(&app_state.pool).await);
-    if query.from > effective_to {
-        return Ok(Json(Vec::new()));
-    }
-
-    let members = app_state
-        .db
-        .reports
-        .team_category_members(requester.id, requester.is_admin())
-        .await?;
-
-    // Same as the individual breakdown: all non-rejected entries up to today,
-    // regardless of draft/submitted/approved state or crediting status.
-    let rows = app_state
-        .db
-        .reports
-        .team_category_entry_rows(requester.id, requester.is_admin(), query.from, effective_to)
-        .await?;
-
-    let mut user_cat_map: HashMap<i64, HashMap<(String, String), i64>> = HashMap::new();
-    for (user_id, category, color, start_time, end_time) in rows {
-        let minutes =
-            (parse_report_time(&end_time)? - parse_report_time(&start_time)?).num_minutes();
-        *user_cat_map
-            .entry(user_id)
-            .or_default()
-            .entry((category, color))
-            .or_insert(0) += minutes;
-    }
-
-    let result = members
-        .into_iter()
-        .map(|(uid, first, last)| {
-            let mut cats: Vec<CategoryTotal> = user_cat_map
-                .remove(&uid)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|((category, color), minutes)| CategoryTotal {
-                    category,
-                    color,
-                    minutes,
-                })
-                .collect();
-            sort_categories_desc(&mut cats);
-            UserCategoryRow {
-                user_id: uid,
-                name: format!("{first} {last}"),
-                categories: cats,
-            }
-        })
-        .collect();
-
-    Ok(Json(result))
+    Ok(Json(
+        team_category_report(&app_state, &requester, query.from, query.to).await?,
+    ))
 }
 
 /// Query parameters for the overtime endpoint (used by the Dashboard).
@@ -712,4 +347,230 @@ pub async fn report_users(
     }
     let users = active_reportable_team_members(&app_state, &requester).await?;
     Ok(Json(users))
+}
+
+pub fn csv_response(r: MonthReport, uid: i64, file_label: &str) -> AppResult<Response> {
+    // CSV formula-injection guard: bypass via leading spaces "  =cmd" – trim spaces then check.
+    fn safe(s: &str) -> String {
+        let trimmed_spaces = s.trim_start_matches(' ');
+        if trimmed_spaces.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            format!("'{}", s)
+        } else {
+            s.to_string()
+        }
+    }
+    fn csv_err(error: csv::Error) -> AppError {
+        tracing::error!(target: "zerf::reports", "CSV export failed: {error}");
+        AppError::Internal("CSV export failed.".into())
+    }
+    let mut csv_writer = csv::Writer::from_writer(vec![]);
+    csv_writer
+        .write_record([
+            "Date", "Weekday", "Start", "End", "Category", "Minutes", "Status", "Comment",
+            "Absence", "Holiday",
+        ])
+        .map_err(csv_err)?;
+    // Use the already break-adjusted actual_min from the report rather than
+    // re-summing raw entry minutes, so the CSV Total matches the UI and the
+    // documented auto-break deduction behaviour.
+    let csv_total_min = r.actual_min;
+    for day in &r.days {
+        if day.entries.is_empty() {
+            csv_writer
+                .write_record([
+                    day.date.to_string(),
+                    day.weekday.clone(),
+                    "".into(),
+                    "".into(),
+                    "".into(),
+                    "0".into(),
+                    "".into(),
+                    "".into(),
+                    // Use the stored category display name rather than the raw slug so admin-
+                    // created categories (whose slugs are normalized identifiers like
+                    // "comp_time_q3") render with their real name in the export. Seeded
+                    // categories already store their canonical English name ("Vacation",
+                    // "Sick Leave", ...) — consistent with how the day's weekday is
+                    // exported in English regardless of UI language.
+                    safe(&day.absence_name.clone().unwrap_or_default()),
+                    safe(&day.holiday.clone().unwrap_or_default()),
+                ])
+                .map_err(csv_err)?;
+        } else {
+            for entry in &day.entries {
+                csv_writer
+                    .write_record([
+                        day.date.to_string(),
+                        day.weekday.clone(),
+                        entry.start_time.clone(),
+                        entry.end_time.clone(),
+                        safe(&entry.category),
+                        entry.minutes.to_string(),
+                        entry.status.clone(),
+                        safe(&entry.comment.clone().unwrap_or_default()),
+                        // Use the stored category display name rather than the raw slug so admin-
+                        // created categories (whose slugs are normalized identifiers like
+                        // "comp_time_q3") render with their real name in the export. Seeded
+                        // categories already store their canonical English name ("Vacation",
+                        // "Sick Leave", ...) — consistent with how the day's weekday is
+                        // exported in English regardless of UI language.
+                        safe(&day.absence_name.clone().unwrap_or_default()),
+                        safe(&day.holiday.clone().unwrap_or_default()),
+                    ])
+                    .map_err(csv_err)?;
+            }
+        }
+    }
+    csv_writer
+        .write_record([
+            "",
+            "Total",
+            "",
+            "",
+            "",
+            &csv_total_min.to_string(),
+            "",
+            "",
+            "",
+            "",
+        ])
+        .map_err(csv_err)?;
+    let csv_bytes = csv_writer.into_inner().map_err(|error| {
+        tracing::error!(target: "zerf::reports", "CSV export finalize failed: {error}");
+        AppError::Internal("CSV export failed.".into())
+    })?;
+    // Prepend the UTF-8 BOM so that Excel auto-detects the encoding and correctly
+    // splits fields into columns regardless of the system locale.
+    let mut data = Vec::with_capacity(3 + csv_bytes.len());
+    data.extend_from_slice(b"\xEF\xBB\xBF");
+    data.extend_from_slice(&csv_bytes);
+    let mut response = Response::new(axum::body::Body::from(data));
+    let content_type = axum::http::HeaderValue::from_str("text/csv; charset=utf-8")
+        .map_err(|_| AppError::Internal("Failed to build CSV content-type header.".into()))?;
+    response
+        .headers_mut()
+        .insert(axum::http::header::CONTENT_TYPE, content_type);
+    let safe_label: String = file_label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(30)
+        .collect();
+    let content_disposition = format!(
+        "attachment; filename=\"report-user-{}-{}.csv\"",
+        uid, safe_label
+    );
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        axum::http::HeaderValue::from_str(&content_disposition).unwrap_or_else(|_| {
+            axum::http::HeaderValue::from_static("attachment; filename=\"report.csv\"")
+        }),
+    );
+    Ok(response)
+}
+
+/// Build an HTTP file-download response for a generated timesheet PDF.
+/// `file_label` becomes the download filename verbatim (the caller assembles
+/// it, e.g. `user-{id}-{range}` or `team-{range}`); it is sanitised the same
+/// way `csv_response` sanitises its label so the header stays well-formed.
+pub fn pdf_response(bytes: Vec<u8>, file_label: &str) -> AppResult<Response> {
+    let mut response = Response::new(axum::body::Body::from(bytes));
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/pdf"),
+    );
+    let safe_label: String = file_label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(60)
+        .collect();
+    let content_disposition = format!("attachment; filename=\"report-{}.pdf\"", safe_label);
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        axum::http::HeaderValue::from_str(&content_disposition).unwrap_or_else(|_| {
+            axum::http::HeaderValue::from_static("attachment; filename=\"report.pdf\"")
+        }),
+    );
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::reports::{DayDetail, EntryDetail};
+    use axum::body::to_bytes;
+    use axum::http::header;
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn csv_response_adds_formula_injection_guard_and_headers() {
+        let day = DayDetail {
+            date: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            weekday: "Friday".to_string(),
+            entries: vec![EntryDetail {
+                start_time: "08:00".to_string(),
+                end_time: "10:00".to_string(),
+                category: "=cmd".to_string(),
+                color: "#000".to_string(),
+                minutes: 120,
+                counts_as_work: true,
+                status: "approved".to_string(),
+                comment: Some("@note".to_string()),
+            }],
+            actual_min: 120,
+            target_min: 480,
+            full_target_min: 480,
+            absence: Some("+absence".to_string()),
+            absence_name: Some("+absence".to_string()),
+            holiday: Some("\tholiday".to_string()),
+        };
+        let report = MonthReport {
+            user_id: 1,
+            month: "2026-05".to_string(),
+            days: vec![day],
+            target_min: 480,
+            actual_min: 120,
+            diff_min: -360,
+            logged_min: 120,
+            full_month_target_min: 480,
+            weekly_hours: Vec::new(),
+            category_totals: HashMap::new(),
+            weeks_all_submitted: Some(true),
+            weeks_all_approved: Some(true),
+            weeks_submitted: None,
+            weeks_total: None,
+            current_week_status: None,
+        };
+
+        let response = csv_response(report, 1, "2026/05").unwrap();
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "text/csv; charset=utf-8"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "attachment; filename=\"report-user-1-202605.csv\""
+        );
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(body.starts_with(&[0xEF, 0xBB, 0xBF]));
+
+        let mut reader = csv::Reader::from_reader(&body[3..]);
+        let rows: Vec<csv::StringRecord> = reader.records().map(|r| r.unwrap()).collect();
+        assert_eq!(rows[0].get(4).unwrap(), "'=cmd");
+        assert_eq!(rows[0].get(7).unwrap(), "'@note");
+        assert_eq!(rows[0].get(8).unwrap(), "'+absence");
+        assert_eq!(rows[0].get(9).unwrap(), "'\tholiday");
+        assert_eq!(rows[1].get(1).unwrap(), "Total");
+        assert_eq!(rows[1].get(5).unwrap(), "120");
+    }
 }

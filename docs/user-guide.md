@@ -213,14 +213,14 @@ inferred from role alone.
   Assistants submit their weeks and have them approved exactly like everybody
   else — their hours only count, and only reach the payroll report, once the
   week is approved. What they are exempt from is the *demand*: nobody can
-  require a certain amount of booked time from them, so they are never flagged
-  for "weeks missing" and are never reminded of a week they booked nothing in.
-  They are only reminded of bookings they made and have not handed in yet.
-- A non-assistant with weekly hours set to `0` is a non-booking user: approval
-  logic still applies to anything they do book, but they are exempt from
-  week-completeness requirements (the Submissions tile, team report, and
-  monthly PDF upload never flag them for "weeks missing"). Like assistants,
-  they are only reminded of bookings they made and have not handed in yet.
+  require a certain amount of booked time from them, so a week they booked
+  nothing in is never missing and is never reminded of. A booking they made
+  and have not handed in yet does count as missing — on the dashboard, in the
+  team report and in reminders — until they submit it.
+- A non-assistant with weekly hours set to `0` is treated the same way:
+  approval logic still applies to anything they do book, and a week they
+  booked nothing in is never missing. Like assistants, they are only asked for
+  bookings they made and have not handed in yet.
 - Approver: a user who has been explicitly assigned to another user and is
 	active.
 - Admin: manages users, categories, holidays, settings, and can also be an
@@ -554,8 +554,8 @@ do not move the balance until the week they belong to is approved.
 
 Users with role `assistant` do not have a flextime account. This behavior is
 role-based (not inferred from weekly hours). For assistants, flextime and
-overtime reports return no rows and submission completeness for past weeks is
-treated as complete. If an assistant later becomes an employee, the time as an
+overtime reports return no rows, and a week they booked nothing in never counts
+as missing. If an assistant later becomes an employee, the time as an
 assistant still has no flextime: hours booked then do not count towards the
 new flextime balance.
 
@@ -565,7 +565,7 @@ Daily target is the number of hours you are expected to work on a given day.
 
 Daily target hours are `0` when:
 
-- Day is a weekend (for your configured work schedule),
+- Day is not one of your working days,
 - Day is a public holiday,
 - Day is covered by an approved absence (vacation, sick leave, training, etc.),
 - Day is before your start date,
@@ -573,21 +573,17 @@ Daily target hours are `0` when:
 
 Absences from categories with cost type `flextime` (e.g. flextime reduction) are the exception: they follow the absence workflow and block normal time entry creation on those days, but the daily work target is not removed. This lets the days reduce your flextime balance intentionally. To prevent the balance from going below the configured minimum (default 0 minutes; admin can override via the `flextime_min_balance_min` setting), the balance is checked TWICE: when you submit the request AND when the approver approves it. The check accounts for any other already-pending/approved flextime-cost absences you have — including ones in weeks that are not approved yet, which are not in your balance until they are — so multiple requests that each individually fit cannot together breach the floor, and the approver's re-check catches the case where you spent balance between request and approval.
 
-Otherwise, your weekly hours are spread evenly across a fixed pool of
-weekdays, and that same daily target applies on every one of them —
-regardless of how many days you are actually contracted to work:
+Otherwise, your weekly hours are spread evenly over your working days: the
+weekdays your contract places work on, which an admin records in your user
+profile (see [Working days](#working-days)).
+**Daily target = weekly hours ÷ number of working days.**
 
-- **1 to 5 days a week:** the pool is Monday–Friday, so **daily target =
-  weekly hours ÷ 5**. You choose freely which of the five weekdays you work.
-- **6 days a week:** the pool is Monday–Saturday, so **daily target =
-  weekly hours ÷ 6**.
-- **7 days a week:** every day counts, so **daily target = weekly hours ÷ 7**.
-
-Example: if you work 40 hours per week over 5 days, your daily target is
-8 hours. If you work 24 hours per week over 3 days, your daily target is
-still 4.8 hours on every weekday (24 ÷ 5) — you simply stop logging time once
-you have worked your 3 days, and a public holiday removes a fifth of your
-weekly target, not a third of it.
+Example: if you work 40 hours per week from Monday to Friday, your daily target
+is 8 hours. If you work 24 hours per week on Monday, Tuesday and Wednesday,
+your daily target is 8 hours on each of those three days and `0` on Thursday
+and Friday. Hours you book on a day that is not one of your working days count
+in full as flextime gain. A public holiday on one of your working days removes
+that day's target; a holiday on a day you never work changes nothing.
 
 ### What counts toward flextime actuals
 
@@ -738,8 +734,7 @@ matter how many days you worked in it, and no matter how many working days per
 week your contract has. It also does not matter whether you reached your weekly
 target hours.
 
-You are free to spread your working days across the week as you like; Zerf does
-not expect you on fixed weekdays.
+On which days of the week you booked makes no difference either.
 
 A week is considered **complete** when:
 
@@ -754,9 +749,11 @@ A week is considered **complete** when:
   applies to people with a fixed working-time contract; for assistants an empty
   week means nothing, see below.)
 
-For users with role `assistant`, past-week completeness is always treated as
-complete. That only switches off the demand — they still submit their weeks and
-still need an approver's decision before their hours count anywhere.
+For assistants and users without weekly hours, a week they booked nothing in is
+never missing. A week counts as incomplete for them only when something they
+booked is still a draft, or a rejected entry has not been corrected. They still
+submit their weeks and still need an approver's decision before their hours
+count anywhere.
 
 A week is considered **incomplete** when:
 
@@ -767,9 +764,10 @@ A week is considered **incomplete** when:
   for.
 
 The same rule drives the Submissions tile, the month report, the team
-report's submission column, the monthly submission reminder, the payroll
-report, and the scheduled timesheet PDF upload. They can never disagree with
-each other.
+report's submission column, the dashboard's Team submissions card, the monthly
+submission reminder, and the scheduled timesheet PDF upload, so they give the
+same answer about the same week. The payroll report asks a different question,
+see [Payroll Report](#payroll-report).
 
 A month is judged by the weeks that overlap it, each one from its Friday on.
 That includes the week at the end of a month that reaches into the next one:
@@ -1112,7 +1110,16 @@ Zerf distinguishes between workflow coverage and work-credit math.
   the full text. Entries without a comment show a dash.
 - Rows whose hours are not final yet are shown in grey: entries still in draft,
   and entries that have been submitted but not approved. Rejected entries are
-  struck through.
+  not listed; they count nowhere until they are corrected.
+- The **Logged** tile shows every hour booked on work categories in the shown
+  period, drafts and hours still waiting for approval included, after any
+  automatic break. Rejected entries do not count. Below it is the target of the
+  same days: for a finished period the whole target, for a period that runs up
+  to today the target so far. People without weekly hours see their hours
+  alone.
+- Under the heading, **Weekly hours** names the hours the shown period was
+  worked under. If they changed during the period, each part is listed with the
+  date it started.
 - Next to **Logged** a **Submissions** tile shows how many weeks of the shown
   period you have handed in, for example *3 of 4 weeks*. Weeks are counted
   whole: a week that reaches beyond the start or the end of the period is
@@ -1586,6 +1593,14 @@ their own submission policy.
 Team leads can access team-scoped reports covering their direct reports plus
 themselves.
 
+- The team table and the category breakdown list the same people in the same
+  order: employees and team leads first, then assistants, then admins, each
+  group by last name. People whose contract starts after the shown month are
+  not listed yet.
+- **All weeks submitted** says *Yes* when every week that is due so far has
+  been handed in. For assistants and people without weekly hours it says *Yes*
+  when everything they booked has been handed in; a week they booked nothing in
+  is never missing. A week is due from its Friday.
 - The **Monthly diff** column shows how the flextime balance moved in the
   month, and it counts the same weeks the balance does: only fully approved
   weeks. A week that is still being worked or waits for approval is not in it,
@@ -1599,9 +1614,9 @@ themselves.
   (rather than one user at a time). Its per-user sections are ordered by role
   — team leads, then employees, then assistants, then admins — and
   alphabetically within each role, matching the on-screen user lists.
-- The PDF table shows every non-rejected entry with a **Status** column (Draft,
-  Submitted, or Approved) so you can see which entries are included in the
-  **Total (approved)** row at the bottom. The Total counts only approved,
+- The PDF table and the CSV export show every non-rejected entry with a
+  **Status** column (Draft, Submitted, or Approved) so you can see which entries
+  are included in the **Total (approved)** row at the bottom. The Total counts only approved,
   work-crediting entries after automatic break deduction — entries that are
   still draft or submitted, or belong to a non-crediting category, appear in
   the Duration column but are not counted in the Total.
@@ -2264,7 +2279,7 @@ Just as importantly, these do **not** hold it back:
 - **An assistant's absence**, of any kind, for the same reason.
 
 A month that is still open is a normal situation, not a fault. The **Payroll
-Report** card on the dashboard shows team leads and admins what the month holds.
+Report** card on the dashboard shows admins what the month holds.
 Once the send day has passed and the report is being held back, the
 administrators receive **one** notification naming the people it is waiting for —
 once per month, not once per night. The report is then sent by itself as soon as

@@ -1546,26 +1546,31 @@ impl ReportDb {
         .await?)
     }
 
-    /// All active time-tracking users in the team scope for the category report.
-    /// Pure-admin users (tracks_time=FALSE) are excluded to stay consistent with the
-    /// team overview report, which filters them out via `.filter(|m| m.tracks_time)`.
+    /// All active time-tracking users in the team scope for the category report
+    /// whose contract has begun by `period_end`. Pure-admin users
+    /// (tracks_time=FALSE) are excluded to stay consistent with the team
+    /// overview report, which filters them out via `.filter(|m| m.tracks_time)`
+    /// and leaves out people who had not started yet in the same way.
     pub async fn team_category_members(
         &self,
         requester_id: i64,
         is_admin: bool,
+        period_end: NaiveDate,
     ) -> AppResult<Vec<(i64, String, String)>> {
         if is_admin {
             Ok(sqlx::query_as(
                 "SELECT id, first_name, last_name FROM users \
-                 WHERE active=TRUE AND tracks_time=TRUE ORDER BY last_name, first_name, id",
+                 WHERE active=TRUE AND tracks_time=TRUE AND start_date <= $1 \
+                 ORDER BY last_name, first_name, id",
             )
+            .bind(period_end)
             .fetch_all(&self.pool)
             .await?)
         } else {
             // Non-admin leads: exclude admin subjects from lead-scoped views.
             Ok(sqlx::query_as(
                 "SELECT id, first_name, last_name FROM users \
-                 WHERE active=TRUE AND tracks_time=TRUE \
+                 WHERE active=TRUE AND tracks_time=TRUE AND start_date <= $2 \
                  AND (id=$1 OR id IN (\
                      SELECT ua.user_id FROM user_approvers ua \
                      JOIN users u ON u.id = ua.user_id \
@@ -1574,6 +1579,7 @@ impl ReportDb {
                  ORDER BY last_name, first_name, id",
             )
             .bind(requester_id)
+            .bind(period_end)
             .fetch_all(&self.pool)
             .await?)
         }

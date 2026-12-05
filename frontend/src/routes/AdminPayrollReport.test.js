@@ -221,7 +221,7 @@ describe("AdminPayrollReport", () => {
     expect(target.textContent).toContain("Lohnmeldung automatisch senden");
     expect(target.textContent).toContain("Versandtag (1-28)");
     expect(target.textContent).toContain(
-      "Sind noch Wochen, Abwesenheiten oder Arbeitszeiten offen",
+      "Sind noch Arbeitszeiten nicht genehmigt oder Abwesenheiten nicht entschieden",
     );
     expect(target.textContent).not.toContain("am konfigurierten Tag");
   });

@@ -464,6 +464,30 @@ impl WeeklyHoursHistory {
     pub fn has_target_on(&self, date: NaiveDate) -> bool {
         self.in_force(date).is_some()
     }
+
+    /// The weekly hours in force across `[from, to]`, each paired with the
+    /// first day of the window it applies on. A window nothing changed in
+    /// yields a single span starting at `from`; `None` marks a stretch without
+    /// a work target.
+    ///
+    /// A report shows these next to its numbers. Showing today's hours instead
+    /// put a raise from 20 to 30 hours next to the months that were still
+    /// worked, and judged, at 20.
+    pub fn spans(&self, from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDate, Option<f64>)> {
+        if to < from {
+            return Vec::new();
+        }
+        let mut spans = vec![(from, self.in_force(from))];
+        // Entries are sorted by date, so each change inside the window starts
+        // the next span — unless it repeats the value already in force.
+        for (valid_from, hours) in &self.entries {
+            let inside_window = *valid_from > from && *valid_from <= to;
+            if inside_window && spans.last().map(|(_, current)| current) != Some(hours) {
+                spans.push((*valid_from, *hours));
+            }
+        }
+        spans
+    }
 }
 
 /// The days `ranges` cost against a leave account.
@@ -661,6 +685,45 @@ mod tests {
         assert!(zero.has_target_on(d(3, 3)));
         assert!(!WeeklyHoursHistory::no_target().has_target_on(d(3, 3)));
         assert_eq!(WeeklyHoursHistory::no_target().on(d(3, 3)), 0.0);
+    }
+
+    #[test]
+    fn spans_name_the_hours_in_force_inside_a_window() {
+        let d = |m, day| NaiveDate::from_ymd_opt(2030, m, day).unwrap();
+        let history = WeeklyHoursHistory::new(
+            vec![
+                (d(1, 1), None),
+                (d(3, 1), Some(20.0)),
+                (d(6, 1), Some(30.0)),
+                (d(9, 1), Some(30.0)),
+            ],
+            99.0,
+        );
+        // Nothing changes inside May: one span, starting where the window does.
+        assert_eq!(
+            history.spans(d(5, 1), d(5, 31)),
+            vec![(d(5, 1), Some(20.0))]
+        );
+        // A raise on 1 June splits a window across it.
+        assert_eq!(
+            history.spans(d(5, 15), d(6, 30)),
+            vec![(d(5, 15), Some(20.0)), (d(6, 1), Some(30.0))]
+        );
+        // A row repeating the hours already in force starts no new span.
+        assert_eq!(
+            history.spans(d(8, 1), d(9, 30)),
+            vec![(d(8, 1), Some(30.0))]
+        );
+        // A stretch without a target is named as such.
+        assert_eq!(
+            history.spans(d(2, 1), d(3, 31)),
+            vec![(d(2, 1), None), (d(3, 1), Some(20.0))]
+        );
+        assert!(history.spans(d(6, 2), d(6, 1)).is_empty());
+        assert_eq!(
+            WeeklyHoursHistory::no_target().spans(d(1, 1), d(1, 31)),
+            vec![(d(1, 1), None)]
+        );
     }
 
     use super::*;

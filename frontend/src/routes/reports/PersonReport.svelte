@@ -29,7 +29,7 @@
   import DataTable from "../../lib/ui/DataTable.svelte";
   import LoadingState from "../../lib/ui/LoadingState.svelte";
   import LeaveAccountCard from "../../lib/ui/LeaveAccountCard.svelte";
-  import { hasFlextimeAccount, isAssistantUser } from "../../rolePolicy.js";
+  import { hasFlextimeAccount } from "../../rolePolicy.js";
   import {
     getFlextimeReport,
     getLeaveBalances,
@@ -51,6 +51,7 @@
     absenceKindTotals,
     dedupeAbsences,
     sortAbsencesOldestFirst,
+    weeklyHoursSpansToShow,
   } from "../../lib/domain/reports.js";
   import { findUserById } from "../../lib/domain/users.js";
 
@@ -141,7 +142,6 @@
 
   // --- Time-based data (month report or range report + flextime). ---
   async function loadReportData(id, user, mode, m, f, t2) {
-    const isAssist = isAssistantUser(user);
     const flexAccount = hasFlextimeAccount(user);
     const period = { mode, month: m, from: f, to: t2 };
 
@@ -179,9 +179,11 @@
         flextimeBalanceAsOf: flextime.balanceAsOf,
         chartRange: { from: chartFrom, to: chartTo },
         absences,
-        targetForSub: monthReport.full_month_target_min,
+        // The month report's target counts the days up to today, so for a
+        // month that reaches today it is the target so far, not the whole
+        // month's — the same test the custom range below uses.
+        targetSoFar: absenceTo >= todayIso,
         isFutureOnly: false,
-        isAssistant: isAssist,
         hasFlextime: flexAccount,
       };
     }
@@ -222,9 +224,10 @@
       flextimeBalanceAsOf: flextime.balanceAsOf,
       chartRange: { from: rangeFrom, to: cappedTo },
       absences,
-      targetForSub: monthReport?.target_min ?? null,
+      // The hours were asked for up to today at the latest, so a range that
+      // reaches today has a target so far rather than a final one.
+      targetSoFar: t2 >= todayIso,
       isFutureOnly: !active,
-      isAssistant: isAssist,
       hasFlextime: flexAccount,
     };
   }
@@ -519,10 +522,33 @@
     ? absenceKindTotals(reportData.absences)
     : {};
 
-  // Assistants (Aushilfen) normally have no weekly target, so avoid an
-  // artificial target subtext in their time summary.
-  $: hideTargetSub =
-    reportData?.isAssistant && (reportData.targetForSub || 0) === 0;
+  // The weekly hours the shown period was worked under, split where they
+  // changed. Null for people without a work target (assistants, contracts
+  // without weekly hours): they get neither the line nor a target to compare
+  // their hours with.
+  $: weeklyHoursSpans = weeklyHoursSpansToShow(
+    reportData?.monthReport?.weekly_hours,
+  );
+  $: loggedMin = reportData?.monthReport?.logged_min || 0;
+  $: targetMin = reportData?.monthReport?.target_min || 0;
+
+  // "20 h · from 06/01/2026: 30 h": the hours of each stretch of the period.
+  function weeklyHoursText(spans, translate) {
+    return spans
+      .map((span, index) => {
+        const hours =
+          span.weekly_hours == null
+            ? translate("no work target")
+            : formatHours(span.weekly_hours);
+        return index === 0
+          ? hours
+          : translate("from {date}: {hours}", {
+              date: fmtDate(span.from),
+              hours,
+            });
+      })
+      .join(" · ");
+  }
 </script>
 
 <SectionCard>
@@ -545,28 +571,38 @@
         </button>
       </div>
       <!-- The contracted weekly hours put the numbers below into context, so
-           they get their own line under the heading rather than trailing it. -->
-      {#if selectedUser?.weekly_hours && selectedUser.weekly_hours > 0}
+           they get their own line under the heading rather than trailing it.
+           They are the hours of the shown period, not today's: a past month
+           worked under other hours must not be labelled with the new ones. -->
+      {#if weeklyHoursSpans}
         <div class="weekly-hours-tag">
-          {$t("Weekly hours")}: {formatHours(selectedUser.weekly_hours)}
+          {$t("Weekly hours")}: {weeklyHoursText(weeklyHoursSpans, $t)}
         </div>
       {/if}
       {#if activeHelp === "report"}
         <div class="report-note">{$t("help_employee_details")}</div>
       {/if}
       <div class="stat-cards mb-16">
+        <!-- Everything booked so far against the target of the same days, as
+             on the time-tracking page. Comparing the running month's hours
+             with the whole month's target painted it as behind until its
+             last days, and leaving drafts out read as no work at all for a
+             week that was booked but not handed in yet. -->
         <StatCard
-          color={reportData.isAssistant
+          color={!weeklyHoursSpans
             ? "var(--text-primary)"
-            : reportData.monthReport.submitted_min >=
-                (reportData.targetForSub || 0)
+            : loggedMin >= targetMin
               ? "var(--accent)"
               : "var(--warning-text)"}
-          sub={hideTargetSub
+          sub={!weeklyHoursSpans
             ? ""
-            : $t("of {target} target", {
-                target: formatHours((reportData.targetForSub || 0) / 60),
-              })}
+            : reportData.targetSoFar
+              ? $t("of {target} target so far", {
+                  target: formatHours(targetMin / 60),
+                })
+              : $t("of {target} target", {
+                  target: formatHours(targetMin / 60),
+                })}
         >
           <span slot="label" class="stat-card-label-help">
             <span>{$t("Logged")}</span>
@@ -578,7 +614,7 @@
               <Icon name="Info" size={12} />
             </button>
           </span>
-          {formatHours((reportData.monthReport.submitted_min || 0) / 60)}
+          {formatHours(loggedMin / 60)}
         </StatCard>
 
         {#if reportData.hasFlextime}
@@ -749,7 +785,6 @@
             <tbody>
               {#each reportData.monthReport.entries as e, i (`${e.entry_date}-${e.start_time}-${e.end_time}-${i}`)}
                 <tr
-                  class:entry-rejected={e.status === "rejected"}
                   class:entry-unapproved={e.status === "draft" ||
                     e.status === "submitted"}
                 >

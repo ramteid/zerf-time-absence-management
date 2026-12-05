@@ -105,13 +105,15 @@ export function buildTimesheetCsv({
   // switched on this total came out higher than the same figure everywhere
   // else in the app — the backend's CSV export takes `actual_min` for exactly
   // this reason. The day-level fallback keeps an older cached response working.
+  // The rows above also list drafts and entries awaiting approval, so the
+  // label says what the total holds, as the PDF's does.
   const totalMin = Number.isFinite(report.actual_min)
     ? report.actual_min
     : report.days.reduce((sum, day) => sum + (day.actual_min || 0), 0);
   rows.push(
     csvEncode([
       "",
-      translate("Total"),
+      translate("Total (approved)"),
       "",
       "",
       "",
@@ -197,11 +199,15 @@ export function buildTimesheetCsv({
   return rows.join("\r\n");
 }
 
-// Turns arbitrary text (user names) into a safe file-name fragment.
+// Turns arbitrary text (user names) into a safe file-name fragment. Letters
+// of any alphabet stay, so "Jürgen Müller" keeps his umlauts instead of
+// becoming "J-rgen-M-ller"; everything else that could upset a file system
+// becomes a hyphen.
 export function safeFileNamePart(value, fallback = "report") {
   const cleaned = String(value || "")
     .trim()
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}._-]+/gu, "-")
     .replace(/^-+|-+$/g, "");
   return cleaned || fallback;
 }

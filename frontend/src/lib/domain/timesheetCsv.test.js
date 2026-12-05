@@ -100,7 +100,8 @@ describe("buildTimesheetCsv", () => {
     expect(rows[1]).toContain("08:00");
     expect(rows[2]).toContain("2026-05-05");
     expect(rows[2]).toContain("0:00"); // empty day
-    expect(rows[3]).toContain("Total");
+    // The rows list drafts too, so the label says the total is approved only.
+    expect(rows[3]).toContain("Total (approved)");
     expect(rows[3]).toContain("8:00"); // only the approved entry counts
   });
 
@@ -173,7 +174,7 @@ describe("buildTimesheetCsv", () => {
       translate,
     }).split("\r\n");
     expect(rows[1]).toContain("9:00");
-    expect(rows.at(-1)).toContain("Total");
+    expect(rows.at(-1)).toContain("Total (approved)");
     expect(rows.at(-1)).toContain("8:15");
   });
 
@@ -297,7 +298,14 @@ describe("buildTimesheetCsv", () => {
 
 describe("safeFileNamePart", () => {
   it("replaces unsafe characters with a hyphen", () => {
-    expect(safeFileNamePart("Ada Lövström!")).toBe("Ada-L-vstr-m");
+    expect(safeFileNamePart("Ada Lovelace!")).toBe("Ada-Lovelace");
+    expect(safeFileNamePart("a/b\\c:d")).toBe("a-b-c-d");
+  });
+
+  it("keeps letters of any alphabet, umlauts included", () => {
+    expect(safeFileNamePart("Jürgen Müller-Weiß")).toBe("Jürgen-Müller-Weiß");
+    // A decomposed umlaut (o + combining diaeresis) is joined, not cut apart.
+    expect(safeFileNamePart("Lo\u0308w")).toBe("Löw");
   });
 
   it("falls back when the cleaned result is empty", () => {

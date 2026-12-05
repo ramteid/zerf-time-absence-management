@@ -144,13 +144,6 @@
   padding: 10px 16px;
 }
 
-/* Rejected entries: strike through data cells; chips keep their own styling
-   via .zf-chip { text-decoration: none } (base) and their own color classes */
-tr.entry-rejected > td {
-  text-decoration: line-through;
-  color: var(--text-tertiary);
-}
-
 /* Entries that are not approved yet (draft or submitted): greyed out, so a row
    whose hours are not final is recognizable at a glance instead of only by its
    status chip. */

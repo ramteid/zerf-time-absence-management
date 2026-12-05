@@ -1142,7 +1142,9 @@ async fn reports_full_workflow() {
             .unwrap();
         assert_eq!(tuesday_row["actual_min"], 0);
         assert_eq!(tuesday_row["entries"].as_array().unwrap().len(), 1);
-        assert_eq!(body["submitted_min"], 0);
+        // The approved entry is on a category that does not count as work,
+        // so nothing of it is logged time.
+        assert_eq!(body["logged_min"], 0);
         // Category totals include all non-rejected entries regardless of
         // crediting status (user-guide: "not only crediting categories").
         // The approved flextime-reduction entry (4h = 240 min) appears here.
@@ -1632,6 +1634,19 @@ async fn reports_full_workflow() {
         assert_eq!(st, StatusCode::OK, "create tuesday entry");
         let tuesday_entry = id(&body);
 
+        // Drafts are logged time too, exactly as on the time-tracking page:
+        // the Reports page's "Logged" tile must not read zero for a week that
+        // is booked but not handed in yet.
+        let (st, draft_body) = emp
+            .get(&format!(
+                "/api/v1/reports/range?from={}&to={}",
+                monday, tuesday
+            ))
+            .await;
+        assert_eq!(st, StatusCode::OK, "own range report with drafts");
+        assert_eq!(draft_body["logged_min"], 360, "drafts count as logged");
+        assert_eq!(draft_body["actual_min"], 0, "nothing is approved yet");
+
         let (st, _) = emp
             .post(
                 "/api/v1/time-entries/submit",
@@ -1660,8 +1675,8 @@ async fn reports_full_workflow() {
             "range actual counts only approved time"
         );
         assert_eq!(
-            range_body["submitted_min"], 360,
-            "submitted_min includes submitted-but-not-yet-approved work"
+            range_body["logged_min"], 360,
+            "logged_min includes work that is not approved yet"
         );
 
         let (st, _) = emp
@@ -1888,17 +1903,21 @@ async fn report_permission_guards_reject_non_reportable_users_on_every_personal_
     app.cleanup().await;
 }
 
-/// A non-assistant employee with `weekly_hours=0` is a non-booking user: the
-/// monthly submission reminder already skips them, so week-completeness
-/// checks (Submissions tile, team report) must exempt them too — otherwise
-/// they are flagged "weeks missing" by a check tied to a reminder that never
-/// fires. A normal employee with unlogged past weeks is used as a control to
-/// confirm the exemption is specific to zero hours, not a blanket pass.
+/// A non-assistant employee with `weekly_hours=0` owes no weeks
+/// (`roles::has_submission_obligation`): a week they booked nothing in is no
+/// gap, so the week-completeness checks (Submissions tile, team report) must
+/// not flag them for it. A normal employee with unlogged past weeks is the
+/// control that confirms the exemption is specific to zero hours, not a
+/// blanket pass.
+///
+/// What they *did* book still has to be handed in. The dashboard's Team
+/// submissions card shows such a person red for a draft on a due day, and the
+/// reports used to call the same person done regardless.
 #[tokio::test]
 async fn zero_weekly_hours_employee_exempt_from_week_completeness_checks() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
-    let (lead_id, lead_pw, _emp_id, _emp_pw, monday, _cat_id) =
+    let (lead_id, lead_pw, _emp_id, _emp_pw, monday, cat_id) =
         bootstrap_team_with_suffix(&app, &admin, false, "zero-hours").await;
     let lead = login_change_pw(&app, "lead-zero-hours@example.com", &lead_pw).await;
     let month = monday[..7].to_string();
@@ -1987,7 +2006,86 @@ async fn zero_weekly_hours_employee_exempt_from_week_completeness_checks() {
         "team report still flags the normal-hours control employee"
     );
 
+    // A draft on a due day is booked work that was never handed in.
+    let zero_hours = login_change_pw(
+        &app,
+        "zero-hours-emp@example.com",
+        &temp_pw(&zero_hours_body),
+    )
+    .await;
+    let (st, draft) = zero_hours
+        .post(
+            "/api/v1/time-entries",
+            &json!({
+                "entry_date": monday, "start_time": "08:00", "end_time": "10:00",
+                "category_id": cat_id, "comment": "booked, not handed in"
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "zero-hours employee books a draft");
+    let draft_id = id(&draft);
+
+    assert_eq!(
+        submission_verdicts(&lead, zero_hours_id, &month).await,
+        (json!(false), json!(false), json!(false)),
+        "a draft on a due day is not handed in, in the month and the team report alike"
+    );
+
+    let (st, _) = zero_hours
+        .post("/api/v1/time-entries/submit", &json!({"ids": [draft_id]}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "hand the draft in");
+    assert_eq!(
+        submission_verdicts(&lead, zero_hours_id, &month).await,
+        (json!(true), json!(false), json!(true)),
+        "handed in and waiting for the approver"
+    );
+
+    let (st, _) = lead
+        .post(
+            "/api/v1/time-entries/batch-approve",
+            &json!({"ids": [draft_id]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "approve the entry");
+    assert_eq!(
+        submission_verdicts(&lead, zero_hours_id, &month).await,
+        (json!(true), json!(true), json!(true)),
+        "approved"
+    );
+
     app.cleanup().await;
+}
+
+/// What the month report (handed in, approved) and the team report (handed
+/// in) say about one person's month.
+async fn submission_verdicts(
+    client: &TestClient,
+    user_id: i64,
+    month: &str,
+) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
+    let (st, report) = client
+        .get(&format!(
+            "/api/v1/reports/month?user_id={user_id}&month={month}"
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "month report: {report}");
+    let (st, team) = client
+        .get(&format!("/api/v1/reports/team?month={month}"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "team report: {team}");
+    let team_row = team["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["user_id"].as_i64() == Some(user_id))
+        .cloned()
+        .expect("person present in team report");
+    (
+        report["weeks_all_submitted"].clone(),
+        report["weeks_all_approved"].clone(),
+        team_row["weeks_all_submitted"].clone(),
+    )
 }
 
 /// The combined "all employees" timesheet PDF (`GET /reports/pdf` with no
@@ -2689,6 +2787,91 @@ async fn a_leave_day_costs_one_of_the_contracts_own_working_days() {
         .await
         .is_ok(),
         "the Tuesday after it is a working day"
+    );
+
+    app.cleanup().await;
+}
+
+/// Somebody whose contract starts after the shown month was not part of it.
+/// The team report and the category table beside it list only people who had
+/// started by the month's end. A future hire used to appear as a row of zeros
+/// with every week handed in, which reads like somebody who did no work.
+#[tokio::test]
+async fn people_who_start_after_the_month_are_not_in_the_team_report() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (lead_id, lead_pw, emp_id, _emp_pw, monday, _cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "future-hire").await;
+    let lead = login_change_pw(&app, "lead-future-hire@example.com", &lead_pw).await;
+
+    let monday_date = NaiveDate::parse_from_str(&monday, "%Y-%m-%d").expect("monday");
+    let month_start = monday_date.with_day(1).expect("first of month");
+    let next_month_start = (month_start + Duration::days(31))
+        .with_day(1)
+        .expect("first of next month");
+    let month_end = next_month_start - Duration::days(1);
+    let month = month_start.format("%Y-%m").to_string();
+    let next_month = next_month_start.format("%Y-%m").to_string();
+
+    let (st, body) = admin
+        .post(
+            "/api/v1/users",
+            &json!({
+                "email": "future-hire@example.com",
+                "first_name": "Fiona",
+                "last_name": "Future",
+                "role": "employee",
+                "weekly_hours": 39,
+                "start_date": next_month_start.format("%Y-%m-%d").to_string(),
+                "approver_ids": [lead_id]
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "create future hire: {body}");
+    let future_hire_id = id(&body);
+
+    let user_ids = |rows: &serde_json::Value| -> Vec<i64> {
+        rows.as_array()
+            .expect("rows")
+            .iter()
+            .filter_map(|row| row["user_id"].as_i64())
+            .collect()
+    };
+
+    for (viewer, label) in [(&lead, "lead"), (&admin, "admin")] {
+        let (st, team) = viewer
+            .get(&format!("/api/v1/reports/team?month={month}"))
+            .await;
+        assert_eq!(st, StatusCode::OK, "{label}: team report");
+        let listed = user_ids(&team["rows"]);
+        assert!(listed.contains(&emp_id), "{label}: employee is listed");
+        assert!(
+            !listed.contains(&future_hire_id),
+            "{label}: nobody who starts after the month: {team}"
+        );
+
+        let (st, categories) = viewer
+            .get(&format!(
+                "/api/v1/reports/team-categories?from={month_start}&to={month_end}"
+            ))
+            .await;
+        assert_eq!(st, StatusCode::OK, "{label}: team categories");
+        let listed = user_ids(&categories);
+        assert!(listed.contains(&emp_id), "{label}: employee is listed");
+        assert!(
+            !listed.contains(&future_hire_id),
+            "{label}: the category table lists the same people: {categories}"
+        );
+    }
+
+    // The month the contract starts in lists them.
+    let (st, team) = lead
+        .get(&format!("/api/v1/reports/team?month={next_month}"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "team report of the starting month");
+    assert!(
+        user_ids(&team["rows"]).contains(&future_hire_id),
+        "listed from the month their contract starts: {team}"
     );
 
     app.cleanup().await;

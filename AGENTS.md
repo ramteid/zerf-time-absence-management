@@ -342,6 +342,17 @@ worked minutes included, because hours booked as an assistant were paid as they
 were and are not flextime. The plain range report still shows them as worked.
 Contracts without a work target have no target for all time
 (`services::work_schedules::weekly_hours_for` → `WeeklyHoursHistory::no_target`).
+A report names the hours its period was worked under, never today's:
+`MonthReport::weekly_hours` is `WeeklyHoursHistory::spans` over the period, one
+span per change, `None` for a stretch without a target. The Reports page used to
+label a month worked at 20 hours with a raise to 30 that came later.
+
+The Reports page's **Logged** tile reads `MonthReport::logged_min`: every
+non-rejected booking on a crediting category, drafts included, after the day's
+automatic break — the figure the time page shows under the same label. It is
+compared with `target_min`, the target of the same days up to today. It used to
+leave drafts out and be compared with the whole month's target, so a booked but
+unsubmitted week read as no work and the running month always looked behind.
 
 **Hours and weekdays change from one date** (`changes_from`, formerly
 `weekly_hours_from`, still accepted as an alias): not before the contract start,
@@ -477,6 +488,14 @@ was behind on any day before Friday. A finished month is judged in full, except
 that its straddling week waits for its Friday. The export gates
 (`all_weeks_ready_for_timesheet_export`) do not use it: they only run on months
 whose documents must be final.
+People without a submission duty (`roles::has_submission_obligation`) owe no
+weeks, but their verdict is no blanket yes either: the month report's pair and
+the team report's column (`reports::bookings_handed_in`) ask whether anything
+they booked on a due day is still a draft or an uncorrected rejection — the
+question the Team submissions card asks them. Answering yes regardless left an
+assistant green in the reports while the card showed the draft that held up the
+payroll report. The team report and its category table list only people whose
+contract had begun by the end of the period, like the card.
 `reports::JudgedDays` decides which *days* of those weeks may be looked at.
 Month-scoped checks (Submissions tile, month report, timesheet export gate,
 month-end reminders) clamp to the month, so a draft booked in the new month

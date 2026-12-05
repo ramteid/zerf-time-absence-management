@@ -237,7 +237,7 @@
           </label>
           <div class="field-hint">
             {$t(
-              "Sends the previous month's report as a PDF on the selected day. If weeks, absences, or working hours are still open, it is sent later automatically. Email must be set up first.",
+              "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.",
             )}
           </div>
         </div>

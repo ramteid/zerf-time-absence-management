@@ -236,6 +236,64 @@ describe("TeamReport", () => {
     expect(target.textContent).toContain("Yes"); // Alice: all weeks submitted
   });
 
+  it("lists people in the same order in the team table and the category table", async () => {
+    // Employees and team leads first, then assistants, then admins; each
+    // group by last name. The server sends both lists in other orders.
+    const roster = [
+      { id: 1, role: "admin", first_name: "Anna", last_name: "Admin" },
+      { id: 2, role: "assistant", first_name: "Bert", last_name: "Aushilfe" },
+      { id: 3, role: "team_lead", first_name: "Zoe", last_name: "Zander" },
+      { id: 4, role: "employee", first_name: "Alma", last_name: "Berg" },
+    ];
+    const teamRow = (user_id, name) => ({
+      user_id,
+      name,
+      flextime_balance_min: 0,
+      diff_min: 0,
+      sick_days: 0,
+      leave_account_usage: [],
+      weeks_all_submitted: true,
+    });
+    getTeamReport.mockResolvedValueOnce({
+      leave_account_categories: [],
+      rows: [
+        teamRow(1, "Anna Admin"),
+        teamRow(3, "Zoe Zander"),
+        teamRow(2, "Bert Aushilfe"),
+        teamRow(4, "Alma Berg"),
+      ],
+    });
+    getTeamCategoryReport.mockResolvedValueOnce(
+      roster.map((user) => ({
+        user_id: user.id,
+        name: `${user.first_name} ${user.last_name}`,
+        categories: [{ category: "Work", color: "#111", minutes: 60 }],
+      })),
+    );
+    component = mount(TeamReport, {
+      target,
+      props: {
+        users: roster,
+        periodMode: "month",
+        month: "2026-05",
+        from: "",
+        to: "",
+      },
+    });
+    const tables = await waitFor(() => {
+      const found = target.querySelectorAll("table");
+      return found.length >= 2 ? found : null;
+    });
+    const firstColumn = (table) =>
+      [...table.querySelectorAll("tbody tr")].map((row) =>
+        row.querySelector("td").textContent.trim(),
+      );
+
+    const expected = ["Alma Berg", "Zoe Zander", "Bert Aushilfe", "Anna Admin"];
+    expect(firstColumn(tables[0])).toEqual(expected);
+    expect(firstColumn(tables[1])).toEqual(expected);
+  });
+
   it("renders one column per independent leave-account category, bound by category_id", async () => {
     getTeamReport.mockResolvedValueOnce({
       leave_account_categories: [

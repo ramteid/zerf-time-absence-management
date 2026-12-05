@@ -2039,18 +2039,27 @@ async fn reports_repository_workflow() {
 
     assert!(
         report_db
-            .team_category_members(1, true)
+            .team_category_members(1, true, tuesday)
             .await
             .expect("team category members admin")
             .len()
             >= 2
     );
     assert!(report_db
-        .team_category_members(lead_id, false)
+        .team_category_members(lead_id, false, tuesday)
         .await
         .expect("team category members lead")
         .iter()
         .any(|(uid, _, _)| *uid == emp_id));
+    // The team was set up with a 2024-01-01 start: a period ending before it
+    // lists nobody of theirs.
+    let before_anybody_started = NaiveDate::from_ymd_opt(2023, 12, 31).unwrap();
+    assert!(!report_db
+        .team_category_members(lead_id, false, before_anybody_started)
+        .await
+        .expect("team category members before the start")
+        .iter()
+        .any(|(uid, _, _)| *uid == emp_id || *uid == lead_id));
 
     let target_scope = report_db
         .category_rows_for_scope(lead_id, false, Some(emp_id), monday, tuesday)
@@ -3465,6 +3474,37 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
         Some(2)
     );
 
+    // A report names the hours in force over the period it shows, split where
+    // they changed. A period from before the change must not be labelled with
+    // today's hours, which it was never worked under.
+    let report_hours = |from: chrono::NaiveDate, to: chrono::NaiveDate| {
+        let admin = &admin;
+        async move {
+            let (st, report) = admin
+                .get(&format!(
+                    "/api/v1/reports/range?user_id={user_id}&from={from}&to={to}"
+                ))
+                .await;
+            assert_eq!(st, StatusCode::OK, "range report: {report}");
+            report["weekly_hours"].clone()
+        }
+    };
+    let before_change = change - Duration::days(10);
+    let after_change = change + Duration::days(10);
+    assert_eq!(
+        report_hours(before_change, after_change).await,
+        json!([
+            {"from": iso(before_change), "weekly_hours": 20.0},
+            {"from": iso(change), "weekly_hours": 30.0},
+        ]),
+        "a period across the change shows both"
+    );
+    assert_eq!(
+        report_hours(before_change, change - Duration::days(1)).await,
+        json!([{"from": iso(before_change), "weekly_hours": 20.0}]),
+        "a period before the change shows the hours it was worked under"
+    );
+
     // Before the contract start, and in the future, are refused.
     for bad in [
         start - Duration::days(1),
@@ -3512,6 +3552,11 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
     );
     let (_, detail) = admin.get(&format!("/api/v1/users/{user_id}")).await;
     assert_eq!(detail["weekly_hours"].as_f64(), Some(20.0));
+    assert_eq!(
+        report_hours(before_change, after_change).await,
+        json!([{"from": iso(before_change), "weekly_hours": 20.0}]),
+        "a withdrawn change no longer splits the period"
+    );
 
     app.cleanup().await;
 }

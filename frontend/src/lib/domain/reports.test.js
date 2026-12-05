@@ -1,40 +1,21 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   categoryColumnsFromTeamReport,
   dedupeAbsences,
   sortAbsencesOldestFirst,
-  filterCategories,
   filterTeamCategoryColumns,
   leaveAccountUsage,
   absenceKindTotals,
-  summarizeAbsences,
+  sortTeamReportRows,
   teamCategoryMinutes,
   teamCategoryRowTotal,
-  totalAbsenceDays,
-  totalCategoryMinutes,
+  weeklyHoursSpansToShow,
 } from "./reports.js";
-import { absenceCategories } from "../../stores.js";
-
-// Seed the store so slugToCostType() picks up flextime_reduction and any
-// custom cost_type="flextime" category. Tests reset it as needed.
-const BASE_CATEGORIES = [
-  { id: 1, slug: "vacation", name: "Vacation", cost_type: "vacation" },
-  { id: 2, slug: "sick", name: "Sick Leave", cost_type: "none" },
-  {
-    id: 7,
-    slug: "flextime_reduction",
-    name: "Flextime Reduction",
-    cost_type: "flextime",
-  },
-];
 
 describe("reports domain helpers", () => {
-  beforeEach(() => {
-    absenceCategories.set(BASE_CATEGORIES);
-  });
-  it("summarizes absence days by kind", () => {
+  it("sums absence days by kind", () => {
     expect(
-      summarizeAbsences([
+      absenceKindTotals([
         { kind: "vacation", days: 2 },
         { kind: "sick", days: 1 },
         { kind: "vacation", days: 0.5 },
@@ -112,9 +93,6 @@ describe("reports domain helpers", () => {
   it("shows all when category filter is empty (no filter applied)", () => {
     // Empty filter means "no filtering" – show all rather than empty table
     expect(
-      filterCategories([{ category: "Project", minutes: 60 }], []),
-    ).toEqual([{ category: "Project", minutes: 60 }]);
-    expect(
       filterTeamCategoryColumns([{ category: "Project", color: "#222" }], []),
     ).toEqual([{ category: "Project", color: "#222" }]);
   });
@@ -168,13 +146,8 @@ describe("reports domain helpers", () => {
     ).toEqual({});
   });
 
-  // totalAbsenceDays and totalCategoryMinutes edge cases
-  it("totalAbsenceDays returns 0 for null input", () => {
-    expect(totalAbsenceDays(null)).toBe(0);
-  });
-
-  it("totalCategoryMinutes returns 0 for empty list", () => {
-    expect(totalCategoryMinutes([])).toBe(0);
+  it("absenceKindTotals returns an empty object for no absences", () => {
+    expect(absenceKindTotals(null)).toEqual({});
   });
 
   // teamCategoryMinutes returns 0 for missing category
@@ -187,89 +160,102 @@ describe("reports domain helpers", () => {
     ).toBe(0);
   });
 
-  // flextime_reduction must not inflate leave statistics
-  it("totalAbsenceDays excludes flextime_reduction absences", () => {
-    expect(
-      totalAbsenceDays([
-        { kind: "vacation", days: 3 },
-        { kind: "flextime_reduction", days: 2 },
-        { kind: "sick", days: 1 },
-      ]),
-    ).toBe(4); // vacation + sick only
-  });
-
-  it("absenceKindTotals excludes flextime_reduction absences", () => {
+  // The stat cards sit right above the absence table, which lists time off
+  // against flextime as well. Each kind has its own card, so counting it
+  // inflates no other kind; leaving it out made cards and table disagree.
+  it("absenceKindTotals gives time off against flextime its own card", () => {
     expect(
       absenceKindTotals([
         { kind: "vacation", days: 3 },
         { kind: "flextime_reduction", days: 2 },
         { kind: "sick", days: 1 },
       ]),
-    ).toEqual({ vacation: 3, sick: 1 });
+    ).toEqual({ vacation: 3, flextime_reduction: 2, sick: 1 });
   });
 
-  it("summarizeAbsences excludes flextime_reduction absences", () => {
+  it("absenceKindTotals still sums partial days before filtering", () => {
     expect(
-      summarizeAbsences([
-        { kind: "vacation", days: 5 },
-        { kind: "flextime_reduction", days: 2 },
-      ]),
-    ).toEqual({ vacation: 5 });
-  });
-
-  // Bug B1: summarizeAbsences excludes zero-day kinds
-  it("summarizeAbsences excludes absence kinds whose total is zero", () => {
-    expect(
-      summarizeAbsences([
-        { kind: "vacation", days: 2 },
-        { kind: "sick", days: 0 },
-      ]),
-    ).toEqual({ vacation: 2 });
-  });
-
-  it("summarizeAbsences returns empty object when all kinds total zero", () => {
-    expect(
-      summarizeAbsences([
-        { kind: "sick", days: 0 },
-        { kind: "vacation", days: 0 },
-      ]),
-    ).toEqual({});
-  });
-
-  it("summarizeAbsences still sums partial days before filtering", () => {
-    expect(
-      summarizeAbsences([
+      absenceKindTotals([
         { kind: "vacation", days: 0.5 },
         { kind: "vacation", days: 0.5 },
         { kind: "sick", days: 0 },
       ]),
     ).toEqual({ vacation: 1 });
   });
+});
 
-  // B3: exclusion is cost_type-based, not slug-based — custom cost_type="flextime" categories are excluded too
-  it('totalAbsenceDays excludes any custom cost_type="flextime" category', () => {
-    absenceCategories.set([
-      { id: 1, slug: "vacation", name: "Vacation", cost_type: "vacation" },
-      { id: 8, slug: "comp_time", name: "Comp Time", cost_type: "flextime" },
-    ]);
-    expect(
-      totalAbsenceDays([
-        { kind: "vacation", days: 3 },
-        { kind: "comp_time", days: 2 },
-      ]),
-    ).toBe(3); // comp_time excluded because cost_type="flextime"
+describe("sortTeamReportRows", () => {
+  const users = [
+    { id: 1, role: "admin", first_name: "Anna", last_name: "Admin" },
+    { id: 2, role: "assistant", first_name: "Bert", last_name: "Aushilfe" },
+    { id: 3, role: "team_lead", first_name: "Zoe", last_name: "Zander" },
+    { id: 4, role: "employee", first_name: "Ben", last_name: "Berg" },
+    { id: 5, role: "employee", first_name: "Alma", last_name: "Berg" },
+  ];
+  const row = (user_id, name) => ({ user_id, name });
+
+  it("groups employees with team leads, then assistants, then admins", () => {
+    const sorted = sortTeamReportRows(
+      [row(1, "Anna Admin"), row(2, "Bert Aushilfe"), row(3, "Zoe Zander")],
+      users,
+    );
+    expect(sorted.map((r) => r.user_id)).toEqual([3, 2, 1]);
   });
 
-  it('absenceKindTotals excludes any custom cost_type="flextime" category', () => {
-    absenceCategories.set([
-      { id: 1, slug: "vacation", name: "Vacation", cost_type: "vacation" },
-      { id: 8, slug: "comp_time", name: "Comp Time", cost_type: "flextime" },
-    ]);
+  it("orders by last name, then first name, like every list of people", () => {
+    // By display name ("First Last") Ben Berg would precede Zoe Zander but
+    // also Alma Berg would precede Ben Berg; by last name Zander comes last.
+    const sorted = sortTeamReportRows(
+      [row(3, "Zoe Zander"), row(4, "Ben Berg"), row(5, "Alma Berg")],
+      users,
+    );
+    expect(sorted.map((r) => r.user_id)).toEqual([5, 4, 3]);
+  });
+
+  it("puts rows missing from the roster last, by display name", () => {
+    const sorted = sortTeamReportRows(
+      [
+        row(99, "Xaver Unknown"),
+        row(98, "Wanda Unknown"),
+        row(1, "Anna Admin"),
+      ],
+      users,
+    );
+    expect(sorted.map((r) => r.user_id)).toEqual([1, 98, 99]);
+  });
+
+  it("leaves the input untouched", () => {
+    const rows = [row(1, "Anna Admin"), row(4, "Ben Berg")];
+    sortTeamReportRows(rows, users);
+    expect(rows.map((r) => r.user_id)).toEqual([1, 4]);
+  });
+});
+
+describe("weeklyHoursSpansToShow", () => {
+  it("returns the spans of a period with a work target", () => {
+    const spans = [
+      { from: "2026-05-01", weekly_hours: 20 },
+      { from: "2026-05-15", weekly_hours: 30 },
+    ];
+    expect(weeklyHoursSpansToShow(spans)).toEqual(spans);
+  });
+
+  it("keeps a stretch without a target beside one with hours", () => {
+    const spans = [
+      { from: "2026-05-01", weekly_hours: null },
+      { from: "2026-05-15", weekly_hours: 30 },
+    ];
+    expect(weeklyHoursSpansToShow(spans)).toEqual(spans);
+  });
+
+  it("returns null when the period carries no hours at all", () => {
     expect(
-      absenceKindTotals([
-        { kind: "vacation", days: 3 },
-        { kind: "comp_time", days: 2 },
-      ]),
-    ).toEqual({ vacation: 3 });
+      weeklyHoursSpansToShow([{ from: "2026-05-01", weekly_hours: null }]),
+    ).toBeNull();
+    expect(
+      weeklyHoursSpansToShow([{ from: "2026-05-01", weekly_hours: 0 }]),
+    ).toBeNull();
+    expect(weeklyHoursSpansToShow([])).toBeNull();
+    expect(weeklyHoursSpansToShow(undefined)).toBeNull();
   });
 });

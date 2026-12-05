@@ -22,13 +22,13 @@ const TRANSLATIONS = {
     "Weekly hours": "Weekly hours",
     "As of {date}": "As of {date}",
     help_team_report:
-      "Compares target and actual hours for all active users in the selected month. For the current month, data is available including today.",
+      "One row per person who had started by the end of the month. The flextime balance counts approved weeks only and is stated as of the date below it. The monthly diff compares worked and target hours of the month's approved weeks, plus corrections booked by an admin. Leave columns show the days taken up to today / the approved days still to come this month. “All weeks submitted” means every week due so far has been handed in; for people without weekly hours, everything they booked. A week is due from its Friday.",
     help_category_breakdown:
       "Shows how tracked hours are distributed across the different categories.",
     help_absence_report:
       "View absence entries over a selected period with type distribution. Rejected and cancelled absences are excluded.",
     help_logged:
-      "Submitted and approved hours including the current day for the current month.",
+      "All hours booked on work categories in this period, including drafts and hours still waiting for approval, after any automatic break. Rejected entries do not count. The target below counts the working days up to and including today.",
     help_employee_details:
       "View detailed information about a user including balance and statistics.",
     help_my_balance:
@@ -95,7 +95,7 @@ const TRANSLATIONS = {
       "Used to calculate the prorated leave-account entitlement for employees who already worked before they started using the application. Leave empty to use the start date.",
     "Counts as work": "Counts as work",
     help_submission_status:
-      "How many weeks of the selected period you have submitted. A week counts as submitted no matter how many days you booked in it; a week that overlaps the start or end of the period counts as a whole week. The week currently running counts from its Friday, when it is effectively over and can be submitted.",
+      "How many weeks of the selected period have been submitted. A week counts as submitted no matter how many days were booked in it; a week that overlaps the start or end of the period counts as a whole week. The week currently running counts from its Friday, when it is effectively over and can be submitted.",
     Approvals: "Approvals",
     "All approved": "All approved",
     Incomplete: "Incomplete",
@@ -212,6 +212,10 @@ const TRANSLATIONS = {
     Yes: "Yes",
     No: "No",
     "of {target} target": "of {target} target",
+    "of {target} target so far": "of {target} target so far",
+    "from {date}: {hours}": "from {date}: {hours}",
+    "no work target": "no work target",
+    "Total (approved)": "Total (approved)",
     "Open calendar": "Open calendar",
     "Open time picker": "Open time picker",
     Year: "Year",
@@ -384,8 +388,8 @@ const TRANSLATIONS = {
     "Automatic delivery": "Automatic delivery",
     "Send the payroll report automatically":
       "Send the payroll report automatically",
-    "Sends the previous month's report as a PDF on the selected day. If weeks, absences, or working hours are still open, it is sent later automatically. Email must be set up first.":
-      "Sends the previous month's report as a PDF on the selected day. If weeks, absences, or working hours are still open, it is sent later automatically. Email must be set up first.",
+    "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.":
+      "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.",
     Recipients: "Recipients",
     "Enter one email address per line. Everyone receives the same report.":
       "Enter one email address per line. Everyone receives the same report.",
@@ -818,6 +822,10 @@ const TRANSLATIONS = {
     contract: "Vertrag",
     Logged: "Erfasst",
     "of {target} target": "von {target} Soll",
+    "of {target} target so far": "von {target} Soll bis heute",
+    "from {date}: {hours}": "ab {date}: {hours}",
+    "no work target": "kein Soll",
+    "Total (approved)": "Gesamt (genehmigt)",
     Overtime: "Überstunden",
     Remaining: "Verbleibend",
     Pending: "Ausstehend",
@@ -1317,13 +1325,13 @@ const TRANSLATIONS = {
     // Reports help tooltips
     "As of {date}": "Stand: {date}",
     help_team_report:
-      "Vergleicht Soll- und Ist-Stunden aller aktiven Benutzer für den gewählten Monat. Für den laufenden Monat sind Daten inklusive heute verfügbar.",
+      "Eine Zeile pro Person, die bis zum Monatsende angefangen hat. Der Gleitzeitkontostand zählt nur genehmigte Wochen und gilt zum Datum darunter. Die Monatsdifferenz vergleicht Ist- und Soll-Stunden der genehmigten Wochen des Monats, dazu Korrekturen durch Admins. Die Urlaubsspalten zeigen die bis heute genommenen / die genehmigten, noch kommenden Tage des Monats. „Alle Wochen eingereicht“ heißt: Jede bisher fällige Woche ist eingereicht, bei Personen ohne Wochenstunden alles, was sie gebucht haben. Eine Woche ist ab ihrem Freitag fällig.",
     help_category_breakdown:
       "Zeigt die Verteilung der erfassten Stunden auf die verschiedenen Kategorien.",
     help_absence_report:
       "Zeigt Abwesenheitseinträge über einen gewählten Zeitraum mit Typverteilung. Abgelehnte und stornierte Abwesenheiten werden nicht angezeigt.",
     help_logged:
-      "Eingereichte und genehmigte Stunden einschließlich des aktuellen Tages für den laufenden Monat.",
+      "Alle in diesem Zeitraum auf Arbeitskategorien gebuchten Stunden, auch Entwürfe und noch nicht genehmigte Stunden, nach Abzug einer automatischen Pause. Abgelehnte Einträge zählen nicht. Das Soll darunter zählt die Arbeitstage bis einschließlich heute.",
     help_employee_details:
       "Zeigt detaillierte Informationen über einen Mitarbeiter einschließlich Saldo und Statistiken.",
     help_my_balance:
@@ -1344,7 +1352,7 @@ const TRANSLATIONS = {
     help_medical_certificate_relevant:
       "Abwesenheiten dieser Kategorie zählen für die Schwelle durchgehender Krankheitstage, die in den Admin-Einstellungen konfiguriert ist. Sobald ein durchgehender Krankheitszeitraum diese Schwelle erreicht, werden die betroffenen Anträge als eAU-pflichtig markiert. Unabhängig von den obigen Optionen — eine Kategorie kann sich wie eine Krankmeldung verhalten, ohne dies zu zählen, oder umgekehrt.",
     help_submission_status:
-      "Zeigt, wie viele Wochen des gewählten Zeitraums du eingereicht hast. Eine Woche zählt als eingereicht, egal an wie vielen Tagen du gebucht hast; eine Woche, die über Anfang oder Ende des Zeitraums hinausragt, zählt als ganze Woche. Die laufende Woche zählt ab ihrem Freitag mit, wenn sie praktisch vorbei ist und eingereicht werden kann.",
+      "Zeigt, wie viele Wochen des gewählten Zeitraums eingereicht sind. Eine Woche zählt als eingereicht, egal an wie vielen Tagen gebucht wurde; eine Woche, die über Anfang oder Ende des Zeitraums hinausragt, zählt als ganze Woche. Die laufende Woche zählt ab ihrem Freitag mit, wenn sie praktisch vorbei ist und eingereicht werden kann.",
     Approvals: "Genehmigungen",
     "All approved": "Alle genehmigt",
     Incomplete: "Unvollständig",
@@ -1606,8 +1614,8 @@ const TRANSLATIONS = {
     "Payroll Report": "Lohnmeldung",
     "Automatic delivery": "Automatischer Versand",
     "Send the payroll report automatically": "Lohnmeldung automatisch senden",
-    "Sends the previous month's report as a PDF on the selected day. If weeks, absences, or working hours are still open, it is sent later automatically. Email must be set up first.":
-      "Sendet die Lohnmeldung für den Vormonat am gewählten Tag als PDF. Sind noch Wochen, Abwesenheiten oder Arbeitszeiten offen, erfolgt der Versand später automatisch. Der E-Mail-Versand muss eingerichtet sein.",
+    "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.":
+      "Sendet die Lohnmeldung für den Vormonat am gewählten Tag als PDF. Sind noch Arbeitszeiten nicht genehmigt oder Abwesenheiten nicht entschieden, erfolgt der Versand später automatisch. Der E-Mail-Versand muss eingerichtet sein.",
     Recipients: "Empfänger",
     "Enter one email address per line. Everyone receives the same report.":
       "Eine E-Mail-Adresse pro Zeile. Alle erhalten dieselbe Lohnmeldung.",

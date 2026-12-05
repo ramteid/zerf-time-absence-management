@@ -31,6 +31,7 @@
     teamCategoryRowTotal,
     dedupeAbsences,
     sortAbsencesOldestFirst,
+    sortTeamReportRows,
   } from "../../lib/domain/reports.js";
   import { tracksOwnTime } from "../../rolePolicy.js";
 
@@ -67,25 +68,11 @@
   let lastTeamKey = "";
   let latestTeamRequestId = 0;
 
-  // Group rank for the team report: employees and team leads share rank 0 (one
-  // combined group at the top), assistants rank 1, admins rank 2. Unknown roles
-  // sort last. This differs from the global ROLE_ORDER where team_lead < employee;
-  // here they are intentionally merged into a single group.
-  function teamReportRoleRank(userId) {
-    const role = users.find((u) => u.id === userId)?.role;
-    if (role === "employee" || role === "team_lead") return 0;
-    if (role === "assistant") return 1;
-    if (role === "admin") return 2;
-    return 3;
-  }
-
+  // Both tables on this tab list people in the same order (see
+  // sortTeamReportRows), so a person sits in the same place in each. `users`
+  // is passed in so the order follows a roster that arrives later.
   $: sortedTeamReport = teamReport
-    ? [...teamReport].sort((a, b) => {
-        const rankDiff =
-          teamReportRoleRank(a.user_id) - teamReportRoleRank(b.user_id);
-        if (rankDiff !== 0) return rankDiff;
-        return a.name.localeCompare(b.name);
-      })
+    ? sortTeamReportRows(teamReport, users)
     : null;
 
   function isCurrentTeamRequest(key, requestId) {
@@ -154,9 +141,7 @@
     try {
       const loaded = await getTeamCategoryReport({ from: catFrom, to: catTo });
       if (isCurrentCategoryRequest(key, requestId)) {
-        teamCatReport = (loaded || []).sort((a, b) =>
-          a.name.localeCompare(b.name),
-        );
+        teamCatReport = loaded || [];
         catFilteredCategories = categoryColumnsFromTeamReport(
           teamCatReport,
         ).map((c) => c.category);
@@ -206,6 +191,9 @@
       ? catFilteredCategories.filter((name) => name !== categoryName)
       : [...catFilteredCategories, categoryName];
   }
+  $: sortedTeamCatReport = teamCatReport
+    ? sortTeamReportRows(teamCatReport, users)
+    : null;
   $: allTeamCatColumns = teamCatReport
     ? categoryColumnsFromTeamReport(teamCatReport)
     : [];
@@ -504,7 +492,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each teamCatReport as row (row.user_id)}
+          {#each sortedTeamCatReport as row (row.user_id)}
             {@const rowTotal = teamCategoryRowTotal(row, catFilteredCategories)}
             <tr>
               <td class="fw-500">{row.name}</td>
@@ -551,7 +539,7 @@
         </thead>
         <tbody>
           {#each teamAbsences as a (a.id)}
-            <tr class:entry-rejected={a.status === "rejected"}>
+            <tr>
               <td class="fw-500">{userName(a.user_id)}</td>
               <td>{absenceKindLabel(a.kind)}</td>
               <td class="tab-num text-right">{fmtDate(a.start_date)}</td>

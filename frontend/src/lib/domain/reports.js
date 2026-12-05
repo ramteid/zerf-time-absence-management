@@ -1,34 +1,40 @@
-import { get } from "svelte/store";
-import { absenceCategories } from "../../stores.js";
+import { compareUsersByName } from "./users.js";
 
-// Build a slug→cost_type lookup map from the absenceCategories store.
-// When store empty (not loaded) we return empty map so callers don't
-// mis-classify flextime as vacation.
-function slugToCostType() {
-  const cats = get(absenceCategories);
-  const costTypeBySlug = new Map();
-  if (!cats?.length) return costTypeBySlug;
-  for (const category of cats) {
-    if (category?.slug) costTypeBySlug.set(category.slug, category.cost_type);
-  }
-  return costTypeBySlug;
+// Rank of a role on the team tab: employees and team leads share one group at
+// the top, then assistants, then admins; unknown roles sort last. Unlike the
+// app's usual role order, team leads are not split off from the people they
+// work beside here.
+function teamReportRoleRank(role) {
+  if (role === "employee" || role === "team_lead") return 0;
+  if (role === "assistant") return 1;
+  if (role === "admin") return 2;
+  return 3;
 }
 
-// Delegates to absenceKindTotals for consistent exclusion of flextime categories.
-export function summarizeAbsences(absences) {
-  return absenceKindTotals(absences);
+// Orders the rows of the team tab's tables (each carrying `user_id` and
+// `name`) the same way, so a person sits in the same place in every table: by
+// role group, then by last and first name like every other list of people.
+// `users` is the roster the rows are looked up in. A row missing from it sorts
+// last, by its display name.
+export function sortTeamReportRows(rows, users) {
+  const usersById = new Map((users || []).map((user) => [user.id, user]));
+  return [...(rows || [])].sort((a, b) => {
+    const userA = usersById.get(a.user_id);
+    const userB = usersById.get(b.user_id);
+    return (
+      teamReportRoleRank(userA?.role) - teamReportRoleRank(userB?.role) ||
+      compareUsersByName(userA, userB) ||
+      String(a.name || "").localeCompare(String(b.name || ""))
+    );
+  });
 }
 
-export function categoryNamesFromTeamReport(rows) {
-  return [
-    ...new Set(
-      (rows || []).flatMap((row) =>
-        (row.categories || [])
-          .map((category) => category.category)
-          .filter(Boolean),
-      ),
-    ),
-  ];
+// The weekly hours a report period was worked under, as the server sends them
+// (`weekly_hours`): one span per stretch with the same hours. Null when no
+// span carries any hours, so people without a work target get no such line.
+export function weeklyHoursSpansToShow(spans) {
+  const list = Array.isArray(spans) ? spans : [];
+  return list.some((span) => (span?.weekly_hours ?? 0) > 0) ? list : null;
 }
 
 export function categoryColumnsFromTeamReport(rows) {
@@ -47,14 +53,6 @@ export function categoryColumnsFromTeamReport(rows) {
   return [...totals.entries()]
     .sort((a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]))
     .map(([category, { color }]) => ({ category, color }));
-}
-
-export function filterCategories(rows, selectedCategories) {
-  if (!Array.isArray(selectedCategories)) return rows || [];
-  if (selectedCategories.length === 0) return rows || [];
-  return (rows || []).filter((row) =>
-    selectedCategories.includes(row.category),
-  );
 }
 
 export function filterTeamCategoryColumns(columns, selectedCategories) {
@@ -93,10 +91,6 @@ export function leaveAccountUsage(row, categoryId) {
   );
 }
 
-export function totalCategoryMinutes(rows) {
-  return (rows || []).reduce((total, row) => total + (row.minutes || 0), 0);
-}
-
 export function dedupeAbsences(absences) {
   const seen = new Set();
   return (absences || []).filter((absence) => {
@@ -118,14 +112,13 @@ export function sortAbsencesOldestFirst(absences) {
   );
 }
 
+// Days per absence kind, for the stat cards above the absence table. Every
+// kind the table lists gets its card, time off against flextime included:
+// each kind is counted on its own, so no kind inflates another, and leaving
+// one out made the cards disagree with the table right below them.
 export function absenceKindTotals(absences) {
-  const costTypeBySlug = slugToCostType();
   const totals = {};
   for (const absence of absences || []) {
-    // Categories with cost_type="flextime" (e.g. flextime_reduction) are not
-    // traditional leave: the day still counts toward the work requirement, so
-    // these must not inflate leave-day statistics.
-    if (costTypeBySlug.get(absence.kind) === "flextime") continue;
     const kind = absence.kind || "unknown";
     totals[kind] = (totals[kind] || 0) + (absence.days || 0);
   }
@@ -133,15 +126,6 @@ export function absenceKindTotals(absences) {
   return Object.fromEntries(
     Object.entries(totals).filter(([, days]) => days > 0),
   );
-}
-
-export function totalAbsenceDays(absences) {
-  // Exclude cost_type="flextime" categories: those days still require hours, so
-  // counting them as "absence days" would overstate the user's true leave.
-  const costTypeBySlug = slugToCostType();
-  return (absences || [])
-    .filter((absence) => costTypeBySlug.get(absence.kind) !== "flextime")
-    .reduce((total, absence) => total + (absence.days || 0), 0);
 }
 
 // The flextime and overtime endpoints return their rows together with the date
