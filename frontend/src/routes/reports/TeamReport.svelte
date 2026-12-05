@@ -589,7 +589,7 @@
   }
 
   .report-note {
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--text-tertiary);
     padding: 8px;
     background: var(--bg-muted);
@@ -621,7 +621,7 @@
     align-items: center;
     gap: 6px;
     cursor: pointer;
-    font-size: 14px;
+    font-size: 0.875rem;
   }
 
   .th-cat {
