@@ -229,6 +229,9 @@ test("team lead: edit the assistant", async () => {
   // run *after* the admin grants absence-category access above — see the
   // comment there — or the entitlement set here would be wiped back to 0.
   await dialog.locator('[id^="leave-account-"][id$="-current"]').first().fill("25");
+  // Next year's value too: from late December on, the assistant's absence
+  // request in 07 can fall into January (see assistantAbsenceDay in helpers.js).
+  await dialog.locator('[id^="leave-account-"][id$="-next"]').first().fill("25");
   await dialog.getByRole("button", { name: "Save" }).click();
 
   await expect(page.getByText("User updated.")).toBeVisible();

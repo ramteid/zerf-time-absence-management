@@ -182,6 +182,21 @@ export async function openAbsencesForYear(page, year) {
   await expect(yearLabel).toHaveText(String(year));
 }
 
+// The day of the assistant's absence request (07, approved in 08 and checked
+// in 11), with its year for openAbsencesForYear.
+//
+// The request dialog suggests today, and an assistant's leave is charged on
+// weekdays only: on a weekend or a public holiday the request counts zero
+// days and is refused ("Absence must include at least one workday"). So the
+// request takes the first bookable day after today. That day is never in last
+// week, where 07 books the assistant's shift, which matters because an
+// absence on a booked day cannot be approved. From late December on it can
+// fall into January; 04 gives the assistant leave for next year as well.
+export async function assistantAbsenceDay(request) {
+  const day = await bookableDateOffset(request, 1);
+  return { day, year: Number(day.slice(0, 4)) };
+}
+
 // Returns a *past* ISO date (YYYY-MM-DD) on which an absence can be booked:
 // a weekday that isn't a public holiday, searched backwards from
 // `startOffsetDays` (negative) and no further back than `minOffsetDays`.

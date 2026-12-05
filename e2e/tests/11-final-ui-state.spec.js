@@ -10,6 +10,7 @@
 
 import { test, expect } from "@playwright/test";
 import {
+  assistantAbsenceDay,
   employeeAbsenceDates,
   openAbsencesForYear,
   setDate,
@@ -87,7 +88,10 @@ test.describe("assistant sees the final state of their items", () => {
       page.locator(".week-grid").getByText("Approved").first(),
     ).toBeVisible();
 
-    await page.goto("/absences");
+    await openAbsencesForYear(
+      page,
+      (await assistantAbsenceDay(page.request)).year,
+    );
     await expect(
       page.locator(".absence-entry", { hasText: "E2E assistant absence" }),
     ).toContainText("Approved");

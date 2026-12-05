@@ -8,8 +8,10 @@
 import { test, expect } from "@playwright/test";
 import { ASSISTANT } from "./users.js";
 import {
+  assistantAbsenceDay,
   changeTempPassword,
   readCredentials,
+  setDate,
   setTime,
   signIn,
 } from "./helpers.js";
@@ -92,7 +94,12 @@ test("assistant: request an absence", async () => {
   await expect(dialog).toBeVisible();
   // Leave the absence kind at whatever category is selected by default
   // (the first active absence category) — only the comment matters for
-  // locating this specific request in 08's approval review.
+  // locating this specific request in 08's approval review. The day is set,
+  // though: the suggested day, today, cannot be taken off on a weekend or a
+  // public holiday (see assistantAbsenceDay).
+  const { day } = await assistantAbsenceDay(page.request);
+  await setDate(page, "absence-start-date", day);
+  await setDate(page, "absence-end-date", day);
   await dialog.locator("#absence-comment").fill("E2E assistant absence");
   await dialog.getByRole("button", { name: "Submit Request" }).click();
   await expect(dialog).toBeHidden();
