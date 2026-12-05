@@ -41,6 +41,12 @@ export default defineConfig({
       "/healthz": "http://127.0.0.1:3333",
     },
   },
+  // Vitest runs in Node, where packages resolve to their server entry points
+  // unless the "browser" condition is set (as the Svelte testing docs advise).
+  // Since Svelte 5.60 a compiled component starts Svelte's DOM helpers through
+  // an import that does nothing on the server entry, so without this every
+  // component test fails with "invalid_bundler_config".
+  resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
   test: {
     environment: "jsdom",
     globals: true,

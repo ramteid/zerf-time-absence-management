@@ -951,9 +951,9 @@ cargo build --release
 
 ## Frontend
 
-**Framework**: Svelte 5.58.0
-**Build tool**: Vite 8.3.8
-**Test runner**: Vitest 5.1.1 + jsdom
+**Framework**: Svelte 5
+**Build tool**: Vite 8
+**Test runner**: Vitest 5 + jsdom
 **Linter**: ESLint 10 + eslint-plugin-svelte (covers JS and `.svelte` files)
 **Dev server port**: 5173 (proxies `/api` and `/healthz` to `http://127.0.0.1:3333`)
 **Build output**: `frontend/dist/`
@@ -1236,6 +1236,10 @@ npm test -- --run && npm run build
 ```
 
 Tests use Vitest + jsdom. Test files are co-located with source under `src/` and `src/routes/`.
+`vite.config.js` makes Vitest resolve the `browser` entry points of packages:
+since Svelte 5.60 a compiled component starts Svelte's DOM helpers through a
+browser-only import, and on the server entry every component test fails with
+`invalid_bundler_config`.
 
 > **Note:** Lint is not part of CI — run it locally before committing.
 > Formatting (`npm run format`) *is* checked by CI.
