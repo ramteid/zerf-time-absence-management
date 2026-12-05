@@ -294,7 +294,8 @@ distribution has published since that image was built (`apt-get upgrade` or
 on dependency-file changes); a new vulnerability fails the run.
 
 `.github/workflows/auto-merge-deps.yml` auto-merges every Dependabot update once
-the required checks pass (backend, frontend, Docker smoke test, Trivy scan).
+the required checks pass (backend, frontend, Docker smoke test, Trivy scan,
+end-to-end tests).
 
 ## Operational checklist
 

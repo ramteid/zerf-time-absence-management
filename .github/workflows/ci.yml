@@ -259,7 +259,6 @@ jobs:
   codeql:
     name: CodeQL (JavaScript)
     runs-on: ubuntu-latest
-    continue-on-error: true
     permissions:
       security-events: write
       contents: read
