@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::background::schedule;
@@ -19,6 +19,7 @@ use crate::i18n::Language;
 use crate::repository::User;
 use crate::roles::{has_submission_obligation, is_admin_role, is_assistant_role};
 use crate::services::{reports, settings};
+use crate::time_calc::CalendarNumbers;
 use crate::AppState;
 
 /// Traffic-light colour of one person's month.
@@ -50,8 +51,8 @@ pub struct SubmissionStatus {
     pub period: String,
     /// Localized month name, e.g. "Juli 2026".
     pub period_label: String,
-    pub from: NaiveDate,
-    pub to: NaiveDate,
+    pub from: Date,
+    pub to: Date,
     /// The month is still running: only weeks past their Friday are due, so a
     /// person who is not behind is "up to date" rather than done.
     pub in_progress: bool,
@@ -97,7 +98,7 @@ async fn build_for_month(
     app_state: &AppState,
     requester: &crate::middleware::auth::User,
     language: &Language,
-    today: NaiveDate,
+    today: Date,
     show_current_month: bool,
 ) -> AppResult<SubmissionStatus> {
     let period = if show_current_month {
@@ -106,7 +107,7 @@ async fn build_for_month(
         schedule::previous_period(today)
     };
     let (from, to) = schedule::period_bounds(&period)?;
-    let period_label = crate::i18n::format_month(language, from.year(), from.month());
+    let period_label = crate::i18n::format_month(language, from.year_number(), from.month_number());
 
     let open_items = OpenItems::load(app_state, from, to, today).await?;
     let members = members_for(app_state, requester, from, to, today, &open_items).await?;
@@ -160,9 +161,9 @@ async fn build_for_month(
 async fn members_for(
     app_state: &AppState,
     requester: &crate::middleware::auth::User,
-    from: NaiveDate,
-    to: NaiveDate,
-    today: NaiveDate,
+    from: Date,
+    to: Date,
+    today: Date,
     open: &OpenItems,
 ) -> AppResult<Vec<User>> {
     let reports_db = &app_state.db.reports;
@@ -194,10 +195,10 @@ async fn members_for(
 /// question instead of several per person. Rows before somebody's start date
 /// are hidden everywhere in the app, so the queries leave them out.
 struct OpenItems {
-    from: NaiveDate,
+    from: Date,
     /// Last day that is due, see [`reports::due_through`].
-    due_to: NaiveDate,
-    today: NaiveDate,
+    due_to: Date,
+    today: Date,
     /// Drafts or uncorrected rejections on a day that is due.
     not_handed_in: HashSet<i64>,
     /// Anything the dashboard's approval lists offer for a decision.
@@ -205,12 +206,7 @@ struct OpenItems {
 }
 
 impl OpenItems {
-    async fn load(
-        app_state: &AppState,
-        from: NaiveDate,
-        to: NaiveDate,
-        today: NaiveDate,
-    ) -> AppResult<Self> {
+    async fn load(app_state: &AppState, from: Date, to: Date, today: Date) -> AppResult<Self> {
         let reports_db = &app_state.db.reports;
         let due_to = reports::due_through(to, today);
         let not_handed_in = if due_to >= from {

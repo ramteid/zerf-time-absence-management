@@ -25,7 +25,7 @@ scripts/      Backup utility
 
 **Language/Runtime**: Rust (Edition 2021), async Tokio multi-thread runtime
 **Framework**: Axum 0.8
-**Database**: PostgreSQL via sqlx 0.8 (compile-time checked queries, built-in migrations)
+**Database**: PostgreSQL via sqlx 0.9 (compile-time checked queries, built-in migrations)
 **Crate name**: `zerf`
 
 ### Key dependencies
@@ -38,7 +38,7 @@ scripts/      Backup utility
 | rand | CSPRNG (session tokens) |
 | lettre | SMTP email delivery |
 | reqwest | External holiday API calls |
-| chrono | Date/time |
+| jiff + jiff-sqlx | Dates, times and time zones; `jiff-sqlx` carries them to and from PostgreSQL |
 | csv | Report CSV export |
 | tracing | Structured logging |
 | testcontainers | Postgres containers for integration tests |
@@ -104,6 +104,29 @@ let user = UserDb::new(pool.clone()).find_by_id(id).await?;
 ```
 
 **Type conversion:** Repository structs are converted to service/response types via `repo_*_to_service()` helpers located in the relevant service module (e.g. `services::users::repo_user_to_auth_user()`).
+
+**Dates and times** use `jiff` (`civil::Date`, `civil::Time`, `Timestamp`,
+`ZonedDateTime`). sqlx has no jiff support of its own, so every value crosses
+the database boundary through a `jiff_sqlx` wrapper, and
+`repository/sql_time.rs` keeps that to one pattern per direction:
+
+- Binding: `.bind(value.to_sql())`, also for an `Option` or a slice.
+- A `FromRow` field names its column type:
+  `#[sqlx(try_from = "jiff_sqlx::Date")]` (or `Time`, `Timestamp`); an
+  `Option` field wraps it in `Nullable`, as in
+  `"crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>"`.
+- A tuple or scalar is fetched as the wrapper type and converted with
+  `from_sql(...)`.
+
+jiff's calendar accessors return `i16`/`i8`; `time_calc::CalendarNumbers`
+(`year_number`, `month_number`, `day_number`) gives the `i32`/`u32` the rest
+of the code works with, and `time_calc::Days` adds or subtracts whole days.
+Durations are `jiff::SignedDuration`; add one to a `Timestamp`, never a day
+`Span`, which jiff refuses. The time zone database is built into the binary
+(`tzdb-bundle-always`) because the production image has no system copy; where
+the system has one, jiff prefers it. A local time the clocks skip has no
+instant: `background::schedule::resolve_local_time` moves on to the next
+minute that exists, and a repeated time resolves to its first occurrence.
 
 **Rules:**
 - SQL is allowed only in `backend/src/repository/*.rs` (plus `db.rs` bootstrap).

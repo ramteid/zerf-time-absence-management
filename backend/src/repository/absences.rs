@@ -1,6 +1,8 @@
 use crate::db::DatabasePool;
 use crate::error::{AppError, AppResult};
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::repository::{from_sql, ToSql};
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashSet;
@@ -53,14 +55,18 @@ pub struct Absence {
     pub kind: String,
     pub category_name: String,
     pub category_color: String,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub start_date: Date,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub end_date: Date,
     pub comment: Option<String>,
     pub status: String,
     pub reviewed_by: Option<i64>,
-    pub reviewed_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>")]
+    pub reviewed_at: Option<Timestamp>,
     pub rejection_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created_at: Timestamp,
     /// Joined from the category row: `'none'` | `'vacation'` | `'flextime'`.
     /// Replaces the pre-019 (counts_as_vacation, keeps_work_target) pair.
     pub cost_type: String,
@@ -87,8 +93,10 @@ pub struct CalendarEntry {
     /// `/absence-categories` list that powers the frontend store cannot
     /// resolve inactive slugs on its own.
     pub category_name: String,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub start_date: Date,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub end_date: Date,
     pub status: String,
 }
 
@@ -110,8 +118,10 @@ const ABS_SELECT: &str = "SELECT a.id, a.user_id, a.category_id, a.leave_account
 pub struct LeaveAccountAbsenceRange {
     pub user_id: i64,
     pub leave_account_category_id: i64,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub start_date: Date,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub end_date: Date,
     pub status: String,
 }
 
@@ -122,8 +132,8 @@ pub struct NewAbsenceRecord<'a> {
     pub user_id: i64,
     pub category_id: i64,
     pub leave_account_category_id: Option<i64>,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    pub start_date: Date,
+    pub end_date: Date,
     pub comment: Option<&'a str>,
     pub initial_status: &'a str,
 }
@@ -134,8 +144,8 @@ pub struct UpdateAbsenceRecord<'a> {
     pub absence_id: i64,
     pub category_id: i64,
     pub leave_account_category_id: Option<i64>,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    pub start_date: Date,
+    pub end_date: Date,
     pub comment: Option<&'a str>,
     pub new_status: &'a str,
 }
@@ -152,11 +162,7 @@ impl AbsenceDb {
 
     // ── Holidays helpers ───────────────────────────────────────────────────
 
-    pub async fn holidays_set(
-        &self,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<HashSet<NaiveDate>> {
+    pub async fn holidays_set(&self, from: Date, to: Date) -> AppResult<HashSet<Date>> {
         // Delegates to HolidayDb, the single source of truth for holiday
         // dates: it also accounts for recurring manual holidays, which a
         // literal `holiday_date BETWEEN` query here would miss for any year
@@ -174,8 +180,8 @@ impl AbsenceDb {
         &self,
         user_id: i64,
         category_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<f64> {
         self.workdays_total_for_category_filtered(
             user_id,
@@ -191,27 +197,29 @@ impl AbsenceDb {
         &self,
         user_id: i64,
         category_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
         statuses: &[&str],
     ) -> AppResult<f64> {
-        let ranges: Vec<(NaiveDate, NaiveDate)> = sqlx::query_as(
-            "SELECT start_date, end_date FROM absences \
+        let ranges: Vec<(Date, Date)> = from_sql(
+            sqlx::query_as(
+                "SELECT start_date, end_date FROM absences \
              WHERE user_id=$1 AND category_id=$2 AND status = ANY($3) \
              AND end_date >= $4 AND start_date <= $5",
-        )
-        .bind(user_id)
-        .bind(category_id)
-        .bind(statuses)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(user_id)
+            .bind(category_id)
+            .bind(statuses)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        );
         let schedule =
             crate::services::work_schedules::contract_schedule(&self.pool, user_id).await?;
         let holidays = self.holidays_set(from, to).await?;
         // Union counting with weekly cap to avoid double count when separate ranges fall in same week.
-        let clamped: Vec<(NaiveDate, NaiveDate)> = ranges
+        let clamped: Vec<(Date, Date)> = ranges
             .into_iter()
             .map(|(s, e)| (std::cmp::max(s, from), std::cmp::min(e, to)))
             .filter(|(s, e)| s <= e)
@@ -230,25 +238,27 @@ impl AbsenceDb {
     pub async fn auto_approve_workdays_total(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<f64> {
-        let ranges: Vec<(NaiveDate, NaiveDate)> = sqlx::query_as(
-            "SELECT a.start_date, a.end_date FROM absences a \
+        let ranges: Vec<(Date, Date)> = from_sql(
+            sqlx::query_as(
+                "SELECT a.start_date, a.end_date FROM absences a \
              JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.user_id=$1 AND c.auto_approve_past=TRUE \
              AND a.status IN ('approved','cancellation_pending') \
              AND a.end_date >= $2 AND a.start_date <= $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        );
         let schedule =
             crate::services::work_schedules::contract_schedule(&self.pool, user_id).await?;
         let holidays = self.holidays_set(from, to).await?;
-        let clamped: Vec<(NaiveDate, NaiveDate)> = ranges
+        let clamped: Vec<(Date, Date)> = ranges
             .into_iter()
             .map(|(s, e)| (std::cmp::max(s, from), std::cmp::min(e, to)))
             .filter(|(s, e)| s <= e)
@@ -284,8 +294,8 @@ impl AbsenceDb {
     pub async fn list_for_user(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<Absence>> {
         Ok(QueryBuilder::<Postgres>::new(format!(
             "{ABS_SELECT} WHERE a.user_id=$1 AND a.end_date >= $2 AND a.start_date <= $3 \
@@ -293,8 +303,8 @@ impl AbsenceDb {
         ))
         .build_query_as::<Absence>()
         .bind(user_id)
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -303,8 +313,8 @@ impl AbsenceDb {
         &self,
         is_admin: bool,
         requester_id: i64,
-        from: Option<NaiveDate>,
-        to: Option<NaiveDate>,
+        from: Option<Date>,
+        to: Option<Date>,
         status_filter: Option<&str>,
     ) -> AppResult<Vec<Absence>> {
         // Always exclude absences from users who have time tracking disabled or
@@ -322,10 +332,10 @@ impl AbsenceDb {
                 .push(" AND u.active=TRUE AND u.role != 'admin')");
         }
         if let Some(f) = from {
-            builder.push(" AND a.end_date >= ").push_bind(f);
+            builder.push(" AND a.end_date >= ").push_bind(f.to_sql());
         }
         if let Some(t) = to {
-            builder.push(" AND a.start_date <= ").push_bind(t);
+            builder.push(" AND a.start_date <= ").push_bind(t.to_sql());
         }
         if let Some(s) = status_filter {
             if s == "pending_review" {
@@ -375,8 +385,8 @@ impl AbsenceDb {
 
     pub async fn calendar_entries(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
         scope_ids: Option<&[i64]>,
     ) -> AppResult<Vec<CalendarEntry>> {
         let mut builder = QueryBuilder::<Postgres>::new(
@@ -389,8 +399,8 @@ impl AbsenceDb {
              WHERE a.status IN ('requested','approved','cancellation_pending') \
              AND a.end_date >=",
         );
-        builder.push_bind(from);
-        builder.push(" AND a.start_date <= ").push_bind(to);
+        builder.push_bind(from.to_sql());
+        builder.push(" AND a.start_date <= ").push_bind(to.to_sql());
         // Calendar scope rule — the only visibility filter we apply:
         //   - admins: scope_ids = None → see every user's absences.
         //   - leads:  scope_ids = [self, …reports] → see self + direct reports.
@@ -421,8 +431,8 @@ impl AbsenceDb {
         &self,
         user_id: i64,
         leave_account_category_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<Absence>> {
         Ok(QueryBuilder::<Postgres>::new(format!(
             "{ABS_SELECT} WHERE a.user_id=$1 AND a.leave_account_category_id=$2 \
@@ -432,8 +442,8 @@ impl AbsenceDb {
         .build_query_as::<Absence>()
         .bind(user_id)
         .bind(leave_account_category_id)
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -447,7 +457,7 @@ impl AbsenceDb {
         &self,
         user_id: i64,
         leave_account_category_id: i64,
-        today: NaiveDate,
+        today: Date,
     ) -> AppResult<bool> {
         let exists: Option<i32> = sqlx::query_scalar(
             "SELECT 1 FROM absences \
@@ -458,7 +468,7 @@ impl AbsenceDb {
         )
         .bind(user_id)
         .bind(leave_account_category_id)
-        .bind(today)
+        .bind(today.to_sql())
         .fetch_optional(&self.pool)
         .await?;
         Ok(exists.is_some())
@@ -471,22 +481,24 @@ impl AbsenceDb {
         &self,
         user_id: i64,
         leave_account_category_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
         statuses: &[&str],
-    ) -> AppResult<Vec<(NaiveDate, NaiveDate)>> {
-        Ok(sqlx::query_as::<_, (NaiveDate, NaiveDate)>(
-            "SELECT start_date, end_date FROM absences \
+    ) -> AppResult<Vec<(Date, Date)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT start_date, end_date FROM absences \
              WHERE user_id=$1 AND leave_account_category_id=$2 AND status = ANY($3) \
              AND end_date >= $4 AND start_date <= $5",
-        )
-        .bind(user_id)
-        .bind(leave_account_category_id)
-        .bind(statuses)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(leave_account_category_id)
+            .bind(statuses)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Load all approved or cancellation-pending leave-account absences for a
@@ -497,8 +509,8 @@ impl AbsenceDb {
         &self,
         user_ids: &[i64],
         leave_account_category_ids: &[i64],
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<LeaveAccountAbsenceRange>> {
         if user_ids.is_empty() || leave_account_category_ids.is_empty() {
             return Ok(Vec::new());
@@ -510,8 +522,8 @@ impl AbsenceDb {
              WHERE status IN ('approved','cancellation_pending') \
              AND end_date >= ",
         );
-        builder.push_bind(from);
-        builder.push(" AND start_date <= ").push_bind(to);
+        builder.push_bind(from.to_sql());
+        builder.push(" AND start_date <= ").push_bind(to.to_sql());
         builder.push(" AND user_id IN (");
         let mut user_id_values = builder.separated(", ");
         for user_id in user_ids {
@@ -541,17 +553,19 @@ impl AbsenceDb {
     pub async fn medical_certificate_relevant_absences_for_user(
         &self,
         user_id: i64,
-    ) -> AppResult<Vec<(i64, NaiveDate, NaiveDate)>> {
-        Ok(sqlx::query_as(
-            "SELECT a.id, a.start_date, a.end_date FROM absences a \
+    ) -> AppResult<Vec<(i64, Date, Date)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.id, a.start_date, a.end_date FROM absences a \
              JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.user_id=$1 AND c.medical_certificate_relevant=TRUE \
              AND a.status IN ('approved','cancellation_pending') \
              ORDER BY a.start_date, a.id",
-        )
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Approved/cancellation_pending absences in the requested window, with the
@@ -559,20 +573,22 @@ impl AbsenceDb {
     pub async fn approved_ranges_in_period(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, NaiveDate, String)>> {
-        Ok(sqlx::query_as::<_, (NaiveDate, NaiveDate, String)>(
-            "SELECT a.start_date, a.end_date, c.slug FROM absences a \
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, Date, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.start_date, a.end_date, c.slug FROM absences a \
              JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.user_id=$1 AND a.status IN ('approved','cancellation_pending') \
              AND a.end_date >= $2 AND a.start_date <= $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     // ── Mutations ──────────────────────────────────────────────────────────
@@ -584,8 +600,8 @@ impl AbsenceDb {
         category_id: i64,
         // Kept for call-site compatibility; time-conflict is checked at approval, not creation.
         _category_auto_approve_past: bool,
-        start_date: NaiveDate,
-        end_date: NaiveDate,
+        start_date: Date,
+        end_date: Date,
         comment: Option<&str>,
         initial_status: &str,
     ) -> AppResult<Absence> {
@@ -598,8 +614,8 @@ impl AbsenceDb {
              AND end_date >= $2 AND start_date <= $3",
         )
         .bind(user_id)
-        .bind(start_date)
-        .bind(end_date)
+        .bind(start_date.to_sql())
+        .bind(end_date.to_sql())
         .fetch_one(&mut *tx)
         .await?;
         if overlap > 0 {
@@ -627,8 +643,8 @@ impl AbsenceDb {
         .bind(user_id)
         .bind(category_id)
         .bind(leave_account_id)
-        .bind(start_date)
-        .bind(end_date)
+        .bind(start_date.to_sql())
+        .bind(end_date.to_sql())
         .bind(comment)
         .bind(initial_status)
         .fetch_one(&mut *tx)
@@ -845,37 +861,41 @@ impl AbsenceDb {
         tx: &mut sqlx::PgConnection,
         user_id: i64,
         leave_account_category_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
         exclude_id: Option<i64>,
-    ) -> AppResult<Vec<(NaiveDate, NaiveDate)>> {
+    ) -> AppResult<Vec<(Date, Date)>> {
         if let Some(excl) = exclude_id {
-            Ok(sqlx::query_as::<_, (NaiveDate, NaiveDate)>(
-                "SELECT a.start_date, a.end_date FROM absences a \
+            Ok(from_sql(
+                sqlx::query_as(
+                    "SELECT a.start_date, a.end_date FROM absences a \
                  WHERE a.id != $1 AND a.user_id=$2 AND a.leave_account_category_id=$3 \
                  AND a.status IN ('requested','approved','cancellation_pending') \
                  AND a.end_date >= $4 AND a.start_date <= $5",
-            )
-            .bind(excl)
-            .bind(user_id)
-            .bind(leave_account_category_id)
-            .bind(from)
-            .bind(to)
-            .fetch_all(tx)
-            .await?)
+                )
+                .bind(excl)
+                .bind(user_id)
+                .bind(leave_account_category_id)
+                .bind(from.to_sql())
+                .bind(to.to_sql())
+                .fetch_all(tx)
+                .await?,
+            ))
         } else {
-            Ok(sqlx::query_as::<_, (NaiveDate, NaiveDate)>(
-                "SELECT a.start_date, a.end_date FROM absences a \
+            Ok(from_sql(
+                sqlx::query_as(
+                    "SELECT a.start_date, a.end_date FROM absences a \
                  WHERE a.user_id=$1 AND a.leave_account_category_id=$2 \
                  AND a.status IN ('requested','approved','cancellation_pending') \
                  AND a.end_date >= $3 AND a.start_date <= $4",
-            )
-            .bind(user_id)
-            .bind(leave_account_category_id)
-            .bind(from)
-            .bind(to)
-            .fetch_all(tx)
-            .await?)
+                )
+                .bind(user_id)
+                .bind(leave_account_category_id)
+                .bind(from.to_sql())
+                .bind(to.to_sql())
+                .fetch_all(tx)
+                .await?,
+            ))
         }
     }
 
@@ -887,34 +907,38 @@ impl AbsenceDb {
     pub async fn flextime_cost_ranges_after_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        from: NaiveDate,
+        from: Date,
         exclude_id: Option<i64>,
-    ) -> AppResult<Vec<(NaiveDate, NaiveDate)>> {
+    ) -> AppResult<Vec<(Date, Date)>> {
         if let Some(excl) = exclude_id {
-            Ok(sqlx::query_as::<_, (NaiveDate, NaiveDate)>(
-                "SELECT a.start_date, a.end_date FROM absences a \
+            Ok(from_sql(
+                sqlx::query_as(
+                    "SELECT a.start_date, a.end_date FROM absences a \
                  JOIN absence_categories c ON c.id = a.category_id \
                  WHERE a.id != $1 AND a.user_id=$2 AND c.cost_type='flextime' \
                  AND a.status IN ('requested','approved','cancellation_pending') \
                  AND a.end_date >= $3",
-            )
-            .bind(excl)
-            .bind(user_id)
-            .bind(from)
-            .fetch_all(tx)
-            .await?)
+                )
+                .bind(excl)
+                .bind(user_id)
+                .bind(from.to_sql())
+                .fetch_all(tx)
+                .await?,
+            ))
         } else {
-            Ok(sqlx::query_as::<_, (NaiveDate, NaiveDate)>(
-                "SELECT a.start_date, a.end_date FROM absences a \
+            Ok(from_sql(
+                sqlx::query_as(
+                    "SELECT a.start_date, a.end_date FROM absences a \
                  JOIN absence_categories c ON c.id = a.category_id \
                  WHERE a.user_id=$1 AND c.cost_type='flextime' \
                  AND a.status IN ('requested','approved','cancellation_pending') \
                  AND a.end_date >= $2",
-            )
-            .bind(user_id)
-            .bind(from)
-            .fetch_all(tx)
-            .await?)
+                )
+                .bind(user_id)
+                .bind(from.to_sql())
+                .fetch_all(tx)
+                .await?,
+            ))
         }
     }
 
@@ -939,21 +963,21 @@ impl AbsenceDb {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         user_id: i64,
         auto_approve_past: bool,
-        start_date: NaiveDate,
-        end_date: NaiveDate,
+        start_date: Date,
+        end_date: Date,
     ) -> AppResult<()> {
         if auto_approve_past {
             return Ok(());
         }
-        let conflict: Option<NaiveDate> = sqlx::query_scalar(
+        let conflict: Option<jiff_sqlx::Date> = sqlx::query_scalar(
             "SELECT te.entry_date FROM time_entries te \
                              WHERE te.user_id=$1 AND te.status <> 'rejected' \
                          AND te.entry_date BETWEEN $2 AND $3 \
              ORDER BY te.entry_date LIMIT 1",
         )
         .bind(user_id)
-        .bind(start_date)
-        .bind(end_date)
+        .bind(start_date.to_sql())
+        .bind(end_date.to_sql())
         .fetch_optional(&mut **tx)
         .await?;
         if conflict.is_some() {
@@ -974,8 +998,8 @@ impl AbsenceDb {
     pub async fn assert_no_overlap_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         user_id: i64,
-        start_date: NaiveDate,
-        end_date: NaiveDate,
+        start_date: Date,
+        end_date: Date,
         exclude_id: Option<i64>,
     ) -> AppResult<()> {
         let count: i64 = if let Some(excl) = exclude_id {
@@ -986,8 +1010,8 @@ impl AbsenceDb {
             )
             .bind(excl)
             .bind(user_id)
-            .bind(start_date)
-            .bind(end_date)
+            .bind(start_date.to_sql())
+            .bind(end_date.to_sql())
             .fetch_one(&mut **tx)
             .await?
         } else {
@@ -997,8 +1021,8 @@ impl AbsenceDb {
                  AND end_date >= $2 AND start_date <= $3",
             )
             .bind(user_id)
-            .bind(start_date)
-            .bind(end_date)
+            .bind(start_date.to_sql())
+            .bind(end_date.to_sql())
             .fetch_one(&mut **tx)
             .await?
         };
@@ -1021,8 +1045,8 @@ impl AbsenceDb {
         .bind(input.user_id)
         .bind(input.category_id)
         .bind(input.leave_account_category_id)
-        .bind(input.start_date)
-        .bind(input.end_date)
+        .bind(input.start_date.to_sql())
+        .bind(input.end_date.to_sql())
         .bind(input.comment)
         .bind(input.initial_status)
         .fetch_one(&mut **tx)
@@ -1051,8 +1075,8 @@ impl AbsenceDb {
         )
         .bind(input.category_id)
         .bind(input.leave_account_category_id)
-        .bind(input.start_date)
-        .bind(input.end_date)
+        .bind(input.start_date.to_sql())
+        .bind(input.end_date.to_sql())
         .bind(input.comment)
         .bind(input.new_status)
         .bind(input.absence_id)

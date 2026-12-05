@@ -30,7 +30,7 @@
 
 use crate::db::DatabasePool;
 use crate::repository::AppLogDb;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::sync::mpsc;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
@@ -66,7 +66,7 @@ pub struct CapturedLogRecord {
     pub target: String,
     pub fields: Option<serde_json::Value>,
     /// Captured at event time — persisting happens later on the writer task.
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: Timestamp,
 }
 
 /// Create the capture layer and the receiving end for the writer task.
@@ -107,7 +107,7 @@ impl<S: Subscriber> Layer<S> for DbLogLayer {
             } else {
                 Some(serde_json::Value::Object(collector.fields))
             },
-            occurred_at: Utc::now(),
+            occurred_at: Timestamp::now(),
         };
         // Never block the logging path; drop the record if the buffer is full.
         let _ = self.sender.try_send(record);

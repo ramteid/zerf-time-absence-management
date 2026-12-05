@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::common::TestApp;
 use crate::helpers::*;
+use zerf::time_calc::Days;
 
 fn leave_account_balance<'a>(balances: &'a Value, category_name: &str) -> &'a Value {
     balances
@@ -388,7 +389,7 @@ async fn absence_and_report_workflow() {
 
     // -- Vacation: request, approve, balance ----------------------------------
     let v_from = next_monday(10);
-    let v_to = v_from + chrono::Duration::days(2);
+    let v_to = v_from + Days::new(2);
     let abs_id: i64;
     let balance_after_vacation: Value;
     {
@@ -406,7 +407,7 @@ async fn absence_and_report_workflow() {
         // verifies sick auto-approval itself, not the overlap guard. This is
         // intentionally derived from `v_from`; date-relative helpers can land on
         // the same Monday for different offsets when the reference day is midweek.
-        let sick_end = (v_from - chrono::Duration::days(1)).to_string();
+        let sick_end = (v_from - Days::new(1)).to_string();
         let (st, body) = emp
             .post(
                 "/api/v1/absences",
@@ -455,9 +456,9 @@ async fn absence_and_report_workflow() {
 
     // -- Special leave: happy path ------------------------------------------
     let ga_from = next_monday(30);
-    let ga_to = ga_from + chrono::Duration::days(4);
-    let ga_to2 = ga_from + chrono::Duration::days(10);
-    let ga_month = ga_from.format("%Y-%m").to_string();
+    let ga_to = ga_from + Days::new(4);
+    let ga_to2 = ga_from + Days::new(10);
+    let ga_month = ga_from.strftime("%Y-%m").to_string();
     let gabs: i64;
     {
         let (st, body) = emp
@@ -472,7 +473,7 @@ async fn absence_and_report_workflow() {
         assert_eq!(body["status"], "requested");
         assert_eq!(body["comment"], "parental leave");
 
-        let yr = ga_from.format("%Y").to_string();
+        let yr = ga_from.strftime("%Y").to_string();
         let (_, body) = emp.get(&format!("/api/v1/absences?year={}", yr)).await;
         assert!(has_id(&body, gabs), "shows in own list");
 
@@ -613,7 +614,7 @@ async fn absence_and_report_workflow() {
 
         // Pending absences can change type.
         // Use next_monday(50) to avoid holidays like Easter. 50 weeks from Jan 7 = late March.
-        let editable_day = next_monday(50).format("%Y-%m-%d").to_string();
+        let editable_day = next_monday(50).strftime("%Y-%m-%d").to_string();
         let (st, body) = emp
             .post(
                 "/api/v1/absences",
@@ -644,7 +645,7 @@ async fn absence_and_report_workflow() {
         assert_eq!(st, StatusCode::OK, "cancel edited pending");
 
         // Approved sick cannot change type. Use offset 55 to avoid holidays.
-        let sick_edit_day = next_monday(55).format("%Y-%m-%d").to_string();
+        let sick_edit_day = next_monday(55).strftime("%Y-%m-%d").to_string();
         let (st, body) = emp
             .post(
                 "/api/v1/absences",
@@ -668,7 +669,7 @@ async fn absence_and_report_workflow() {
 
         // Unauthenticated caller rejected.
         let anon = app.client();
-        let anon_day = next_monday(90).format("%Y-%m-%d").to_string();
+        let anon_day = next_monday(90).strftime("%Y-%m-%d").to_string();
         let (st, _) = anon
             .post(
                 "/api/v1/absences",
@@ -700,10 +701,8 @@ async fn absence_and_report_workflow() {
         // Use a later offset to keep this cancellation journey isolated from the
         // pending sick-edit scenario above while still avoiding common holidays.
         let ga4_monday = next_monday(120);
-        let ga4_from = ga4_monday.format("%Y-%m-%d").to_string();
-        let ga4_to = (ga4_monday + chrono::Duration::days(1))
-            .format("%Y-%m-%d")
-            .to_string();
+        let ga4_from = ga4_monday.strftime("%Y-%m-%d").to_string();
+        let ga4_to = (ga4_monday + Days::new(1)).strftime("%Y-%m-%d").to_string();
 
         let (st, body) = emp
             .post(
@@ -727,10 +726,8 @@ async fn absence_and_report_workflow() {
 
         // Reject journey.
         let ga5_monday = next_monday(200);
-        let ga5_from = ga5_monday.format("%Y-%m-%d").to_string();
-        let ga5_to = (ga5_monday + chrono::Duration::days(2))
-            .format("%Y-%m-%d")
-            .to_string();
+        let ga5_from = ga5_monday.strftime("%Y-%m-%d").to_string();
+        let ga5_to = (ga5_monday + Days::new(2)).strftime("%Y-%m-%d").to_string();
 
         let (_, body) = emp
             .post(
@@ -812,7 +809,7 @@ async fn absence_and_report_workflow() {
 
     // -- Reports --------------------------------------------------------------
     {
-        let month = reference_date().format("%Y-%m").to_string();
+        let month = reference_date().strftime("%Y-%m").to_string();
         let yr = year();
 
         let (st, _) = lead
@@ -965,8 +962,8 @@ async fn tina_time_tracking_journey() {
     let day3 = date_offset(-3);
     let day7 = date_offset(-7);
     let today_s = today();
-    let tina_month = (reference_date() + chrono::Duration::days(-1))
-        .format("%Y-%m")
+    let tina_month = (reference_date() + Days::new(-1))
+        .strftime("%Y-%m")
         .to_string();
 
     // -- 1. Multi-category workday (yesterday) --------------------------------

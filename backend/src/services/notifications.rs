@@ -7,6 +7,7 @@
 use crate::error::{AppError, AppResult};
 use crate::i18n::Language;
 use crate::AppState;
+use jiff::Timestamp;
 
 // Re-export canonical types from the repository layer so callers only need
 // to import from this module.
@@ -250,7 +251,7 @@ async fn send_notification_email(state: &AppState, msg: &Outgoing<'_>) {
             .await
             .unwrap_or_else(|_| crate::services::settings::DEFAULT_TIMEZONE.to_string());
             let timestamp =
-                crate::i18n::format_datetime_in_timezone(language, chrono::Utc::now(), &timezone);
+                crate::i18n::format_datetime_in_timezone(language, Timestamp::now(), &timezone);
             crate::i18n::email_with_footer(
                 language,
                 body,

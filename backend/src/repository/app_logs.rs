@@ -1,6 +1,7 @@
 use crate::db::DatabasePool;
 use crate::error::AppResult;
-use chrono::{DateTime, Utc};
+use crate::repository::ToSql;
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::FromRow;
 
@@ -16,7 +17,8 @@ pub struct AppLogEntry {
     pub message: String,
     pub target: String,
     pub fields: Option<serde_json::Value>,
-    pub occurred_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub occurred_at: Timestamp,
 }
 
 #[derive(Clone)]
@@ -44,7 +46,7 @@ impl AppLogDb {
         message: &str,
         target: &str,
         fields: Option<serde_json::Value>,
-        occurred_at: DateTime<Utc>,
+        occurred_at: Timestamp,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO app_logs(level, message, target, fields, occurred_at) \
@@ -54,7 +56,7 @@ impl AppLogDb {
         .bind(message)
         .bind(target)
         .bind(fields)
-        .bind(occurred_at)
+        .bind(occurred_at.to_sql())
         .execute(&self.pool)
         .await?;
         Ok(())

@@ -1,5 +1,147 @@
 use crate::error::{AppError, AppResult};
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
+use jiff::civil::Date;
+use jiff::civil::Time;
+use std::ops::{Add, AddAssign, Sub, SubAssign};
+
+// ---------------------------------------------------------------------------
+// Calendar helpers on top of jiff
+// ---------------------------------------------------------------------------
+
+/// The date `year-month-day`, or `None` if no such date exists or it lies
+/// outside the years -9999 to 9999 that jiff covers. It takes any integer
+/// types, so callers can pass an `i32` year from a request as well as jiff's
+/// own `i16`/`i8` fields.
+pub fn ymd(
+    year: impl TryInto<i16>,
+    month: impl TryInto<i8>,
+    day: impl TryInto<i8>,
+) -> Option<jiff::civil::Date> {
+    jiff::civil::Date::new(
+        year.try_into().ok()?,
+        month.try_into().ok()?,
+        day.try_into().ok()?,
+    )
+    .ok()
+}
+
+/// The time of day `hour:minute:second`, or `None` if it is out of range.
+pub fn hms(
+    hour: impl TryInto<i8>,
+    minute: impl TryInto<i8>,
+    second: impl TryInto<i8>,
+) -> Option<jiff::civil::Time> {
+    jiff::civil::Time::new(
+        hour.try_into().ok()?,
+        minute.try_into().ok()?,
+        second.try_into().ok()?,
+        0,
+    )
+    .ok()
+}
+
+/// Europe/Berlin: the default time zone, and the fallback for one jiff does
+/// not know. It falls back on jiff's bundled database, which the server
+/// carries for images without a system copy, so it cannot fail.
+pub fn berlin() -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::get("Europe/Berlin")
+        .or_else(|_| jiff::tz::TimeZoneDatabase::bundled().get("Europe/Berlin"))
+        .expect("the bundled time zone database contains Europe/Berlin")
+}
+
+/// The IANA time zone `name`, or [`berlin`] if jiff does not know it.
+pub fn timezone_or_berlin(name: &str) -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::get(name).unwrap_or_else(|_| berlin())
+}
+
+/// Test helper: the Europe/Berlin wall-clock time given, which must occur
+/// exactly once (not in a gap or an overlap of a clock change).
+#[cfg(test)]
+pub fn berlin_at(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+) -> jiff::ZonedDateTime {
+    let wall_clock = ymd(year, month, day)
+        .expect("valid test date")
+        .to_datetime(hms(hour, minute, second).expect("valid test time"));
+    berlin()
+        .to_ambiguous_zoned_datetime(wall_clock)
+        .unambiguous()
+        .expect("the test time occurs exactly once in Europe/Berlin")
+}
+
+/// A date's year, month and day as the integers the app calculates with:
+/// `i32` years and `u32` months and days, as periods ("YYYY-MM"), report
+/// parameters and month arithmetic use them. jiff hands them out as `i16`
+/// and `i8`.
+pub trait CalendarNumbers {
+    /// The year, e.g. 2026.
+    fn year_number(&self) -> i32;
+    /// The month, 1 to 12.
+    fn month_number(&self) -> u32;
+    /// The day of the month, 1 to 31.
+    fn day_number(&self) -> u32;
+}
+
+impl CalendarNumbers for Date {
+    fn year_number(&self) -> i32 {
+        i32::from(self.year())
+    }
+
+    fn month_number(&self) -> u32 {
+        u32::from(self.month().unsigned_abs())
+    }
+
+    fn day_number(&self) -> u32 {
+        u32::from(self.day().unsigned_abs())
+    }
+}
+
+/// A number of whole calendar days, to move a date: `date + Days::new(1)`.
+///
+/// This is its own type rather than a [`jiff::Span`] on purpose. jiff panics
+/// when a span with days is added to a [`jiff::Timestamp`], because a day is
+/// not always 24 hours long. With `Days` that mix-up does not compile. An
+/// instant moves by a [`jiff::SignedDuration`] instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Days(i64);
+
+impl Days {
+    pub const fn new(days: i64) -> Days {
+        Days(days)
+    }
+}
+
+/// Panics if the result lies outside jiff's years -9999 to 9999.
+impl Add<Days> for jiff::civil::Date {
+    type Output = jiff::civil::Date;
+    fn add(self, rhs: Days) -> jiff::civil::Date {
+        self + jiff::Span::new().days(rhs.0)
+    }
+}
+
+/// Panics if the result lies outside jiff's years -9999 to 9999.
+impl Sub<Days> for jiff::civil::Date {
+    type Output = jiff::civil::Date;
+    fn sub(self, rhs: Days) -> jiff::civil::Date {
+        self - jiff::Span::new().days(rhs.0)
+    }
+}
+
+impl AddAssign<Days> for jiff::civil::Date {
+    fn add_assign(&mut self, rhs: Days) {
+        *self = *self + rhs;
+    }
+}
+
+impl SubAssign<Days> for jiff::civil::Date {
+    fn sub_assign(&mut self, rhs: Days) {
+        *self = *self - rhs;
+    }
+}
 
 /// Computes the automatic break deduction in minutes for a set of work entries within one day.
 ///
@@ -26,7 +168,7 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
 /// into a single continuous work block for the purposes of computing the day's total
 /// worked time and the wall-clock span; overlapping entries are merged as well (handled
 /// defensively). A gap of even one minute between blocks counts toward the taken break.
-pub fn compute_day_auto_break(entries: &[(NaiveTime, NaiveTime)], rules: &[(i64, i64)]) -> i64 {
+pub fn compute_day_auto_break(entries: &[(Time, Time)], rules: &[(i64, i64)]) -> i64 {
     if entries.is_empty() || rules.is_empty() {
         return 0;
     }
@@ -34,7 +176,7 @@ pub fn compute_day_auto_break(entries: &[(NaiveTime, NaiveTime)], rules: &[(i64,
     sorted.sort_by_key(|(s, _)| *s);
 
     // Merge adjacent/overlapping entries into continuous work blocks.
-    let mut blocks: Vec<(NaiveTime, NaiveTime)> = Vec::new();
+    let mut blocks: Vec<(Time, Time)> = Vec::new();
     for (start, end) in sorted {
         if let Some(last) = blocks.last_mut() {
             if start <= last.1 {
@@ -53,7 +195,7 @@ pub fn compute_day_auto_break(entries: &[(NaiveTime, NaiveTime)], rules: &[(i64,
     // minutes to avoid truncating HH:MM:SS inputs to zero.
     let worked_minutes: i64 = blocks
         .iter()
-        .map(|(s, e)| (*e - *s).num_seconds() / 60)
+        .map(|(s, e)| e.duration_since(*s).as_secs() / 60)
         .sum();
 
     // Wall-clock span from the first entry's start to the last entry's end, minus the
@@ -61,7 +203,7 @@ pub fn compute_day_auto_break(entries: &[(NaiveTime, NaiveTime)], rules: &[(i64,
     // Safe to unwrap: `blocks` is non-empty because `entries` was checked non-empty above.
     let first_start = blocks.first().unwrap().0;
     let last_end = blocks.last().unwrap().1;
-    let total_span_minutes = (last_end - first_start).num_seconds() / 60;
+    let total_span_minutes = last_end.duration_since(first_start).as_secs() / 60;
     let taken_minutes = (total_span_minutes - worked_minutes).max(0);
 
     // Highest applicable rule wins; 0 when no rule threshold is strictly exceeded by the
@@ -111,11 +253,11 @@ pub struct WorkStretchLimit {
 /// Callers pass the entries that count as work; rejected entries and
 /// non-working categories are not part of a stretch.
 pub fn work_stretch_minutes_with(
-    candidate: (NaiveTime, NaiveTime),
-    existing: &[(NaiveTime, NaiveTime)],
+    candidate: (Time, Time),
+    existing: &[(Time, Time)],
     min_rest_minutes: i64,
 ) -> i64 {
-    let rest_break = Duration::minutes(min_rest_minutes);
+    let rest_break = jiff::SignedDuration::from_mins(min_rest_minutes);
     let (mut start, mut end) = candidate;
     // Absorb every entry within reach of the stretch and repeat: an absorbed
     // entry moves the edge, which can bring the next one within reach.
@@ -123,7 +265,8 @@ pub fn work_stretch_minutes_with(
         let (grown_start, grown_end) = existing
             .iter()
             .filter(|(entry_start, entry_end)| {
-                *entry_start - end < rest_break && start - *entry_end < rest_break
+                entry_start.duration_since(end) < rest_break
+                    && start.duration_since(*entry_end) < rest_break
             })
             .fold((start, end), |(first, last), (entry_start, entry_end)| {
                 (first.min(*entry_start), last.max(*entry_end))
@@ -133,26 +276,20 @@ pub fn work_stretch_minutes_with(
         }
         (start, end) = (grown_start, grown_end);
     }
-    ((end - start).num_seconds() + 59) / 60
+    (end.duration_since(start).as_secs() + 59) / 60
 }
 
 /// Compute the Monday of the ISO week that contains `date`.
 /// This is the canonical implementation used across services and background tasks.
-pub fn week_monday(date: NaiveDate) -> NaiveDate {
-    date - Duration::days(date.weekday().num_days_from_monday() as i64)
+pub fn week_monday(date: Date) -> Date {
+    date - Days::new(date.weekday().to_monday_zero_offset() as i64)
 }
 
 /// Return the number of days in a given month (month is 1-based).
 /// Returns 28 as a safe fallback if the arithmetic overflows (unreachable in practice).
 pub fn last_day_of_month(year: i32, month: u32) -> u32 {
-    let next_month = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    };
-    next_month
-        .and_then(|date| date.pred_opt())
-        .map(|date| date.day())
+    ymd(year, month, 1)
+        .and_then(|first| u32::try_from(first.days_in_month()).ok())
         .unwrap_or(28)
 }
 
@@ -175,8 +312,8 @@ pub fn potential_workdays_per_week(workdays_per_week: i16) -> u32 {
 ///
 /// This intentionally does not pin a user to fixed weekdays for 1-5 day
 /// schedules: those users can distribute their workdays across Mon-Fri.
-fn is_potential_workday(date: NaiveDate, workdays_per_week: i16) -> bool {
-    let weekday = date.weekday().num_days_from_monday();
+fn is_potential_workday(date: Date, workdays_per_week: i16) -> bool {
+    let weekday = date.weekday().to_monday_zero_offset();
     match workdays_per_week {
         i16::MIN..=0 => false,
         1..=5 => weekday < 5,
@@ -266,14 +403,14 @@ impl WorkSchedule {
     /// against them on every *weekday* — reading the empty pool literally made
     /// all of an irregular contract's leave free. Weekends are never charged:
     /// nobody's leave account pays for a Saturday or a Sunday.
-    pub fn covers(&self, date: NaiveDate) -> bool {
+    pub fn covers(&self, date: Date) -> bool {
         if !self.has_fixed_days() {
             if self.is_irregular() || self.fallback_days_per_week >= 7 {
-                return date.weekday().num_days_from_monday() < 5;
+                return date.weekday().to_monday_zero_offset() < 5;
             }
             return is_potential_workday(date, self.fallback_days_per_week);
         }
-        let iso = date.weekday().number_from_monday();
+        let iso = date.weekday().to_monday_one_offset();
         self.weekdays & (1 << (iso - 1)) != 0
     }
 
@@ -355,7 +492,7 @@ impl WorkSchedule {
 #[derive(Debug, Clone)]
 pub struct WorkScheduleHistory {
     /// Ascending by the date each pattern starts applying.
-    entries: Vec<(NaiveDate, WorkSchedule)>,
+    entries: Vec<(Date, WorkSchedule)>,
     /// Used for dates before the first entry, and for people who have no
     /// entries at all — the assistants, who have no work target to place.
     fallback: WorkSchedule,
@@ -364,7 +501,7 @@ pub struct WorkScheduleHistory {
 impl WorkScheduleHistory {
     /// Build from stored entries in any order, plus the schedule to use where
     /// no entry reaches.
-    pub fn new(entries: Vec<(NaiveDate, WorkSchedule)>, fallback: WorkSchedule) -> Self {
+    pub fn new(entries: Vec<(Date, WorkSchedule)>, fallback: WorkSchedule) -> Self {
         let mut entries = entries;
         entries.sort_by_key(|(valid_from, _)| *valid_from);
         Self { entries, fallback }
@@ -382,7 +519,7 @@ impl WorkScheduleHistory {
     ///
     /// An entry beginning exactly on `date` counts, because `valid_from` names
     /// the first day the pattern applies to.
-    pub fn on(&self, date: NaiveDate) -> WorkSchedule {
+    pub fn on(&self, date: Date) -> WorkSchedule {
         self.entries
             .iter()
             .rev()
@@ -412,14 +549,14 @@ impl WorkScheduleHistory {
 #[derive(Debug, Clone)]
 pub struct WeeklyHoursHistory {
     /// Ascending by the date each value starts applying.
-    entries: Vec<(NaiveDate, Option<f64>)>,
+    entries: Vec<(Date, Option<f64>)>,
     /// Used when nothing was ever recorded: the person's current hours, which
     /// is what every report read before this history existed.
     fallback: Option<f64>,
 }
 
 impl WeeklyHoursHistory {
-    pub fn new(entries: Vec<(NaiveDate, Option<f64>)>, fallback: f64) -> Self {
+    pub fn new(entries: Vec<(Date, Option<f64>)>, fallback: f64) -> Self {
         let mut entries = entries;
         entries.sort_by_key(|(valid_from, _)| *valid_from);
         Self {
@@ -444,7 +581,7 @@ impl WeeklyHoursHistory {
     /// The value in force on `date`: the latest entry that had already begun.
     /// A date before the first entry reads the first entry, so a contract start
     /// moved earlier never leaves days without hours.
-    fn in_force(&self, date: NaiveDate) -> Option<f64> {
+    fn in_force(&self, date: Date) -> Option<f64> {
         self.entries
             .iter()
             .rev()
@@ -455,13 +592,13 @@ impl WeeklyHoursHistory {
     }
 
     /// The hours in force on `date`; a day without a work target carries none.
-    pub fn on(&self, date: NaiveDate) -> f64 {
+    pub fn on(&self, date: Date) -> f64 {
         self.in_force(date).unwrap_or(0.0)
     }
 
     /// Whether the contract had a work target on `date`, and so a flextime
     /// account the day's hours count towards.
-    pub fn has_target_on(&self, date: NaiveDate) -> bool {
+    pub fn has_target_on(&self, date: Date) -> bool {
         self.in_force(date).is_some()
     }
 
@@ -473,7 +610,7 @@ impl WeeklyHoursHistory {
     /// A report shows these next to its numbers. Showing today's hours instead
     /// put a raise from 20 to 30 hours next to the months that were still
     /// worked, and judged, at 20.
-    pub fn spans(&self, from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDate, Option<f64>)> {
+    pub fn spans(&self, from: Date, to: Date) -> Vec<(Date, Option<f64>)> {
         if to < from {
             return Vec::new();
         }
@@ -517,12 +654,12 @@ impl WeeklyHoursHistory {
 /// began. Days outside `[window_start, window_end]` are left out.
 pub fn scheduled_leave_days(
     history: &WorkScheduleHistory,
-    ranges: &[(NaiveDate, NaiveDate)],
-    contract_start: NaiveDate,
-    window_start: NaiveDate,
-    window_end: NaiveDate,
-    holidays: &std::collections::HashSet<NaiveDate>,
-) -> Vec<NaiveDate> {
+    ranges: &[(Date, Date)],
+    contract_start: Date,
+    window_start: Date,
+    window_end: Date,
+    holidays: &std::collections::HashSet<Date>,
+) -> Vec<Date> {
     if ranges.is_empty() || window_end < window_start {
         return Vec::new();
     }
@@ -530,8 +667,7 @@ pub fn scheduled_leave_days(
     // Only days judged by a schedule with no recorded pattern are counted here.
     // Those keep the old weekly quota, because a count is all their contract
     // says; a recorded pattern needs no quota at all.
-    let mut capped_in_week: std::collections::HashMap<NaiveDate, i16> =
-        std::collections::HashMap::new();
+    let mut capped_in_week: std::collections::HashMap<Date, i16> = std::collections::HashMap::new();
     let mut date = window_start.max(contract_start);
     while date <= window_end {
         // Asked per day, not once for the window. A window is usually a month
@@ -555,7 +691,7 @@ pub fn scheduled_leave_days(
                 None => charged.push(date),
             }
         }
-        date += Duration::days(1);
+        date += Days::new(1);
     }
     charged
 }
@@ -574,11 +710,11 @@ pub fn scheduled_leave_days(
 /// week holds for the contract.
 pub fn scheduled_days_per_range(
     history: &WorkScheduleHistory,
-    ranges: &[(NaiveDate, NaiveDate)],
-    contract_start: NaiveDate,
-    window_start: NaiveDate,
-    window_end: NaiveDate,
-    holidays: &std::collections::HashSet<NaiveDate>,
+    ranges: &[(Date, Date)],
+    contract_start: Date,
+    window_start: Date,
+    window_end: Date,
+    holidays: &std::collections::HashSet<Date>,
 ) -> Vec<f64> {
     let mut counts = vec![0.0; ranges.len()];
     if ranges.is_empty() {
@@ -621,8 +757,8 @@ pub fn scheduled_days_per_range(
 /// view in the app hides content stored before a start date.
 pub fn scheduled_day_minutes(
     history: &WorkScheduleHistory,
-    date: NaiveDate,
-    contract_start: NaiveDate,
+    date: Date,
+    contract_start: Date,
     excused: bool,
     weekly_hours: f64,
 ) -> i64 {
@@ -637,18 +773,18 @@ pub fn scheduled_day_minutes(
     }
 }
 
-fn parse_hhmm_or_hhmmss(value: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(value, "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(value, "%H:%M:%S"))
+fn parse_hhmm_or_hhmmss(value: &str) -> Option<Time> {
+    Time::strptime("%H:%M", value)
+        .or_else(|_| Time::strptime("%H:%M:%S", value))
         .ok()
 }
 
-pub fn parse_input_time(value: &str) -> AppResult<NaiveTime> {
+pub fn parse_input_time(value: &str) -> AppResult<Time> {
     parse_hhmm_or_hhmmss(value)
         .ok_or_else(|| AppError::BadRequest(format!("Invalid time: {value}")))
 }
 
-pub fn parse_stored_time(value: &str) -> AppResult<NaiveTime> {
+pub fn parse_stored_time(value: &str) -> AppResult<Time> {
     parse_hhmm_or_hhmmss(value)
         .ok_or_else(|| AppError::Internal("Invalid time value stored in database.".into()))
 }
@@ -657,14 +793,14 @@ pub fn parse_stored_time(value: &str) -> AppResult<NaiveTime> {
 mod tests {
     #[test]
     fn weekly_hours_follow_the_date_they_took_effect() {
-        let d = |m, day| NaiveDate::from_ymd_opt(2030, m, day).unwrap();
+        let d = |m, day| ymd(2030, m, day).unwrap();
         let history =
             WeeklyHoursHistory::new(vec![(d(6, 1), Some(30.0)), (d(1, 1), Some(20.0))], 99.0);
         assert_eq!(history.on(d(5, 31)), 20.0, "the past keeps its hours");
         assert_eq!(history.on(d(6, 1)), 30.0, "valid_from is the first day");
         assert_eq!(history.on(d(12, 31)), 30.0);
         assert_eq!(
-            history.on(NaiveDate::from_ymd_opt(2029, 1, 1).unwrap()),
+            history.on(ymd(2029, 1, 1).unwrap()),
             20.0,
             "before the first entry reads the first entry"
         );
@@ -673,7 +809,7 @@ mod tests {
 
     #[test]
     fn a_period_without_a_target_carries_no_hours_and_no_flextime_account() {
-        let d = |m, day| NaiveDate::from_ymd_opt(2030, m, day).unwrap();
+        let d = |m, day| ymd(2030, m, day).unwrap();
         // An assistant from January, promoted to 30 hours from June.
         let history = WeeklyHoursHistory::new(vec![(d(1, 1), None), (d(6, 1), Some(30.0))], 0.0);
         assert_eq!(history.on(d(5, 31)), 0.0);
@@ -689,7 +825,7 @@ mod tests {
 
     #[test]
     fn spans_name_the_hours_in_force_inside_a_window() {
-        let d = |m, day| NaiveDate::from_ymd_opt(2030, m, day).unwrap();
+        let d = |m, day| ymd(2030, m, day).unwrap();
         let history = WeeklyHoursHistory::new(
             vec![
                 (d(1, 1), None),
@@ -727,7 +863,7 @@ mod tests {
     }
 
     use super::*;
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
     use std::collections::HashSet;
 
     /// The calendar this app used before a contract could name the
@@ -736,13 +872,13 @@ mod tests {
     /// with no recorded pattern can be shown to be charged exactly what it
     /// always was.
     fn counted_workdays(
-        ranges: &[(NaiveDate, NaiveDate)],
-        window_start: NaiveDate,
-        window_end: NaiveDate,
-        holidays: &std::collections::HashSet<NaiveDate>,
+        ranges: &[(Date, Date)],
+        window_start: Date,
+        window_end: Date,
+        holidays: &std::collections::HashSet<Date>,
         workdays_per_week: i16,
-    ) -> Vec<NaiveDate> {
-        let clamped: Vec<(NaiveDate, NaiveDate)> = ranges
+    ) -> Vec<Date> {
+        let clamped: Vec<(Date, Date)> = ranges
             .iter()
             .map(|(start, end)| ((*start).max(window_start), (*end).min(window_end)))
             .filter(|(start, end)| start <= end)
@@ -758,13 +894,13 @@ mod tests {
         let weekdays_only = irregular || workdays_per_week >= 7;
 
         let mut counted = Vec::new();
-        let mut used_in_week: std::collections::HashMap<NaiveDate, i16> =
+        let mut used_in_week: std::collections::HashMap<Date, i16> =
             std::collections::HashMap::new();
         let mut date = window_start;
         while date <= window_end {
             let is_candidate = !holidays.contains(&date)
                 && if weekdays_only {
-                    date.weekday().num_days_from_monday() < 5
+                    date.weekday().to_monday_zero_offset() < 5
                 } else {
                     is_potential_workday(date, workdays_per_week)
                 };
@@ -783,7 +919,7 @@ mod tests {
                     }
                 }
             }
-            date += Duration::days(1);
+            date += Days::new(1);
         }
         counted
     }
@@ -791,9 +927,9 @@ mod tests {
     #[test]
     fn week_monday_returns_monday_for_any_weekday() {
         // 2026-05-11 is a Monday
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 11).unwrap();
-        let friday = NaiveDate::from_ymd_opt(2026, 5, 15).unwrap();
-        let sunday = NaiveDate::from_ymd_opt(2026, 5, 17).unwrap();
+        let monday = ymd(2026, 5, 11).unwrap();
+        let friday = ymd(2026, 5, 15).unwrap();
+        let sunday = ymd(2026, 5, 17).unwrap();
         assert_eq!(week_monday(monday), monday);
         assert_eq!(week_monday(friday), monday);
         assert_eq!(week_monday(sunday), monday);
@@ -812,22 +948,10 @@ mod tests {
     /// and return `None` for anything else.
     #[test]
     fn parse_hhmm_or_hhmmss_accepts_both_time_formats() {
-        assert_eq!(
-            parse_hhmm_or_hhmmss("08:30"),
-            NaiveTime::from_hms_opt(8, 30, 0)
-        );
-        assert_eq!(
-            parse_hhmm_or_hhmmss("17:45:00"),
-            NaiveTime::from_hms_opt(17, 45, 0)
-        );
-        assert_eq!(
-            parse_hhmm_or_hhmmss("00:00:00"),
-            NaiveTime::from_hms_opt(0, 0, 0)
-        );
-        assert_eq!(
-            parse_hhmm_or_hhmmss("23:59:59"),
-            NaiveTime::from_hms_opt(23, 59, 59)
-        );
+        assert_eq!(parse_hhmm_or_hhmmss("08:30"), hms(8, 30, 0));
+        assert_eq!(parse_hhmm_or_hhmmss("17:45:00"), hms(17, 45, 0));
+        assert_eq!(parse_hhmm_or_hhmmss("00:00:00"), hms(0, 0, 0));
+        assert_eq!(parse_hhmm_or_hhmmss("23:59:59"), hms(23, 59, 59));
     }
 
     /// Malformed strings must return `None`.
@@ -862,8 +986,8 @@ mod tests {
         assert!(matches!(err, AppError::Internal(_)));
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).unwrap()
+    fn t(h: u32, m: u32) -> Time {
+        hms(h, m, 0).unwrap()
     }
 
     #[test]
@@ -1033,7 +1157,7 @@ mod tests {
 
     /// The stretch under the default minimum rest break, which is what most of
     /// the cases below are about.
-    fn stretch(candidate: (NaiveTime, NaiveTime), existing: &[(NaiveTime, NaiveTime)]) -> i64 {
+    fn stretch(candidate: (Time, Time), existing: &[(Time, Time)]) -> i64 {
         work_stretch_minutes_with(candidate, existing, DEFAULT_MIN_REST_BREAK_MINUTES)
     }
 
@@ -1114,10 +1238,10 @@ mod tests {
 
     #[test]
     fn work_stretch_counts_a_started_minute_as_a_whole_one() {
-        let start = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
-        let exactly_six_hours = NaiveTime::from_hms_opt(14, 0, 0).unwrap();
-        let a_second_over = NaiveTime::from_hms_opt(14, 0, 1).unwrap();
-        let almost_a_minute_over = NaiveTime::from_hms_opt(14, 0, 59).unwrap();
+        let start = hms(8, 0, 0).unwrap();
+        let exactly_six_hours = hms(14, 0, 0).unwrap();
+        let a_second_over = hms(14, 0, 1).unwrap();
+        let almost_a_minute_over = hms(14, 0, 59).unwrap();
         assert_eq!(stretch((start, exactly_six_hours), &[]), 360);
         assert_eq!(stretch((start, a_second_over), &[]), 361);
         assert_eq!(stretch((start, almost_a_minute_over), &[]), 361);
@@ -1160,18 +1284,18 @@ mod tests {
         );
     }
 
-    fn day(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn day(year: i32, month: u32, day: u32) -> Date {
+        ymd(year, month, day).expect("valid date")
     }
 
     /// How many days a set of ranges costs inside one window on its own — the
     /// shape every caller used before the buckets were cut out of a single
     /// count.
     fn count_over_window(
-        ranges: &[(NaiveDate, NaiveDate)],
-        window_start: NaiveDate,
-        window_end: NaiveDate,
-        holidays: &HashSet<NaiveDate>,
+        ranges: &[(Date, Date)],
+        window_start: Date,
+        window_end: Date,
+        holidays: &HashSet<Date>,
         workdays_per_week: i16,
     ) -> f64 {
         counted_workdays(
@@ -1327,14 +1451,14 @@ mod tests {
     #[test]
     fn counted_workdays_only_ever_returns_real_capped_days() {
         let base = day(2026, 5, 4); // Monday
-        let window_end = base + Duration::days(20);
-        let holidays = HashSet::from([base + Duration::days(9)]);
+        let window_end = base + Days::new(20);
+        let holidays = HashSet::from([base + Days::new(9)]);
         for quota in 1i16..=5 {
             for length in 0..14i64 {
-                let ranges = [(base + Duration::days(1), base + Duration::days(1 + length))];
+                let ranges = [(base + Days::new(1), base + Days::new(1 + length))];
                 let counted = counted_workdays(&ranges, base, window_end, &holidays, quota);
 
-                let unique: HashSet<NaiveDate> = counted.iter().copied().collect();
+                let unique: HashSet<Date> = counted.iter().copied().collect();
                 assert_eq!(unique.len(), counted.len(), "no day counted twice");
                 assert!(
                     counted.windows(2).all(|pair| pair[0] < pair[1]),
@@ -1398,15 +1522,15 @@ mod tests {
     fn scheduled_days_per_range_charges_a_shared_day_to_the_earlier_row() {
         let monday = day(2026, 5, 4);
         let ranges = [
-            (monday, monday + Duration::days(1)),
-            (monday + Duration::days(1), monday + Duration::days(2)),
+            (monday, monday + Days::new(1)),
+            (monday + Days::new(1), monday + Days::new(2)),
         ];
         let counted = scheduled_days_per_range(
             &always(sabine()),
             &ranges,
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         assert_eq!(
@@ -1421,15 +1545,15 @@ mod tests {
     fn scheduled_days_per_range_is_independent_of_the_input_order() {
         let monday = day(2026, 5, 4);
         let later_first = [
-            (monday + Duration::days(1), monday + Duration::days(2)),
-            (monday, monday + Duration::days(1)),
+            (monday + Days::new(1), monday + Days::new(2)),
+            (monday, monday + Days::new(1)),
         ];
         let counted = scheduled_days_per_range(
             &always(sabine()),
             &later_first,
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         // The earlier range keeps its own days wherever it sits in the input.
@@ -1444,15 +1568,15 @@ mod tests {
     fn scheduled_days_per_range_shares_one_weeks_quota_without_a_pattern() {
         let monday = day(2026, 5, 4);
         let ranges = [
-            (monday, monday + Duration::days(1)),
-            (monday + Duration::days(3), monday + Duration::days(4)),
+            (monday, monday + Days::new(1)),
+            (monday + Days::new(3), monday + Days::new(4)),
         ];
         let counted = scheduled_days_per_range(
             &WorkScheduleHistory::without_history(WorkSchedule::without_fixed_days(3)),
             &ranges,
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         assert_eq!(counted, vec![2.0, 1.0]);
@@ -1465,8 +1589,8 @@ mod tests {
     #[test]
     fn scheduled_days_per_range_rows_total_the_days_actually_charged() {
         let monday = day(2026, 5, 4);
-        let window_end = monday + Duration::days(20);
-        let holidays = HashSet::from([monday + Duration::days(9)]);
+        let window_end = monday + Days::new(20);
+        let holidays = HashSet::from([monday + Days::new(9)]);
         for history in [
             always(sabine()),
             always(orell()),
@@ -1475,11 +1599,8 @@ mod tests {
         ] {
             for offset in 0..10i64 {
                 let ranges = [
-                    (monday, monday + Duration::days(2)),
-                    (
-                        monday + Duration::days(offset),
-                        monday + Duration::days(offset + 3),
-                    ),
+                    (monday, monday + Days::new(2)),
+                    (monday + Days::new(offset), monday + Days::new(offset + 3)),
                 ];
                 let per_range = scheduled_days_per_range(
                     &history,
@@ -1515,7 +1636,7 @@ mod tests {
             &[],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         )
         .is_empty());
@@ -1604,7 +1725,7 @@ mod tests {
         assert_eq!(
             charged,
             (0..5)
-                .map(|offset| monday + Duration::days(offset))
+                .map(|offset| monday + Days::new(offset))
                 .collect::<Vec<_>>(),
             "Monday to Friday count, the weekend does not"
         );
@@ -1632,10 +1753,10 @@ mod tests {
         );
         let charged = scheduled_leave_days(
             &history,
-            &[(monday, monday + Duration::days(4))],
+            &[(monday, monday + Days::new(4))],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         // Monday and Tuesday under the old pattern, Wednesday to Friday under
@@ -1644,10 +1765,10 @@ mod tests {
             charged,
             vec![
                 monday,
-                monday + Duration::days(1),
+                monday + Days::new(1),
                 wednesday,
-                monday + Duration::days(3),
-                monday + Duration::days(4),
+                monday + Days::new(3),
+                monday + Days::new(4),
             ]
         );
     }
@@ -1661,7 +1782,7 @@ mod tests {
     fn full_time() -> WorkSchedule {
         WorkSchedule::fixed(&[MON, TUE, WED, THU, FRI]).unwrap()
     }
-    fn hired_long_ago() -> NaiveDate {
+    fn hired_long_ago() -> Date {
         day(2000, 1, 1)
     }
     /// One pattern in force for all time, which is what most cases need.
@@ -1671,22 +1792,19 @@ mod tests {
             WorkSchedule::without_fixed_days(5),
         )
     }
-    fn span(monday: NaiveDate, offsets: &[i64]) -> HashSet<NaiveDate> {
-        offsets
-            .iter()
-            .map(|o| monday + Duration::days(*o))
-            .collect()
+    fn span(monday: Date, offsets: &[i64]) -> HashSet<Date> {
+        offsets.iter().map(|o| monday + Days::new(*o)).collect()
     }
     /// Minutes a span asks for: the per-day rule summed. Every report loop
     /// does exactly this with its own extra reasons to excuse a day, so this
     /// is how the worked examples below exercise the shipped rule.
     fn span_target_min(
         history: &WorkScheduleHistory,
-        from: NaiveDate,
-        to: NaiveDate,
-        contract_start: NaiveDate,
-        holidays: &HashSet<NaiveDate>,
-        absence_days: &HashSet<NaiveDate>,
+        from: Date,
+        to: Date,
+        contract_start: Date,
+        holidays: &HashSet<Date>,
+        absence_days: &HashSet<Date>,
         weekly_hours: f64,
     ) -> i64 {
         let mut total = 0i64;
@@ -1694,7 +1812,7 @@ mod tests {
         while date <= to {
             let excused = holidays.contains(&date) || absence_days.contains(&date);
             total += scheduled_day_minutes(history, date, contract_start, excused, weekly_hours);
-            date += Duration::days(1);
+            date += Days::new(1);
         }
         total
     }
@@ -1702,16 +1820,16 @@ mod tests {
     /// A whole ISO week of [`span_target_min`].
     fn week_target_min(
         history: &WorkScheduleHistory,
-        week_monday: NaiveDate,
-        contract_start: NaiveDate,
-        holidays: &HashSet<NaiveDate>,
-        absence_days: &HashSet<NaiveDate>,
+        week_monday: Date,
+        contract_start: Date,
+        holidays: &HashSet<Date>,
+        absence_days: &HashSet<Date>,
         weekly_hours: f64,
     ) -> i64 {
         span_target_min(
             history,
             week_monday,
-            week_monday + Duration::days(6),
+            week_monday + Days::new(6),
             contract_start,
             holidays,
             absence_days,
@@ -1721,7 +1839,7 @@ mod tests {
 
     fn target(
         schedule: &WorkSchedule,
-        monday: NaiveDate,
+        monday: Date,
         holiday_offsets: &[i64],
         absence_offsets: &[i64],
         weekly_hours: f64,
@@ -1762,20 +1880,20 @@ mod tests {
         let monday = day(2026, 5, 4);
         for (offset, expected) in [(0, true), (1, true), (2, true), (3, true), (4, false)] {
             assert_eq!(
-                sabine().covers(monday + Duration::days(offset)),
+                sabine().covers(monday + Days::new(offset)),
                 expected,
                 "Sabine, offset {offset}"
             );
         }
         for (offset, expected) in [(0, false), (1, true), (2, true), (3, true), (4, true)] {
             assert_eq!(
-                orell().covers(monday + Duration::days(offset)),
+                orell().covers(monday + Days::new(offset)),
                 expected,
                 "Orell, offset {offset}"
             );
         }
-        assert!(!sabine().covers(monday + Duration::days(5)), "no Saturday");
-        assert!(!sabine().covers(monday + Duration::days(6)), "no Sunday");
+        assert!(!sabine().covers(monday + Days::new(5)), "no Saturday");
+        assert!(!sabine().covers(monday + Days::new(6)), "no Sunday");
     }
 
     #[test]
@@ -1806,7 +1924,7 @@ mod tests {
         );
         for offset in 0..7i64 {
             assert_eq!(
-                irregular.covers(day(2026, 5, 4) + Duration::days(offset)),
+                irregular.covers(day(2026, 5, 4) + Days::new(offset)),
                 offset < 5,
                 "only a weekday can hold an absence, offset {offset}"
             );
@@ -1837,15 +1955,14 @@ mod tests {
     /// one week away, and an irregular one paid nothing at all.
     #[test]
     fn a_contract_without_recorded_days_is_charged_exactly_as_today() {
-        let holidays: HashSet<NaiveDate> =
-            [day(2026, 5, 1), day(2026, 5, 14)].into_iter().collect();
+        let holidays: HashSet<Date> = [day(2026, 5, 1), day(2026, 5, 14)].into_iter().collect();
         for count in [0i16, 1, 2, 3, 4, 5, 6, 7] {
             let history =
                 WorkScheduleHistory::without_history(WorkSchedule::without_fixed_days(count));
             for start_offset in 0..40i64 {
                 for length in 0..12i64 {
-                    let from = day(2026, 4, 27) + Duration::days(start_offset);
-                    let to = from + Duration::days(length);
+                    let from = day(2026, 4, 27) + Days::new(start_offset);
+                    let to = from + Days::new(length);
                     let window_start = day(2026, 4, 27);
                     let window_end = day(2026, 7, 31);
                     let charged = scheduled_leave_days(
@@ -1877,9 +1994,8 @@ mod tests {
         let no_absence = HashSet::new();
         let year: i64 = (1..=12u32)
             .map(|month| {
-                let first = NaiveDate::from_ymd_opt(2026, month, 1).unwrap();
-                let last =
-                    NaiveDate::from_ymd_opt(2026, month, last_day_of_month(2026, month)).unwrap();
+                let first = ymd(2026, month, 1).unwrap();
+                let last = ymd(2026, month, last_day_of_month(2026, month)).unwrap();
                 span_target_min(
                     &history,
                     first,
@@ -1916,7 +2032,7 @@ mod tests {
             span_target_min(
                 &history,
                 monday,
-                monday + Duration::days(6),
+                monday + Days::new(6),
                 day(2000, 1, 1),
                 &no_holidays,
                 &no_absence,
@@ -1948,19 +2064,13 @@ mod tests {
         let assistant = WorkSchedule::without_fixed_days(7);
         assert!(!assistant.has_fixed_days());
         assert_eq!(assistant.days_per_week(), 7);
-        assert!(
-            assistant.covers(monday + Duration::days(4)),
-            "Friday counts"
-        );
-        assert!(
-            !assistant.covers(monday + Duration::days(6)),
-            "Sunday does not"
-        );
+        assert!(assistant.covers(monday + Days::new(4)), "Friday counts");
+        assert!(!assistant.covers(monday + Days::new(6)), "Sunday does not");
 
         let five = WorkSchedule::without_fixed_days(5);
         assert_eq!(five.days_per_week(), 5);
         assert!(five.covers(monday));
-        assert!(!five.covers(monday + Duration::days(5)));
+        assert!(!five.covers(monday + Days::new(5)));
     }
 
     // ── A full-time contract must not move ───────────────────────────────────
@@ -1999,10 +2109,10 @@ mod tests {
         let monday = day(2026, 5, 4);
         let charged = scheduled_leave_days(
             &always(sabine()),
-            &[(monday + Duration::days(4), monday + Duration::days(4))],
+            &[(monday + Days::new(4), monday + Days::new(4))],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         assert!(charged.is_empty(), "Friday is not one of her days");
@@ -2064,7 +2174,7 @@ mod tests {
             &[(monday, monday)],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         assert!(charged.is_empty(), "he does not work Mondays");
@@ -2098,13 +2208,13 @@ mod tests {
         // One calendar week booked off end to end. Both contracts have four
         // days, so both pay four — but not the same four.
         let monday = day(2026, 5, 4);
-        let whole_week = [(monday, monday + Duration::days(6))];
+        let whole_week = [(monday, monday + Days::new(6))];
         let hers = scheduled_leave_days(
             &always(sabine()),
             &whole_week,
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         let his = scheduled_leave_days(
@@ -2112,17 +2222,13 @@ mod tests {
             &whole_week,
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         assert_eq!(hers.len(), 4);
         assert_eq!(his.len(), 4);
         assert_eq!(hers[0], monday, "her week starts on the Monday");
-        assert_eq!(
-            his[0],
-            monday + Duration::days(1),
-            "his starts on the Tuesday"
-        );
+        assert_eq!(his[0], monday + Days::new(1), "his starts on the Tuesday");
         assert_ne!(hers, his);
     }
 
@@ -2137,7 +2243,7 @@ mod tests {
             &[(monday, monday)],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &span(monday, &[0]),
         );
         assert!(charged.is_empty(), "a holiday is never leave");
@@ -2157,19 +2263,15 @@ mod tests {
         let monday = day(2026, 5, 4);
         let charged = scheduled_leave_days(
             &always(sabine()),
-            &[(monday, monday + Duration::days(4))],
+            &[(monday, monday + Days::new(4))],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &span(monday, &[1]),
         );
         assert_eq!(
             charged,
-            vec![
-                monday,
-                monday + Duration::days(2),
-                monday + Duration::days(3)
-            ],
+            vec![monday, monday + Days::new(2), monday + Days::new(3)],
             "Tuesday is a holiday, so three of her four days are spent"
         );
         assert_eq!(target(&sabine(), monday, &[1], &[0, 2, 3], 23.4), 0);
@@ -2366,9 +2468,8 @@ mod tests {
         .len();
         let months: usize = (1..=12u32)
             .map(|month| {
-                let first = NaiveDate::from_ymd_opt(2026, month, 1).unwrap();
-                let last =
-                    NaiveDate::from_ymd_opt(2026, month, last_day_of_month(2026, month)).unwrap();
+                let first = ymd(2026, month, 1).unwrap();
+                let last = ymd(2026, month, last_day_of_month(2026, month)).unwrap();
                 scheduled_leave_days(
                     &always(sabine()),
                     &ranges,
@@ -2434,16 +2535,16 @@ mod tests {
         ] {
             for start_offset in 0..120i64 {
                 for length in 0..16i64 {
-                    let from = day(2026, 1, 1) + Duration::days(start_offset);
+                    let from = day(2026, 1, 1) + Days::new(start_offset);
                     let charged = scheduled_leave_days(
                         &always(schedule),
-                        &[(from, from + Duration::days(length))],
+                        &[(from, from + Days::new(length))],
                         hired_long_ago(),
                         day(2026, 1, 1),
                         day(2026, 12, 31),
                         &holidays,
                     );
-                    let mut per_week: std::collections::HashMap<NaiveDate, usize> =
+                    let mut per_week: std::collections::HashMap<Date, usize> =
                         std::collections::HashMap::new();
                     for date in &charged {
                         *per_week.entry(week_monday(*date)).or_insert(0) += 1;
@@ -2495,16 +2596,16 @@ mod tests {
             let full = i64::from(schedule.days_per_week()) * day_value;
             for absences in 0..=5i64 {
                 let offsets: Vec<i64> = (0..absences).collect();
-                let ranges: Vec<(NaiveDate, NaiveDate)> = offsets
+                let ranges: Vec<(Date, Date)> = offsets
                     .iter()
-                    .map(|o| (monday + Duration::days(*o), monday + Duration::days(*o)))
+                    .map(|o| (monday + Days::new(*o), monday + Days::new(*o)))
                     .collect();
                 let charged = scheduled_leave_days(
                     &always(schedule),
                     &ranges,
                     hired_long_ago(),
                     monday,
-                    monday + Duration::days(6),
+                    monday + Days::new(6),
                     &HashSet::new(),
                 );
                 let value = target(&schedule, monday, &[], &offsets, 23.4);
@@ -2674,20 +2775,20 @@ mod tests {
         );
         let charged = scheduled_leave_days(
             &history,
-            &[(monday, monday + Duration::days(4))],
+            &[(monday, monday + Days::new(4))],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new(),
         );
         assert_eq!(
             charged,
             vec![
                 monday,
-                monday + Duration::days(1),
-                monday + Duration::days(2),
-                monday + Duration::days(3),
-                monday + Duration::days(4),
+                monday + Days::new(1),
+                monday + Days::new(2),
+                monday + Days::new(3),
+                monday + Days::new(4),
             ],
             "Monday to Wednesday under the old pattern, Thursday and Friday under the new"
         );
@@ -2726,7 +2827,7 @@ mod tests {
             &[],
             hired_long_ago(),
             monday,
-            monday + Duration::days(6),
+            monday + Days::new(6),
             &HashSet::new()
         )
         .is_empty());
@@ -2734,7 +2835,7 @@ mod tests {
             &always(sabine()),
             &[(monday, monday)],
             hired_long_ago(),
-            monday + Duration::days(6),
+            monday + Days::new(6),
             monday,
             &HashSet::new()
         )

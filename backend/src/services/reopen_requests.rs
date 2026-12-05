@@ -6,21 +6,23 @@ use crate::i18n;
 use crate::middleware::auth::User;
 use crate::services::notifications;
 use crate::AppState;
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
+use jiff::civil::Weekday;
+use jiff::Timestamp;
 use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct ReopenRequest {
     pub id: i64,
     pub user_id: i64,
-    pub week_start: NaiveDate,
+    pub week_start: Date,
     /// Set once the request is approved or rejected (NULL while pending).
     pub reviewed_by: Option<i64>,
     pub status: String,
-    pub reviewed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub reviewed_at: Option<Timestamp>,
     pub rejection_reason: Option<String>,
     pub reason: Option<String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: Timestamp,
 }
 
 pub fn repo_rr_to_service(r: crate::repository::ReopenRequest) -> ReopenRequest {
@@ -156,11 +158,7 @@ pub async fn notify_assigned_approvers_if_admin_acted(
 ///  - Approver notifications referencing it are cleared (marked read).
 ///  - An audit log entry is written.
 ///  - The employee receives an in-app notification explaining the auto-rejection.
-pub async fn cancel_zombie_reopen_requests(
-    app_state: &AppState,
-    user_id: i64,
-    weeks: &[NaiveDate],
-) {
+pub async fn cancel_zombie_reopen_requests(app_state: &AppState, user_id: i64, weeks: &[Date]) {
     let language = notification_language(&app_state.pool).await;
     let reason = i18n::translate(&language, "reopen_superseded_reason", &[]);
     for &week_start in weeks {
@@ -230,8 +228,8 @@ pub async fn cancel_zombie_reopen_requests(
     }
 }
 
-pub fn assert_monday(d: NaiveDate) -> AppResult<()> {
-    if d.weekday() != chrono::Weekday::Mon {
+pub fn assert_monday(d: Date) -> AppResult<()> {
+    if d.weekday() != Weekday::Monday {
         return Err(crate::error::AppError::BadRequest(
             "week_start must be a Monday (ISO).".into(),
         ));
@@ -242,26 +240,27 @@ pub fn assert_monday(d: NaiveDate) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, Utc};
+    use crate::time_calc::ymd;
+    use jiff::Timestamp;
 
     fn sample_repo_rr(id: i64, status: &str) -> crate::repository::ReopenRequest {
         crate::repository::ReopenRequest {
             id,
             user_id: 5,
-            week_start: NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(),
+            week_start: ymd(2026, 5, 18).unwrap(),
             reviewed_by: Some(2),
             status: status.to_string(),
-            reviewed_at: Some(Utc::now()),
+            reviewed_at: Some(Timestamp::now()),
             rejection_reason: None,
             reason: Some("missed deadline".to_string()),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
     /// Reopen requests are keyed by ISO week start (Monday); confirm the happy path.
     #[test]
     fn assert_monday_accepts_monday() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 18).unwrap();
+        let monday = ymd(2026, 5, 18).unwrap();
         assert!(assert_monday(monday).is_ok());
     }
 
@@ -269,12 +268,12 @@ mod tests {
     /// reopen requests for arbitrary mid-week dates.
     #[test]
     fn assert_monday_rejects_every_non_monday_weekday() {
-        let tuesday = NaiveDate::from_ymd_opt(2026, 5, 19).unwrap();
-        let wednesday = NaiveDate::from_ymd_opt(2026, 5, 20).unwrap();
-        let thursday = NaiveDate::from_ymd_opt(2026, 5, 21).unwrap();
-        let friday = NaiveDate::from_ymd_opt(2026, 5, 22).unwrap();
-        let saturday = NaiveDate::from_ymd_opt(2026, 5, 23).unwrap();
-        let sunday = NaiveDate::from_ymd_opt(2026, 5, 24).unwrap();
+        let tuesday = ymd(2026, 5, 19).unwrap();
+        let wednesday = ymd(2026, 5, 20).unwrap();
+        let thursday = ymd(2026, 5, 21).unwrap();
+        let friday = ymd(2026, 5, 22).unwrap();
+        let saturday = ymd(2026, 5, 23).unwrap();
+        let sunday = ymd(2026, 5, 24).unwrap();
         for day in [tuesday, wednesday, thursday, friday, saturday, sunday] {
             assert!(
                 matches!(
@@ -294,10 +293,7 @@ mod tests {
         let svc = repo_rr_to_service(repo);
         assert_eq!(svc.id, 10);
         assert_eq!(svc.user_id, 5);
-        assert_eq!(
-            svc.week_start,
-            NaiveDate::from_ymd_opt(2026, 5, 18).unwrap()
-        );
+        assert_eq!(svc.week_start, ymd(2026, 5, 18).unwrap());
         assert_eq!(svc.reviewed_by, Some(2));
         assert_eq!(svc.status, "approved");
         assert!(svc.rejection_reason.is_none());

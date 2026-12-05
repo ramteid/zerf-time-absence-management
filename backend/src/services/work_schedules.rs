@@ -9,7 +9,7 @@ use crate::db::DatabasePool;
 use crate::error::{AppError, AppResult};
 use crate::repository::WorkScheduleDb;
 use crate::time_calc::{WeeklyHoursHistory, WorkSchedule, WorkScheduleHistory};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// One contract's working-day timeline together with the day it begins.
 ///
@@ -21,7 +21,7 @@ pub struct ContractSchedule {
     pub history: WorkScheduleHistory,
     /// The weekly hours in force on each day, asked per day like `history`.
     pub weekly_hours: WeeklyHoursHistory,
-    pub start_date: NaiveDate,
+    pub start_date: Date,
 }
 
 /// The timeline of working days a calculation must judge this contract by.
@@ -133,8 +133,8 @@ pub fn normalised_weekdays(weekdays: &[i16]) -> AppResult<Vec<i16>> {
 pub struct WorkingTimeUpdate<'a> {
     pub user_id: i64,
     /// The contract start after the save.
-    pub contract_start: NaiveDate,
-    pub today: NaiveDate,
+    pub contract_start: Date,
+    pub today: Date,
     /// The weekly hours the weeks before this save were judged by: the stored
     /// hours, or `None` for a contract that had no work target until now.
     pub previous_hours: Option<f64>,
@@ -147,7 +147,7 @@ pub struct WorkingTimeUpdate<'a> {
     pub new_day_count: i16,
     /// The first day the changed hours and working days apply to. Omitted
     /// means today, or the contract start for a contract not yet begun.
-    pub changes_from: Option<NaiveDate>,
+    pub changes_from: Option<Date>,
     pub changed_by: i64,
 }
 
@@ -246,9 +246,9 @@ pub async fn record_working_time_tx(
 pub async fn record_target_ended_tx(
     tx: &mut crate::db::PgConnection,
     user_id: i64,
-    contract_start: NaiveDate,
+    contract_start: Date,
     hours_until_then: f64,
-    from: NaiveDate,
+    from: Date,
     changed_by: i64,
 ) -> AppResult<()> {
     WorkScheduleDb::record_hours_tx(

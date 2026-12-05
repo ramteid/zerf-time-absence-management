@@ -17,7 +17,7 @@ use super::{
 };
 use crate::i18n::{self, Language};
 use crate::services::reports::{FlextimeDay, MonthReport};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// Column layout for the timesheet table. Widths sum to [`CONTENT_WIDTH_MM`].
 /// Date 18 | Weekday 18 | Start 12 | End 12 | Category 36 | Duration 14 |
@@ -85,7 +85,7 @@ pub struct TimesheetSection {
     pub user_name: String,
     pub report: MonthReport,
     pub flextime_data: Vec<FlextimeDay>,
-    pub flextime_balance_as_of: Option<chrono::NaiveDate>,
+    pub flextime_balance_as_of: Option<Date>,
 }
 
 /// Render one combined PDF containing one section per entry in `sections`,
@@ -93,8 +93,8 @@ pub struct TimesheetSection {
 /// one-element slice). Returns the raw PDF bytes.
 pub fn render_timesheet_pdf(
     sections: &[TimesheetSection],
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     language: &Language,
 ) -> Vec<u8> {
     let mut renderer = Renderer::new(language, COLUMNS);
@@ -110,12 +110,7 @@ pub fn render_timesheet_pdf(
 /// Render one employee's full timesheet section: title block, table
 /// (with multi-page support and repeating header), total row and flextime
 /// balance rows. Always starts at the current page's top margin.
-fn render_section(
-    renderer: &mut Renderer,
-    section: &TimesheetSection,
-    from: NaiveDate,
-    to: NaiveDate,
-) {
+fn render_section(renderer: &mut Renderer, section: &TimesheetSection, from: Date, to: Date) {
     // Title block: bold report title, with the employee name and date
     // range as a larger, equally dark second line — so the recipient is
     // immediately visible rather than receding behind the title as a
@@ -168,7 +163,7 @@ fn render_section(
                 // Format times as HH:MM, handling single-digit hour like "9:00" (slice would yield empty).
                 let fmt_time = |raw: &str| {
                     crate::time_calc::parse_stored_time(raw)
-                        .map(|t| t.format("%H:%M").to_string())
+                        .map(|t| t.strftime("%H:%M").to_string())
                         .unwrap_or_else(|_| raw.get(0..5).unwrap_or(raw).to_string())
                 };
                 renderer.draw_row(
@@ -319,6 +314,7 @@ fn flextime_bounds(flextime_data: &[FlextimeDay]) -> (Option<i64>, Option<i64>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_calc::ymd;
 
     #[test]
     fn entry_status_label_maps_statuses_and_flags_correctly() {
@@ -352,7 +348,7 @@ mod tests {
     fn flextime_bounds_reads_first_and_last_day() {
         let days = vec![
             FlextimeDay {
-                date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+                date: ymd(2026, 6, 1).unwrap(),
                 actual_min: 480,
                 target_min: 480,
                 adjustment_min: 0,
@@ -362,7 +358,7 @@ mod tests {
                 holiday: None,
             },
             FlextimeDay {
-                date: NaiveDate::from_ymd_opt(2026, 6, 2).unwrap(),
+                date: ymd(2026, 6, 2).unwrap(),
                 actual_min: 480,
                 target_min: 480,
                 adjustment_min: 0,
@@ -384,7 +380,7 @@ mod tests {
             user_id: 1,
             month: "2026-06".into(),
             days: vec![crate::services::reports::DayDetail {
-                date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+                date: ymd(2026, 6, 1).unwrap(),
                 weekday: "Monday".into(),
                 entries: vec![crate::services::reports::EntryDetail {
                     start_time: "08:00".into(),
@@ -445,8 +441,8 @@ mod tests {
             flextime_data: vec![],
             flextime_balance_as_of: None,
         }];
-        let from = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-        let to = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+        let from = ymd(2026, 6, 1).unwrap();
+        let to = ymd(2026, 6, 30).unwrap();
         let bytes = render_timesheet_pdf(&sections, from, to, &language);
         assert!(bytes.starts_with(b"%PDF"));
     }

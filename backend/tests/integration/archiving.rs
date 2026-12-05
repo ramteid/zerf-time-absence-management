@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::common::TestApp;
 use crate::helpers::*;
+use zerf::time_calc::ymd;
 
 /// Create an employee and return (id, temporary_password).
 async fn make_emp_with_pw(
@@ -639,7 +640,7 @@ async fn delete_user_blocked_when_payroll_declaration_is_the_only_history() {
     assert_eq!(status, StatusCode::OK, "change admin password: {body}");
 
     let employee_id = make_emp(&admin, "payroll-history@arch.com", "PayrollHistory", 1).await;
-    let declared_day = chrono::NaiveDate::from_ymd_opt(2024, 1, 8).unwrap();
+    let declared_day = ymd(2024, 1, 8).unwrap();
     app.state
         .db
         .reports

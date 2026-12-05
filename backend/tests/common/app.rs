@@ -1,4 +1,3 @@
-use chrono::Datelike;
 use std::sync::Arc;
 use testcontainers::{ContainerAsync, GenericImage};
 use zerf::services::{categories, holidays};
@@ -7,6 +6,7 @@ use zerf::{build_app, config::Config, AppState};
 use super::client::TestClient;
 use super::containers::start_postgres;
 use super::helpers::{create_isolated_database, init_test_database, reference_date, seed_admin};
+use zerf::time_calc::CalendarNumbers;
 
 /// A running test application with its own database and HTTP client.
 pub struct TestApp {
@@ -102,7 +102,7 @@ impl TestApp {
         .execute(&pool)
         .await
         .expect("failed to seed country settings");
-        let year = reference_date().year();
+        let year = reference_date().year_number();
         holidays::ensure_holidays(&pool, year)
             .await
             .expect("failed to seed holidays");
@@ -224,7 +224,7 @@ impl TestApp {
         .execute(&pool)
         .await
         .expect("failed to seed country settings");
-        let year = reference_date().year();
+        let year = reference_date().year_number();
         holidays::ensure_holidays(&pool, year)
             .await
             .expect("failed to seed holidays");

@@ -4,6 +4,9 @@
 use crate::config::SmtpConfig;
 use crate::error::AppResult;
 use crate::repository::SettingsDb;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 
 pub const TIMEZONE_KEY: &str = "timezone";
 pub const SUBMISSION_REMINDERS_ENABLED_KEY: &str = "submission_reminders_enabled";
@@ -156,29 +159,28 @@ pub async fn load_min_rest_break_minutes(pool: &crate::db::DatabasePool) -> AppR
         .unwrap_or(crate::time_calc::DEFAULT_MIN_REST_BREAK_MINUTES))
 }
 
-pub async fn load_app_timezone(pool: &crate::db::DatabasePool) -> chrono_tz::Tz {
+pub async fn load_app_timezone(pool: &crate::db::DatabasePool) -> TimeZone {
     let raw = load_setting(pool, TIMEZONE_KEY, DEFAULT_TIMEZONE)
         .await
         .unwrap_or_else(|_| DEFAULT_TIMEZONE.to_string());
-    raw.parse::<chrono_tz::Tz>()
-        .unwrap_or(chrono_tz::Europe::Berlin)
+    crate::time_calc::timezone_or_berlin(&raw)
 }
 
 /// Returns the pinned test date from `TEST_REFERENCE_DATE` if set.
 /// In production the env var is absent and this returns `None`.
-pub fn pinned_test_date() -> Option<chrono::NaiveDate> {
+pub fn pinned_test_date() -> Option<Date> {
     std::env::var("TEST_REFERENCE_DATE")
         .ok()
-        .and_then(|s| chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok())
+        .and_then(|s| Date::strptime("%Y-%m-%d", &s).ok())
 }
 
-pub async fn app_today(pool: &crate::db::DatabasePool) -> chrono::NaiveDate {
+pub async fn app_today(pool: &crate::db::DatabasePool) -> Date {
     if let Some(d) = pinned_test_date() {
         return d;
     }
-    chrono::Utc::now()
-        .with_timezone(&load_app_timezone(pool).await)
-        .date_naive()
+    Timestamp::now()
+        .to_zoned_datetime(load_app_timezone(pool).await)
+        .date()
 }
 
 /// Whether team leads (non-admin) are allowed to create/manage assistant users
@@ -193,13 +195,14 @@ pub async fn team_lead_assistant_management_enabled(
 }
 
 pub async fn app_current_year(pool: &crate::db::DatabasePool) -> i32 {
-    use chrono::Datelike;
     if let Some(d) = pinned_test_date() {
-        return d.year();
+        return i32::from(d.year());
     }
-    chrono::Utc::now()
-        .with_timezone(&load_app_timezone(pool).await)
-        .year()
+    i32::from(
+        Timestamp::now()
+            .to_zoned_datetime(load_app_timezone(pool).await)
+            .year(),
+    )
 }
 
 pub async fn save_setting_tx(
@@ -219,7 +222,7 @@ pub async fn save_setting_tx(
 pub async fn request_backup_now(pool: &crate::db::DatabasePool) -> AppResult<()> {
     let db = SettingsDb::new(pool.clone());
     let mut tx = db.begin().await?;
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = Timestamp::now().to_string();
     save_setting_tx(&mut tx, BACKUP_REQUESTED_AT_KEY, &now).await?;
     tx.commit().await?;
     Ok(())
@@ -446,12 +449,14 @@ pub fn normalize_timezone(value: &str) -> AppResult<String> {
             "Timezone is required.".into(),
         ));
     }
-    let parsed = trimmed.parse::<chrono_tz::Tz>().map_err(|_| {
+    let parsed = TimeZone::get(trimmed).map_err(|_| {
         crate::error::AppError::BadRequest(
             "Invalid timezone. Use an IANA timezone like Europe/Berlin.".into(),
         )
     })?;
-    Ok(parsed.to_string())
+    // The lookup ignores case; store the name as the time zone database
+    // spells it.
+    Ok(parsed.iana_name().unwrap_or(trimmed).to_string())
 }
 
 /// Data returned by the public (unauthenticated) settings endpoint.
@@ -549,6 +554,7 @@ pub struct AdminSettingsData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_calc::ymd;
     use std::sync::{Mutex, OnceLock};
 
     fn env_lock() -> &'static Mutex<()> {
@@ -628,10 +634,7 @@ mod tests {
     #[test]
     fn pinned_test_date_parses_valid_iso_date_only() {
         with_test_reference_date(Some("2026-05-19"), || {
-            assert_eq!(
-                pinned_test_date().unwrap(),
-                chrono::NaiveDate::from_ymd_opt(2026, 5, 19).unwrap()
-            );
+            assert_eq!(pinned_test_date().unwrap(), ymd(2026, 5, 19).unwrap());
         });
         with_test_reference_date(Some("19-05-2026"), || {
             assert!(pinned_test_date().is_none());
@@ -643,7 +646,6 @@ mod tests {
 
     #[test]
     fn pinned_reference_date_drives_today_and_year_helpers() {
-        use chrono::Datelike;
         with_test_reference_date(Some("2024-02-29"), || {
             assert_eq!(pinned_test_date().unwrap().year(), 2024);
             assert_eq!(pinned_test_date().unwrap().day(), 29);

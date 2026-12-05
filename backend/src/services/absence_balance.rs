@@ -1,5 +1,8 @@
 use crate::error::{AppError, AppResult};
-use chrono::{Datelike, Duration, NaiveDate};
+use crate::time_calc::ymd;
+use crate::time_calc::CalendarNumbers;
+use crate::time_calc::Days;
+use jiff::civil::Date;
 
 /// Enforce the backdating window for auto-approve (sick-like) categories.
 /// Other categories already have their start date bounded by the user's Zerf
@@ -7,13 +10,13 @@ use chrono::{Datelike, Duration, NaiveDate};
 /// prevent fraudulent retroactive sick leave from skipping review.
 pub fn validate_backdating_window(
     category: &crate::repository::AbsenceCategory,
-    start_date: NaiveDate,
-    today: NaiveDate,
+    start_date: Date,
+    today: Date,
 ) -> AppResult<()> {
     if !category.auto_approve_past {
         return Ok(());
     }
-    let earliest = today - Duration::days(30);
+    let earliest = today - Days::new(30);
     if start_date < earliest {
         return Err(AppError::BadRequest(
             "Auto-approved absences cannot be backdated more than 30 days.".into(),
@@ -36,14 +39,14 @@ pub fn validate_backdating_window(
 /// approved workflow because `initial_status` is "requested" when start > today.
 pub fn validate_auto_approve_end_date(
     category: &crate::repository::AbsenceCategory,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
-    today: NaiveDate,
+    start_date: Date,
+    end_date: Date,
+    today: Date,
 ) -> AppResult<()> {
     if !category.auto_approve_past || start_date > today {
         return Ok(());
     }
-    let latest_end = today + Duration::days(60);
+    let latest_end = today + Days::new(60);
     if end_date > latest_end {
         return Err(AppError::BadRequest(
             "This absence type can be requested at most 60 days ahead.".into(),
@@ -66,16 +69,16 @@ pub fn validate_auto_approve_end_date(
 /// A weekend-only range does not: nobody's leave account pays for a weekend.
 pub fn has_effective_workday(
     schedule: &crate::services::work_schedules::ContractSchedule,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
-    holidays: &std::collections::HashSet<NaiveDate>,
+    start_date: Date,
+    end_date: Date,
+    holidays: &std::collections::HashSet<Date>,
 ) -> bool {
     let mut day = std::cmp::max(start_date, schedule.start_date);
     while day <= end_date {
         if schedule.history.on(day).covers(day) && !holidays.contains(&day) {
             return true;
         }
-        day += Duration::days(1);
+        day += Days::new(1);
     }
     false
 }
@@ -85,8 +88,8 @@ pub fn has_effective_workday(
 pub async fn validate_absence_has_workday(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    start_date: Date,
+    end_date: Date,
 ) -> AppResult<()> {
     let holidays = crate::repository::HolidayDb::new(pool.clone())
         .get_dates_in_range(start_date, end_date)
@@ -103,11 +106,11 @@ pub async fn validate_absence_has_workday(
 /// Clamp an arbitrary date range to an inclusive year window.
 /// Returns `None` when there is no overlap.
 pub fn clamp_range_to_window(
-    start_date: NaiveDate,
-    end_date: NaiveDate,
-    window_start: NaiveDate,
-    window_end: NaiveDate,
-) -> Option<(NaiveDate, NaiveDate)> {
+    start_date: Date,
+    end_date: Date,
+    window_start: Date,
+    window_end: Date,
+) -> Option<(Date, Date)> {
     let clamped_start = std::cmp::max(start_date, window_start);
     let clamped_end = std::cmp::min(end_date, window_end);
     (clamped_start <= clamped_end).then_some((clamped_start, clamped_end))
@@ -123,15 +126,15 @@ pub fn clamp_range_to_window(
 pub async fn workdays_for_ranges_in_window(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    ranges: &[(NaiveDate, NaiveDate)],
-    window_start: NaiveDate,
-    window_end: NaiveDate,
+    ranges: &[(Date, Date)],
+    window_start: Date,
+    window_end: Date,
 ) -> AppResult<f64> {
     if ranges.is_empty() {
         return Ok(0.0);
     }
     // Collect clamped ranges.
-    let mut clamped: Vec<(NaiveDate, NaiveDate)> = Vec::new();
+    let mut clamped: Vec<(Date, Date)> = Vec::new();
     for (start_date, end_date) in ranges {
         if let Some((cs, ce)) =
             clamp_range_to_window(*start_date, *end_date, window_start, window_end)
@@ -162,10 +165,10 @@ pub async fn workdays_for_ranges_in_window(
 pub async fn counted_workdays_for_user(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    ranges: &[(NaiveDate, NaiveDate)],
-    window_start: NaiveDate,
-    window_end: NaiveDate,
-) -> AppResult<Vec<NaiveDate>> {
+    ranges: &[(Date, Date)],
+    window_start: Date,
+    window_end: Date,
+) -> AppResult<Vec<Date>> {
     if ranges.is_empty() || window_end < window_start {
         return Ok(Vec::new());
     }
@@ -192,10 +195,10 @@ pub async fn counted_workdays_for_user(
 pub async fn usage_split_at_expiry(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    ranges: &[(NaiveDate, NaiveDate)],
-    year_from: NaiveDate,
-    year_to: NaiveDate,
-    expiry: NaiveDate,
+    ranges: &[(Date, Date)],
+    year_from: Date,
+    year_to: Date,
+    expiry: Date,
 ) -> AppResult<(f64, f64)> {
     let days = counted_workdays_for_user(pool, user_id, ranges, year_from, year_to).await?;
     let pre_window_end = std::cmp::min(expiry, year_to);
@@ -211,10 +214,10 @@ pub async fn usage_split_at_expiry(
 /// for every user/account cell. Counting is by union, so a week touched twice
 /// is charged once.
 pub fn workdays_for_ranges_in_window_with_calendar(
-    ranges: &[(NaiveDate, NaiveDate)],
-    window_start: NaiveDate,
-    window_end: NaiveDate,
-    holidays: &std::collections::HashSet<NaiveDate>,
+    ranges: &[(Date, Date)],
+    window_start: Date,
+    window_end: Date,
+    holidays: &std::collections::HashSet<Date>,
     schedule: &crate::services::work_schedules::ContractSchedule,
 ) -> f64 {
     crate::time_calc::scheduled_leave_days(
@@ -237,7 +240,7 @@ pub fn workdays_for_ranges_in_window_with_calendar(
 /// existing team, an employee's Zerf `start_date` (this year) would otherwise
 /// wrongly pro-rate their full-year entitlement. `hire_date` lets admins record
 /// the real employment start separately; `None` preserves prior behavior.
-pub fn leave_entitlement_anchor(user: &crate::middleware::auth::User) -> NaiveDate {
+pub fn leave_entitlement_anchor(user: &crate::middleware::auth::User) -> Date {
     user.hire_date.unwrap_or(user.start_date)
 }
 
@@ -247,21 +250,21 @@ pub fn leave_entitlement_anchor(user: &crate::middleware::auth::User) -> NaiveDa
 /// how German leave law (BUrlG §5) apportions a partial year. A day-granular
 /// variant was tried and reverted: it silently changed every mid-year joiner's
 /// entitlement and does not match the twelfths rule employees are used to.
-pub fn pro_rate_entitlement(user_start_date: NaiveDate, year: i32, entitled: i64) -> i64 {
-    let year_start = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
-    let year_end = NaiveDate::from_ymd_opt(year, 12, 31).unwrap();
+pub fn pro_rate_entitlement(user_start_date: Date, year: i32, entitled: i64) -> i64 {
+    let year_start = ymd(year, 1, 1).unwrap();
+    let year_end = ymd(year, 12, 31).unwrap();
     if user_start_date > year_end {
         0
     } else if user_start_date > year_start {
-        let months_remaining = (13 - Datelike::month(&user_start_date)) as f64;
+        let months_remaining = f64::from(13 - user_start_date.month());
         ((entitled as f64) * months_remaining / 12.0).ceil() as i64
     } else {
         entitled
     }
 }
 
-/// Parse the carryover expiry date setting (MM-DD) into a NaiveDate for the given year.
-pub fn parse_expiry_date(setting: &str, year: i32) -> Option<NaiveDate> {
+/// Parse the carryover expiry date setting (MM-DD) into a Date for the given year.
+pub fn parse_expiry_date(setting: &str, year: i32) -> Option<Date> {
     let (month_str, day_str) = setting.split_once('-')?;
     let month: u32 = month_str.parse().ok()?;
     let configured_day: u32 = day_str.parse().ok()?;
@@ -270,13 +273,13 @@ pub fn parse_expiry_date(setting: &str, year: i32) -> Option<NaiveDate> {
     }
 
     let next_month_start = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+        ymd(year + 1, 1, 1)?
     } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)?
+        ymd(year, month + 1, 1)?
     };
-    let max_day = Datelike::day(&(next_month_start - Duration::days(1)));
+    let max_day = u32::try_from((next_month_start - Days::new(1)).day()).ok()?;
     let effective_day = configured_day.min(max_day);
-    NaiveDate::from_ymd_opt(year, month, effective_day)
+    ymd(year, month, effective_day)
 }
 
 /// Return the account configuration guaranteed by the database invariant.
@@ -313,7 +316,7 @@ pub fn effective_leave_account_start_year(
     category: &crate::repository::AbsenceCategory,
 ) -> AppResult<i32> {
     let (_, _, account_start_year) = leave_account_configuration(category)?;
-    Ok(user.start_date.year().max(account_start_year))
+    Ok(user.start_date.year_number().max(account_start_year))
 }
 
 /// True when a leave-account tile should remain visible for this user.
@@ -329,7 +332,7 @@ pub async fn leave_account_tile_is_visible(
     pool: &crate::db::DatabasePool,
     user_id: i64,
     category_id: i64,
-    today: NaiveDate,
+    today: Date,
 ) -> AppResult<bool> {
     use crate::repository::{AbsenceCategoryDb, AbsenceDb};
     if AbsenceCategoryDb::new(pool.clone())
@@ -386,8 +389,8 @@ pub async fn carryover_days_into_year(
         let entitled =
             effective_leave_account_days(pool, user.id, category.id, source_year).await?;
         let effective_entitlement = pro_rate_entitlement(anchor, source_year, entitled);
-        let year_from = NaiveDate::from_ymd_opt(source_year, 1, 1).unwrap();
-        let year_to = NaiveDate::from_ymd_opt(source_year, 12, 31).unwrap();
+        let year_from = ymd(source_year, 1, 1).unwrap();
+        let year_to = ymd(source_year, 12, 31).unwrap();
         let expiry_date = parse_expiry_date(expiry_setting, source_year);
 
         // Phantom-carryover guard: if this source year has not yet started (it
@@ -400,7 +403,7 @@ pub async fn carryover_days_into_year(
         // Years that HAVE started (current year or past years) are handled
         // normally: all recorded absences (including future-dated rows inside
         // the year) are counted, because they already exist in the database.
-        if source_year > today.year() {
+        if source_year > today.year_number() {
             // No carry-through from an unstarted year.
             incoming_carryover = 0;
             continue;
@@ -456,7 +459,7 @@ pub async fn leave_account_year_context(
     user: &crate::middleware::auth::User,
     category: &crate::repository::AbsenceCategory,
     year: i32,
-    today: NaiveDate,
+    today: Date,
 ) -> AppResult<(i64, i64, bool)> {
     let (_, expiry_setting, _) = leave_account_configuration(category)?;
     if year < effective_leave_account_start_year(user, category)? {
@@ -503,12 +506,10 @@ async fn carryover_from_source_ranges(
     effective_entitlement: i64,
     incoming_carryover: i64,
     expiry_setting: &str,
-    ranges: &[(NaiveDate, NaiveDate)],
+    ranges: &[(Date, Date)],
 ) -> AppResult<i64> {
-    let year_from =
-        NaiveDate::from_ymd_opt(source_year, 1, 1).expect("valid source year has a first day");
-    let year_to =
-        NaiveDate::from_ymd_opt(source_year, 12, 31).expect("valid source year has a last day");
+    let year_from = ymd(source_year, 1, 1).expect("valid source year has a first day");
+    let year_to = ymd(source_year, 12, 31).expect("valid source year has a last day");
     let expiry = parse_expiry_date(expiry_setting, source_year).ok_or_else(|| {
         AppError::Internal("Leave-account category has an invalid carryover expiry.".into())
     })?;
@@ -528,8 +529,8 @@ async fn carryover_days_into_year_tx(
     user: &crate::middleware::auth::User,
     category: &crate::repository::AbsenceCategory,
     year: i32,
-    proposed_start: NaiveDate,
-    proposed_end: NaiveDate,
+    proposed_start: Date,
+    proposed_end: Date,
     exclude_id: Option<i64>,
 ) -> AppResult<i64> {
     let (_, expiry_setting, _) = leave_account_configuration(category)?;
@@ -541,14 +542,12 @@ async fn carryover_days_into_year_tx(
     let today = crate::services::settings::app_today(pool).await;
     let mut incoming_carryover = 0;
     for source_year in first_year..year {
-        if source_year > today.year() {
+        if source_year > today.year_number() {
             incoming_carryover = 0;
             continue;
         }
-        let year_from =
-            NaiveDate::from_ymd_opt(source_year, 1, 1).expect("valid source year has a first day");
-        let year_to =
-            NaiveDate::from_ymd_opt(source_year, 12, 31).expect("valid source year has a last day");
+        let year_from = ymd(source_year, 1, 1).expect("valid source year has a first day");
+        let year_to = ymd(source_year, 12, 31).expect("valid source year has a last day");
         let entitled =
             effective_leave_account_days(pool, user.id, category.id, source_year).await?;
         let effective_entitlement =
@@ -586,10 +585,10 @@ pub struct CarryoverRemainingInput<'a> {
     pub user_id: i64,
     /// Every range reserving budget on this specific account in the queried
     /// year: requested, approved and cancellation-pending.
-    pub leave_account_ranges: &'a [(NaiveDate, NaiveDate)],
-    pub year_start: NaiveDate,
-    pub today: NaiveDate,
-    pub expiry_date: Option<NaiveDate>,
+    pub leave_account_ranges: &'a [(Date, Date)],
+    pub year_start: Date,
+    pub today: Date,
+    pub expiry_date: Option<Date>,
     pub carryover_days: i64,
     pub carryover_expired: bool,
 }
@@ -617,7 +616,7 @@ pub async fn carryover_remaining_days(input: CarryoverRemainingInput<'_>) -> App
     // counted once and then split at the expiry (`usage_split_at_expiry`), so a
     // week straddling the expiry is not billed twice.
     let consumed = if let Some(expiry) = expiry_date {
-        let year_end = NaiveDate::from_ymd_opt(year_start.year(), 12, 31)
+        let year_end = ymd(year_start.year(), 12, 31)
             .ok_or_else(|| AppError::Internal("Invalid carryover year.".into()))?;
         usage_split_at_expiry(
             pool,
@@ -661,8 +660,8 @@ async fn flextime_cost_minutes(
     pool: &crate::db::DatabasePool,
     schedule: &crate::services::work_schedules::ContractSchedule,
     approved: &crate::services::reports::ApprovedWeeks,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 ) -> AppResult<i64> {
     if to < from {
         return Ok(0);
@@ -678,7 +677,7 @@ async fn flextime_cost_minutes(
             // The hours in force on this very day, not today's.
             minutes += day_schedule.day_minutes(schedule.weekly_hours.on(day));
         }
-        day += Duration::days(1);
+        day += Days::new(1);
     }
     Ok(minutes)
 }
@@ -710,8 +709,8 @@ pub async fn validate_flextime_balance(
     pool: &crate::db::DatabasePool,
     tx: &mut crate::db::PgConnection,
     user: &crate::middleware::auth::User,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    start_date: Date,
+    end_date: Date,
     exclude_id: Option<i64>,
 ) -> AppResult<()> {
     use crate::repository::AbsenceDb;
@@ -750,7 +749,7 @@ pub async fn validate_flextime_balance(
         flextime_days.first().map(|d| d.cumulative_min).unwrap_or(0)
     };
 
-    let unaccounted_from = cutoff_date + Duration::days(1);
+    let unaccounted_from = cutoff_date + Days::new(1);
 
     // Admin bookings are not gated on week approval, so one dated after the
     // cutoff is already binding even though the ledger above stops there.
@@ -811,23 +810,21 @@ pub async fn validate_leave_account_balance(
     tx: &mut crate::db::PgConnection,
     user: &crate::middleware::auth::User,
     category: &crate::repository::AbsenceCategory,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    start_date: Date,
+    end_date: Date,
     exclude_id: Option<i64>,
 ) -> AppResult<()> {
     let (_, expiry_setting, _) = leave_account_configuration(category)?;
     let first_year = effective_leave_account_start_year(user, category)?;
     let today = crate::services::settings::app_today(pool).await;
-    for year in start_date.year()..=end_date.year() {
+    for year in start_date.year_number()..=end_date.year_number() {
         if year < first_year {
             return Err(AppError::BadRequest(
                 "This leave account has not started for the selected year.".into(),
             ));
         }
-        let year_from =
-            NaiveDate::from_ymd_opt(year, 1, 1).expect("valid selected year has a first day");
-        let year_to =
-            NaiveDate::from_ymd_opt(year, 12, 31).expect("valid selected year has a last day");
+        let year_from = ymd(year, 1, 1).expect("valid selected year has a first day");
+        let year_to = ymd(year, 12, 31).expect("valid selected year has a last day");
         let entitled = effective_leave_account_days(pool, user.id, category.id, year).await?;
         let effective_entitlement =
             pro_rate_entitlement(leave_entitlement_anchor(user), year, entitled);
@@ -869,15 +866,15 @@ pub async fn validate_leave_account_balance(
 async fn validate_leave_account_year(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    proposed_start: NaiveDate,
-    proposed_end: NaiveDate,
-    year_from: NaiveDate,
-    year_to: NaiveDate,
-    expiry: NaiveDate,
-    today: NaiveDate,
+    proposed_start: Date,
+    proposed_end: Date,
+    year_from: Date,
+    year_to: Date,
+    expiry: Date,
+    today: Date,
     effective_entitlement: i64,
     carryover_days: i64,
-    existing_ranges: &[(NaiveDate, NaiveDate)],
+    existing_ranges: &[(Date, Date)],
 ) -> AppResult<()> {
     // Split existing and proposed ranges into pre-expiry and post-expiry windows.
     // Carryover, when present, may only cover pre-expiry consumption, even after
@@ -890,7 +887,7 @@ async fn validate_leave_account_year(
     // pricing the proposal in isolation rejected requests that in fact fit.
     let (pre_existing, post_existing) =
         usage_split_at_expiry(pool, user_id, existing_ranges, year_from, year_to, expiry).await?;
-    let mut combined_ranges: Vec<(NaiveDate, NaiveDate)> = existing_ranges.to_vec();
+    let mut combined_ranges: Vec<(Date, Date)> = existing_ranges.to_vec();
     combined_ranges.push((proposed_start, proposed_end));
     let (pre_combined, post_combined) =
         usage_split_at_expiry(pool, user_id, &combined_ranges, year_from, year_to, expiry).await?;
@@ -955,8 +952,8 @@ async fn validate_leave_account_year(
 pub async fn auto_approve_workdays(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 ) -> AppResult<f64> {
     crate::repository::AbsenceDb::new(pool.clone())
         .auto_approve_workdays_total(user_id, from, to)
@@ -966,6 +963,7 @@ pub async fn auto_approve_workdays(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::Timestamp;
     use std::collections::HashSet;
 
     // ──────────────────────────────────────────────────────────────────────
@@ -993,18 +991,18 @@ mod tests {
     /// Categories without auto_approve_past skip the 30-day window entirely.
     #[test]
     fn validate_backdating_window_skips_review_categories() {
-        let today = NaiveDate::from_ymd_opt(2026, 5, 22).unwrap();
+        let today = ymd(2026, 5, 22).unwrap();
         let category = sample_category("vacation", false);
-        let old_start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let old_start = ymd(2020, 1, 1).unwrap();
         assert!(validate_backdating_window(&category, old_start, today).is_ok());
     }
 
     /// An auto-approve category accepts today and the 30-day boundary.
     #[test]
     fn validate_backdating_window_accepts_recent_auto_approve_start() {
-        let today = NaiveDate::from_ymd_opt(2026, 5, 22).unwrap();
+        let today = ymd(2026, 5, 22).unwrap();
         let category = sample_category("sick", true);
-        let boundary = today - Duration::days(30);
+        let boundary = today - Days::new(30);
         assert!(validate_backdating_window(&category, boundary, today).is_ok());
         assert!(validate_backdating_window(&category, today, today).is_ok());
     }
@@ -1012,9 +1010,9 @@ mod tests {
     /// An auto-approve category rejects start dates older than 30 days.
     #[test]
     fn validate_backdating_window_rejects_old_auto_approve_start() {
-        let today = NaiveDate::from_ymd_opt(2026, 5, 22).unwrap();
+        let today = ymd(2026, 5, 22).unwrap();
         let category = sample_category("sick", true);
-        let too_old = today - Duration::days(31);
+        let too_old = today - Days::new(31);
         let err = validate_backdating_window(&category, too_old, today).unwrap_err();
         assert!(matches!(err, crate::error::AppError::BadRequest(_)));
     }
@@ -1030,7 +1028,7 @@ mod tests {
         workdays_per_week: i16,
     ) -> crate::services::work_schedules::ContractSchedule {
         use crate::time_calc::{WorkSchedule, WorkScheduleHistory};
-        let long_ago = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+        let long_ago = ymd(2000, 1, 1).unwrap();
         let fallback = WorkSchedule::without_fixed_days(workdays_per_week);
         let history = match WorkSchedule::fixed(weekdays) {
             Some(fixed) => WorkScheduleHistory::new(vec![(long_ago, fixed)], fallback),
@@ -1048,8 +1046,8 @@ mod tests {
     #[test]
     fn has_effective_workday_returns_true_when_workday_present() {
         // 2026-05-18 is a Monday.
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 18).unwrap();
-        let friday = NaiveDate::from_ymd_opt(2026, 5, 22).unwrap();
+        let monday = ymd(2026, 5, 18).unwrap();
+        let friday = ymd(2026, 5, 22).unwrap();
         assert!(has_effective_workday(
             &contract(&[], 5),
             monday,
@@ -1063,8 +1061,8 @@ mod tests {
     #[test]
     fn has_effective_workday_returns_false_for_weekend_only_range() {
         // 2026-05-23 Saturday, 2026-05-24 Sunday.
-        let sat = NaiveDate::from_ymd_opt(2026, 5, 23).unwrap();
-        let sun = NaiveDate::from_ymd_opt(2026, 5, 24).unwrap();
+        let sat = ymd(2026, 5, 23).unwrap();
+        let sun = ymd(2026, 5, 24).unwrap();
         assert!(!has_effective_workday(
             &contract(&[], 5),
             sat,
@@ -1077,7 +1075,7 @@ mod tests {
     #[test]
     fn has_effective_workday_returns_false_when_sole_workday_is_holiday() {
         // 2026-05-18 Monday — add it as a holiday.
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 18).unwrap();
+        let monday = ymd(2026, 5, 18).unwrap();
         let mut holidays = HashSet::new();
         holidays.insert(monday);
         // Range is exactly one Monday — blocked by holiday.
@@ -1095,8 +1093,8 @@ mod tests {
     #[test]
     fn has_effective_workday_accepts_any_weekday_without_a_pattern() {
         // 2026-05-22 is a Friday, 2026-05-21 a Thursday.
-        let friday = NaiveDate::from_ymd_opt(2026, 5, 22).unwrap();
-        let thursday = NaiveDate::from_ymd_opt(2026, 5, 21).unwrap();
+        let friday = ymd(2026, 5, 22).unwrap();
+        let thursday = ymd(2026, 5, 21).unwrap();
         assert!(has_effective_workday(
             &contract(&[], 4),
             friday,
@@ -1118,8 +1116,8 @@ mod tests {
     #[test]
     fn has_effective_workday_rejects_a_day_the_pattern_does_not_work() {
         // 2026-05-18 is a Monday, 2026-05-19 the Tuesday after it.
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 18).unwrap();
-        let tuesday = NaiveDate::from_ymd_opt(2026, 5, 19).unwrap();
+        let monday = ymd(2026, 5, 18).unwrap();
+        let tuesday = ymd(2026, 5, 19).unwrap();
         let tue_to_fri = contract(&[2u8, 3, 4, 5], 4);
         assert!(!has_effective_workday(
             &tue_to_fri,
@@ -1142,10 +1140,10 @@ mod tests {
     /// A range fully inside the window must pass through unchanged.
     #[test]
     fn clamp_range_to_window_returns_unchanged_when_inside_window() {
-        let start = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
-        let end = NaiveDate::from_ymd_opt(2026, 3, 20).unwrap();
-        let ws = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let we = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let start = ymd(2026, 3, 10).unwrap();
+        let end = ymd(2026, 3, 20).unwrap();
+        let ws = ymd(2026, 1, 1).unwrap();
+        let we = ymd(2026, 12, 31).unwrap();
         assert_eq!(
             clamp_range_to_window(start, end, ws, we),
             Some((start, end))
@@ -1156,10 +1154,10 @@ mod tests {
     /// clamped to the window start.
     #[test]
     fn clamp_range_to_window_clamps_left_overhang() {
-        let start = NaiveDate::from_ymd_opt(2025, 12, 20).unwrap();
-        let end = NaiveDate::from_ymd_opt(2026, 1, 10).unwrap();
-        let ws = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let we = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let start = ymd(2025, 12, 20).unwrap();
+        let end = ymd(2026, 1, 10).unwrap();
+        let ws = ymd(2026, 1, 1).unwrap();
+        let we = ymd(2026, 12, 31).unwrap();
         let result = clamp_range_to_window(start, end, ws, we).unwrap();
         assert_eq!(result.0, ws);
         assert_eq!(result.1, end);
@@ -1169,10 +1167,10 @@ mod tests {
     /// clamped to the window end.
     #[test]
     fn clamp_range_to_window_clamps_right_overhang() {
-        let start = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
-        let end = NaiveDate::from_ymd_opt(2027, 1, 5).unwrap();
-        let ws = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let we = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let start = ymd(2026, 12, 20).unwrap();
+        let end = ymd(2027, 1, 5).unwrap();
+        let ws = ymd(2026, 1, 1).unwrap();
+        let we = ymd(2026, 12, 31).unwrap();
         let result = clamp_range_to_window(start, end, ws, we).unwrap();
         assert_eq!(result.0, start);
         assert_eq!(result.1, we);
@@ -1181,10 +1179,10 @@ mod tests {
     /// A range entirely outside (before) the window must return None.
     #[test]
     fn clamp_range_to_window_returns_none_when_no_overlap() {
-        let start = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
-        let end = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
-        let ws = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let we = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let start = ymd(2025, 1, 1).unwrap();
+        let end = ymd(2025, 12, 31).unwrap();
+        let ws = ymd(2026, 1, 1).unwrap();
+        let we = ymd(2026, 12, 31).unwrap();
         assert!(clamp_range_to_window(start, end, ws, we).is_none());
     }
 
@@ -1195,28 +1193,28 @@ mod tests {
     /// A user who started before the year receives the full entitlement.
     #[test]
     fn pro_rate_entitlement_returns_full_when_started_before_year() {
-        let start = NaiveDate::from_ymd_opt(2025, 6, 1).unwrap();
+        let start = ymd(2025, 6, 1).unwrap();
         assert_eq!(pro_rate_entitlement(start, 2026, 30), 30);
     }
 
     /// A user whose start date is after the end of the year gets 0.
     #[test]
     fn pro_rate_entitlement_returns_zero_when_not_yet_started() {
-        let start = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let start = ymd(2027, 1, 1).unwrap();
         assert_eq!(pro_rate_entitlement(start, 2026, 30), 0);
     }
 
     /// A user who started on Jan 1 of the target year gets the full entitlement.
     #[test]
     fn pro_rate_entitlement_full_when_start_is_jan_first() {
-        let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let start = ymd(2026, 1, 1).unwrap();
         assert_eq!(pro_rate_entitlement(start, 2026, 30), 30);
     }
 
     /// Twelfths: a July 1 start leaves 6 of 12 months => ceil(30 * 6 / 12) = 15.
     #[test]
     fn pro_rate_entitlement_mid_year_rounds_up() {
-        let start = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let start = ymd(2026, 7, 1).unwrap();
         assert_eq!(pro_rate_entitlement(start, 2026, 30), 15);
     }
 
@@ -1224,7 +1222,7 @@ mod tests {
     /// one twelfth => ceil(30 * 1 / 12) = 3.
     #[test]
     fn pro_rate_entitlement_december_start_rounds_up_to_minimum() {
-        let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let start = ymd(2026, 12, 1).unwrap();
         assert_eq!(pro_rate_entitlement(start, 2026, 30), 3);
     }
 
@@ -1234,10 +1232,7 @@ mod tests {
 
     /// Build a minimal auth user with the given `start_date`/`hire_date`
     /// combination — the only two fields these tests vary.
-    fn user_with_dates(
-        start_date: NaiveDate,
-        hire_date: Option<NaiveDate>,
-    ) -> crate::middleware::auth::User {
+    fn user_with_dates(start_date: Date, hire_date: Option<Date>) -> crate::middleware::auth::User {
         crate::middleware::auth::User {
             id: 1,
             email: "user@example.com".to_string(),
@@ -1251,7 +1246,7 @@ mod tests {
             hire_date,
             active: true,
             must_change_password: false,
-            created_at: chrono::Utc::now(),
+            created_at: Timestamp::now(),
             allow_reopen_without_approval: false,
             allow_submission_without_approval: false,
             dark_mode: false,
@@ -1266,7 +1261,7 @@ mod tests {
     /// employment and Zerf usage begin on the same day.
     #[test]
     fn leave_entitlement_anchor_falls_back_to_start_date_when_hire_date_unset() {
-        let start_date = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
+        let start_date = ymd(2026, 7, 1).unwrap();
         let user = user_with_dates(start_date, None);
         assert_eq!(leave_entitlement_anchor(&user), start_date);
     }
@@ -1277,8 +1272,8 @@ mod tests {
     /// entitlement should apply.
     #[test]
     fn leave_entitlement_anchor_prefers_hire_date_when_set() {
-        let start_date = NaiveDate::from_ymd_opt(2026, 7, 1).unwrap();
-        let hire_date = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let start_date = ymd(2026, 7, 1).unwrap();
+        let hire_date = ymd(2020, 1, 1).unwrap();
         let user = user_with_dates(start_date, Some(hire_date));
         assert_eq!(leave_entitlement_anchor(&user), hire_date);
         // And the resulting entitlement is the full amount, not pro-rated:
@@ -1296,7 +1291,7 @@ mod tests {
     #[test]
     fn parse_expiry_date_standard_setting() {
         let result = parse_expiry_date("03-31", 2026).unwrap();
-        assert_eq!(result, NaiveDate::from_ymd_opt(2026, 3, 31).unwrap());
+        assert_eq!(result, ymd(2026, 3, 31).unwrap());
     }
 
     /// "02-30" must be clamped to Feb 28 (or 29 in a leap year) because
@@ -1304,17 +1299,17 @@ mod tests {
     #[test]
     fn parse_expiry_date_clamps_to_month_end() {
         let normal = parse_expiry_date("02-30", 2026).unwrap();
-        assert_eq!(normal, NaiveDate::from_ymd_opt(2026, 2, 28).unwrap());
+        assert_eq!(normal, ymd(2026, 2, 28).unwrap());
 
         let leap = parse_expiry_date("02-30", 2024).unwrap();
-        assert_eq!(leap, NaiveDate::from_ymd_opt(2024, 2, 29).unwrap());
+        assert_eq!(leap, ymd(2024, 2, 29).unwrap());
     }
 
     /// "12-31" must parse correctly (December 31).
     #[test]
     fn parse_expiry_date_december() {
         let result = parse_expiry_date("12-31", 2026).unwrap();
-        assert_eq!(result, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        assert_eq!(result, ymd(2026, 12, 31).unwrap());
     }
 
     /// Invalid formats must return None.

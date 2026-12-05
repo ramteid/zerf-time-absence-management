@@ -10,11 +10,13 @@ use crate::services::reopen_requests::{
     notify_assigned_approvers_if_admin_acted, repo_rr_to_service, ReopenRequest,
 };
 use crate::services::time_entries::clear_submission_pending_for_weeks;
+use crate::time_calc::Days;
 use crate::AppState;
 use axum::{
     extract::{Path, State},
     Json,
 };
+use jiff::civil::Date;
 use serde::Deserialize;
 
 /// Notify one recipient about a reopen-request event through the facade.
@@ -55,7 +57,7 @@ async fn notify_reopen(
 
 #[derive(Deserialize)]
 pub struct NewReopen {
-    pub week_start: chrono::NaiveDate,
+    pub week_start: Date,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -75,7 +77,7 @@ pub async fn create(
         return Err(AppError::Forbidden);
     }
     assert_monday(body.week_start)?;
-    let week_end = body.week_start + chrono::Duration::days(6);
+    let week_end = body.week_start + Days::new(6);
 
     // Empty-week / nothing-to-reopen guard: only weeks with at least one
     // submitted, approved, or rejected entry are eligible.
@@ -186,8 +188,8 @@ pub async fn create(
         clear_submission_pending_for_weeks(&app_state, requester.id, &[body.week_start]).await;
         // Re-queue the Nextcloud export for any already-uploaded month that
         // contains this week — the archived PDF now diverges from the live data.
-        let pairs: Vec<(i64, chrono::NaiveDate)> = (0..=6)
-            .map(|d| (requester.id, body.week_start + chrono::Duration::days(d)))
+        let pairs: Vec<(i64, Date)> = (0..=6)
+            .map(|d| (requester.id, body.week_start + Days::new(d)))
             .collect();
         crate::services::reports::requeue_export_for_dates(&app_state.pool, &pairs).await;
     }
@@ -350,13 +352,8 @@ pub async fn approve(
     // days safely handles cross-month weeks without double-counting.
     let week_start_date = reopen_request.week_start;
     let user_id_for_requeue = reopen_request.user_id;
-    let pairs: Vec<(i64, chrono::NaiveDate)> = (0..=6)
-        .map(|d| {
-            (
-                user_id_for_requeue,
-                week_start_date + chrono::Duration::days(d),
-            )
-        })
+    let pairs: Vec<(i64, Date)> = (0..=6)
+        .map(|d| (user_id_for_requeue, week_start_date + Days::new(d)))
         .collect();
     crate::services::reports::requeue_export_for_dates(&app_state.pool, &pairs).await;
     Ok(Json(

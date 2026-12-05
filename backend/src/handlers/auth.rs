@@ -16,7 +16,8 @@ use axum::extract::{Request, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Duration, Utc};
+use jiff::SignedDuration;
+use jiff::Timestamp;
 use serde::Deserialize;
 
 // Re-used constant from middleware
@@ -44,7 +45,7 @@ pub async fn login(
         return Err(AppError::BadRequest("Invalid email or password.".into()));
     }
 
-    let since: DateTime<Utc> = Utc::now() - Duration::minutes(LOCKOUT_MIN);
+    let since: Timestamp = Timestamp::now() - SignedDuration::from_mins(LOCKOUT_MIN);
     let failures = app_state
         .db
         .sessions
@@ -468,7 +469,7 @@ pub async fn forgot_password(
     }
 
     // Rate-limit: max 3 reset attempts per email per 15 minutes.
-    let since: DateTime<Utc> = Utc::now() - Duration::minutes(15);
+    let since: Timestamp = Timestamp::now() - SignedDuration::from_mins(15);
     let rate_limit_key = format!("reset:{}", email);
     let reset_attempts = app_state
         .db
@@ -500,7 +501,7 @@ pub async fn forgot_password(
 
     let raw_token = new_token();
     let token_hash = hash_token(&raw_token);
-    let expires_at = Utc::now() + Duration::hours(PASSWORD_RESET_TTL_HOURS);
+    let expires_at = Timestamp::now() + SignedDuration::from_hours(PASSWORD_RESET_TTL_HOURS);
 
     app_state
         .db

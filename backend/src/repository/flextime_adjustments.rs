@@ -1,6 +1,8 @@
 use crate::db::DatabasePool;
 use crate::error::AppResult;
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::repository::{from_sql, ToSql};
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::FromRow;
 
@@ -21,7 +23,8 @@ pub const MAX_ADJUSTMENT_MIN: i64 = 525_600;
 pub struct FlextimeAdjustment {
     pub id: i64,
     pub user_id: i64,
-    pub effective_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub effective_date: Date,
     pub minutes: i64,
     pub kind: String,
     pub reason: Option<String>,
@@ -35,7 +38,8 @@ pub struct FlextimeAdjustment {
     /// TRUE when a later row cancels this one out, so the UI can show it as
     /// struck through rather than as a live part of the balance.
     pub reversed: bool,
-    pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created_at: Timestamp,
 }
 
 #[derive(Clone)]
@@ -99,8 +103,8 @@ impl FlextimeAdjustmentDb {
     pub async fn sum_through(
         &self,
         user_id: i64,
-        ledger_start: NaiveDate,
-        through: NaiveDate,
+        ledger_start: Date,
+        through: Date,
     ) -> AppResult<i64> {
         // SUM over BIGINT yields NUMERIC in Postgres, which does not decode
         // into i64 — the cast is load-bearing, not cosmetic.
@@ -109,8 +113,8 @@ impl FlextimeAdjustmentDb {
              WHERE user_id = $1 AND GREATEST(effective_date, $2::date) <= $3",
         )
         .bind(user_id)
-        .bind(ledger_start)
-        .bind(through)
+        .bind(ledger_start.to_sql())
+        .bind(through.to_sql())
         .fetch_one(&self.pool)
         .await?;
         Ok(sum.unwrap_or(0))
@@ -122,18 +126,18 @@ impl FlextimeAdjustmentDb {
     pub async fn sum_in_range(
         &self,
         user_id: i64,
-        ledger_start: NaiveDate,
-        from: NaiveDate,
-        to: NaiveDate,
+        ledger_start: Date,
+        from: Date,
+        to: Date,
     ) -> AppResult<i64> {
         let sum: Option<i64> = sqlx::query_scalar(
             "SELECT SUM(minutes)::BIGINT FROM flextime_adjustments \
              WHERE user_id = $1 AND GREATEST(effective_date, $2::date) BETWEEN $3 AND $4",
         )
         .bind(user_id)
-        .bind(ledger_start)
-        .bind(from)
-        .bind(to)
+        .bind(ledger_start.to_sql())
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_one(&self.pool)
         .await?;
         Ok(sum.unwrap_or(0))
@@ -145,19 +149,14 @@ impl FlextimeAdjustmentDb {
     /// is not yet reflected in the approved-hours ledger as already committed
     /// — including one dated ahead of today, which happens when an account is
     /// opened with a carry-in balance and a future contract start.
-    pub async fn sum_from(
-        &self,
-        user_id: i64,
-        ledger_start: NaiveDate,
-        from: NaiveDate,
-    ) -> AppResult<i64> {
+    pub async fn sum_from(&self, user_id: i64, ledger_start: Date, from: Date) -> AppResult<i64> {
         let sum: Option<i64> = sqlx::query_scalar(
             "SELECT SUM(minutes)::BIGINT FROM flextime_adjustments \
              WHERE user_id = $1 AND GREATEST(effective_date, $2::date) >= $3",
         )
         .bind(user_id)
-        .bind(ledger_start)
-        .bind(from)
+        .bind(ledger_start.to_sql())
+        .bind(from.to_sql())
         .fetch_one(&self.pool)
         .await?;
         Ok(sum.unwrap_or(0))
@@ -173,8 +172,8 @@ impl FlextimeAdjustmentDb {
     pub async fn totals_by_month(
         &self,
         user_id: i64,
-        ledger_start: NaiveDate,
-        effective_through: NaiveDate,
+        ledger_start: Date,
+        effective_through: Date,
     ) -> AppResult<Vec<(String, i64)>> {
         Ok(sqlx::query_as::<_, (String, i64)>(
             "SELECT to_char(GREATEST(effective_date, $2::date), 'YYYY-MM') AS m, \
@@ -184,8 +183,8 @@ impl FlextimeAdjustmentDb {
              GROUP BY m ORDER BY m",
         )
         .bind(user_id)
-        .bind(ledger_start)
-        .bind(effective_through)
+        .bind(ledger_start.to_sql())
+        .bind(effective_through.to_sql())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -197,22 +196,24 @@ impl FlextimeAdjustmentDb {
     pub async fn totals_by_date(
         &self,
         user_id: i64,
-        ledger_start: NaiveDate,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, i64)>> {
-        Ok(sqlx::query_as::<_, (NaiveDate, i64)>(
-            "SELECT GREATEST(effective_date, $2::date) AS d, SUM(minutes)::BIGINT \
+        ledger_start: Date,
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, i64)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT GREATEST(effective_date, $2::date) AS d, SUM(minutes)::BIGINT \
              FROM flextime_adjustments \
              WHERE user_id = $1 AND GREATEST(effective_date, $2::date) BETWEEN $3 AND $4 \
              GROUP BY d ORDER BY d",
-        )
-        .bind(user_id)
-        .bind(ledger_start)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(ledger_start.to_sql())
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Insert one adjustment inside the caller's transaction. `reverses_id`
@@ -221,7 +222,7 @@ impl FlextimeAdjustmentDb {
     pub async fn create_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        effective_date: NaiveDate,
+        effective_date: Date,
         minutes: i64,
         kind: &str,
         reason: Option<&str>,
@@ -234,7 +235,7 @@ impl FlextimeAdjustmentDb {
              VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
         )
         .bind(user_id)
-        .bind(effective_date)
+        .bind(effective_date.to_sql())
         .bind(minutes)
         .bind(kind)
         .bind(reason)

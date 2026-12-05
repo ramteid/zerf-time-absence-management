@@ -1,12 +1,14 @@
 use crate::error::{AppError, AppResult};
-use chrono::{DateTime, Datelike, NaiveDate};
+use crate::time_calc::CalendarNumbers;
+use jiff::civil::Date;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
 /// A single holiday from the Nager.Date API.
 #[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NagerHoliday {
-    pub date: NaiveDate,
+    pub date: Date,
     pub local_name: String,
     pub name: String,
     /// County codes like ["DE-BW","DE-BY"]. null means nation-wide.
@@ -22,7 +24,7 @@ pub struct NagerCountry {
 }
 
 pub struct PreparedHoliday {
-    pub holiday_date: NaiveDate,
+    pub holiday_date: Date,
     pub name: String,
     pub local_name: String,
     pub year: i32,
@@ -32,7 +34,7 @@ const NAGER_BASE_URL: &str = "https://date.nager.at/api/v3";
 
 fn prepared_holiday_from_tuple(
     year: i32,
-    (holiday_date, name, local_name): (NaiveDate, String, String),
+    (holiday_date, name, local_name): (Date, String, String),
 ) -> PreparedHoliday {
     PreparedHoliday {
         holiday_date,
@@ -114,7 +116,7 @@ fn collect_region_codes(holidays: &[NagerHoliday]) -> Vec<String> {
 fn filter_holidays_by_region(
     holidays: Vec<NagerHoliday>,
     region: &str,
-) -> Vec<(NaiveDate, String, String)> {
+) -> Vec<(Date, String, String)> {
     holidays
         .into_iter()
         .filter(|holiday| {
@@ -163,7 +165,7 @@ pub async fn fetch_holidays_for_year(
     country: &str,
     region: &str,
     year: i32,
-) -> Result<Vec<(NaiveDate, String, String)>, AppError> {
+) -> Result<Vec<(Date, String, String)>, AppError> {
     let holidays = fetch_nager_holidays(country, year).await?;
 
     Ok(filter_holidays_by_region(holidays, region))
@@ -294,7 +296,7 @@ pub async fn refresh_holidays(
 pub async fn create_manual(
     pool: &crate::db::DatabasePool,
     requester: &crate::middleware::auth::User,
-    holiday_date: NaiveDate,
+    holiday_date: Date,
     name: &str,
     recurring: bool,
     recurrence_end_year: Option<i32>,
@@ -312,7 +314,7 @@ pub async fn create_manual(
                 "An end year requires the recurring option to be enabled.".into(),
             ));
         }
-        if end_year < holiday_date.year() {
+        if end_year < holiday_date.year_number() {
             return Err(AppError::BadRequest(
                 "The recurrence end year cannot be before the holiday's year.".into(),
             ));
@@ -419,16 +421,13 @@ pub async fn ensure_holidays(pool: &crate::db::DatabasePool, year: i32) -> AppRe
     Ok(())
 }
 
-pub fn next_monday_noon(now: DateTime<chrono_tz::Tz>) -> AppResult<DateTime<chrono_tz::Tz>> {
+pub fn next_monday_noon(now: &ZonedDateTime) -> AppResult<ZonedDateTime> {
     crate::background::schedule::next_monday_at(now, 12)
         .ok_or_else(|| AppError::Internal("Failed to resolve local scheduler time.".into()))
 }
 
-pub fn duration_until_next_monday_noon(
-    now: DateTime<chrono_tz::Tz>,
-) -> AppResult<std::time::Duration> {
-    (next_monday_noon(now)? - now)
-        .to_std()
+pub fn duration_until_next_monday_noon(now: &ZonedDateTime) -> AppResult<std::time::Duration> {
+    std::time::Duration::try_from(next_monday_noon(now)?.duration_since(now))
         .map_err(|_| AppError::Internal("Holiday scheduler target is in the past.".into()))
 }
 
@@ -438,25 +437,25 @@ pub async fn prepare_holidays(
     country: &str,
     region: &str,
     year: i32,
-) -> Result<Vec<(NaiveDate, String, String)>, AppError> {
+) -> Result<Vec<(Date, String, String)>, AppError> {
     fetch_holidays_for_year(country, region, year).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Timelike};
+    use crate::time_calc::ymd;
 
     fn sample_holidays() -> Vec<NagerHoliday> {
         vec![
             NagerHoliday {
-                date: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                date: ymd(2026, 1, 1).unwrap(),
                 local_name: "Neujahr".into(),
                 name: "New Year's Day".into(),
                 counties: None,
             },
             NagerHoliday {
-                date: NaiveDate::from_ymd_opt(2026, 1, 6).unwrap(),
+                date: ymd(2026, 1, 6).unwrap(),
                 local_name: "Heilige Drei Konige".into(),
                 name: "Epiphany".into(),
                 counties: Some(vec!["DE-BW".into(), "DE-BY".into()]),
@@ -465,7 +464,7 @@ mod tests {
     }
 
     fn repo_holiday(
-        date: NaiveDate,
+        date: Date,
         name: &str,
         local_name: Option<&str>,
         year: i32,
@@ -483,12 +482,7 @@ mod tests {
         }
     }
 
-    fn prepared_holiday(
-        date: NaiveDate,
-        name: &str,
-        local_name: &str,
-        year: i32,
-    ) -> PreparedHoliday {
+    fn prepared_holiday(date: Date, name: &str, local_name: &str, year: i32) -> PreparedHoliday {
         PreparedHoliday {
             holiday_date: date,
             name: name.into(),
@@ -497,45 +491,31 @@ mod tests {
         }
     }
 
-    fn local_at(
-        tz: chrono_tz::Tz,
-        year: i32,
-        month: u32,
-        day: u32,
-        hour: u32,
-    ) -> DateTime<chrono_tz::Tz> {
-        tz.with_ymd_and_hms(year, month, day, hour, 0, 0)
-            .single()
-            .unwrap()
+    fn berlin_at(year: i32, month: u32, day: u32, hour: u32) -> ZonedDateTime {
+        crate::time_calc::berlin_at(year, month, day, hour, 0, 0)
     }
 
     #[test]
     fn next_monday_noon_uses_same_day_before_noon() {
-        let now = local_at(chrono_tz::Europe::Berlin, 2026, 5, 4, 11);
-        let target = next_monday_noon(now).unwrap();
-        assert_eq!(target.date_naive(), now.date_naive());
+        let now = berlin_at(2026, 5, 4, 11);
+        let target = next_monday_noon(&now).unwrap();
+        assert_eq!(target.date(), now.date());
         assert_eq!(target.hour(), 12);
     }
 
     #[test]
     fn next_monday_noon_advances_after_monday_noon() {
-        let now = local_at(chrono_tz::Europe::Berlin, 2026, 5, 4, 12);
-        let target = next_monday_noon(now).unwrap();
-        assert_eq!(
-            target.date_naive(),
-            NaiveDate::from_ymd_opt(2026, 5, 11).unwrap()
-        );
+        let now = berlin_at(2026, 5, 4, 12);
+        let target = next_monday_noon(&now).unwrap();
+        assert_eq!(target.date(), ymd(2026, 5, 11).unwrap());
         assert_eq!(target.hour(), 12);
     }
 
     #[test]
     fn next_monday_noon_advances_from_midweek() {
-        let now = local_at(chrono_tz::Europe::Berlin, 2026, 5, 6, 9);
-        let target = next_monday_noon(now).unwrap();
-        assert_eq!(
-            target.date_naive(),
-            NaiveDate::from_ymd_opt(2026, 5, 11).unwrap()
-        );
+        let now = berlin_at(2026, 5, 6, 9);
+        let target = next_monday_noon(&now).unwrap();
+        assert_eq!(target.date(), ymd(2026, 5, 11).unwrap());
         assert_eq!(target.hour(), 12);
     }
 
@@ -570,8 +550,8 @@ mod tests {
 
     #[test]
     fn prepared_holidays_match_existing_auto_ignores_manual_holidays() {
-        let new_year = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let manual = NaiveDate::from_ymd_opt(2026, 2, 2).unwrap();
+        let new_year = ymd(2026, 1, 1).unwrap();
+        let manual = ymd(2026, 2, 2).unwrap();
         let existing = vec![
             repo_holiday(new_year, "New Year's Day", Some("Neujahr"), 2026, true),
             repo_holiday(manual, "Company Holiday", None, 2026, false),
@@ -586,8 +566,8 @@ mod tests {
 
     #[test]
     fn prepared_holidays_match_existing_auto_detects_missing_holiday() {
-        let new_year = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let whit_monday = NaiveDate::from_ymd_opt(2026, 5, 25).unwrap();
+        let new_year = ymd(2026, 1, 1).unwrap();
+        let whit_monday = ymd(2026, 5, 25).unwrap();
         let existing = vec![repo_holiday(
             new_year,
             "New Year's Day",
@@ -606,8 +586,8 @@ mod tests {
     #[test]
     fn duration_until_next_monday_noon_is_positive_from_tuesday() {
         // Tuesday 2026-05-05 09:00 — next Monday noon is 2026-05-11 12:00 (6 days 3 h)
-        let now = local_at(chrono_tz::Europe::Berlin, 2026, 5, 5, 9);
-        let dur = duration_until_next_monday_noon(now).unwrap();
+        let now = berlin_at(2026, 5, 5, 9);
+        let dur = duration_until_next_monday_noon(&now).unwrap();
         assert!(dur.as_secs() > 0, "duration must be positive");
         // 6 days 3 hours = 6*86400 + 3*3600 = 529200 seconds
         assert_eq!(dur.as_secs(), 6 * 86_400 + 3 * 3_600);
@@ -616,8 +596,8 @@ mod tests {
     #[test]
     fn duration_until_next_monday_noon_same_day_before_noon() {
         // Monday 2026-05-04 09:00 — same-day noon is in 3 hours
-        let now = local_at(chrono_tz::Europe::Berlin, 2026, 5, 4, 9);
-        let dur = duration_until_next_monday_noon(now).unwrap();
+        let now = berlin_at(2026, 5, 4, 9);
+        let dur = duration_until_next_monday_noon(&now).unwrap();
         assert_eq!(dur.as_secs(), 3 * 3_600);
     }
 

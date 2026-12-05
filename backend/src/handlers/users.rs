@@ -17,18 +17,18 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
 /// Distinguishes "field omitted" (`None`, leave unchanged) from "field present"
 /// (`Some(value)`, including `Some(None)` for explicit `null` — clear back to the
 /// `start_date` fallback). Mirrors `deserialize_nullable_string` in `handlers::categories`.
-fn deserialize_nullable_date<'de, D>(deserializer: D) -> Result<Option<Option<NaiveDate>>, D::Error>
+fn deserialize_nullable_date<'de, D>(deserializer: D) -> Result<Option<Option<Date>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Option::<NaiveDate>::deserialize(deserializer).map(Some)
+    Option::<Date>::deserialize(deserializer).map(Some)
 }
 
 /// Per-user reopen/submission approval policy. Admins receive the full team
@@ -108,7 +108,7 @@ pub async fn earliest_start_date(
 ) -> AppResult<Json<serde_json::Value>> {
     // Leads and admins see data across all users → return global minimum.
     // Regular employees only see their own data → return their own start date.
-    let date: Option<NaiveDate> = if requester.is_lead() {
+    let date: Option<Date> = if requester.is_lead() {
         app_state.db.users.earliest_active_start_date().await?
     } else {
         Some(requester.start_date)
@@ -252,12 +252,12 @@ pub struct NewUser {
     /// initialized with their category default (or zero for assistants).
     #[serde(default)]
     pub leave_accounts: Option<Vec<LeaveAccountRequest>>,
-    pub start_date: NaiveDate,
+    pub start_date: Date,
     /// Optional employment start date used to anchor annual-leave proration
     /// instead of `start_date`. Useful when onboarding an employee who already
     /// worked the full year before adopting Zerf mid-year.
     #[serde(default)]
-    pub hire_date: Option<NaiveDate>,
+    pub hire_date: Option<Date>,
     /// Flextime hours the employee already carried when the account is opened,
     /// in signed minutes. Booked once as an `opening_balance` adjustment dated
     /// on `start_date` — it is not a user setting and cannot be edited later;
@@ -347,7 +347,7 @@ pub struct UpdateUser {
     /// in the future. `weekly_hours_from` is the field's earlier name, still
     /// accepted from a browser tab opened before the rename.
     #[serde(default, alias = "weekly_hours_from")]
-    pub changes_from: Option<chrono::NaiveDate>,
+    pub changes_from: Option<Date>,
     pub workdays_per_week: Option<i16>,
     /// The weekdays this contract works, as ISO numbers. Omitted leaves the
     /// recorded pattern alone; supplied and different from the days in force,
@@ -358,11 +358,11 @@ pub struct UpdateUser {
     /// affected base/current/next-year values atomically.
     #[serde(default, deserialize_with = "deserialize_optional_leave_accounts")]
     pub leave_accounts: Option<Vec<LeaveAccountRequest>>,
-    pub start_date: Option<NaiveDate>,
+    pub start_date: Option<Date>,
     /// Triple state via double-Option: omitted = leave unchanged, `null` =
     /// clear back to the `start_date` fallback, value = set explicitly.
     #[serde(default, deserialize_with = "deserialize_nullable_date")]
-    pub hire_date: Option<Option<NaiveDate>>,
+    pub hire_date: Option<Option<Date>>,
     /// List of approvers (team leads/admins) for this user.
     /// If provided (even as empty list), replaces all existing approvers.
     #[serde(default, deserialize_with = "deserialize_optional_vec")]
@@ -1013,7 +1013,7 @@ pub async fn archive_user(
 pub struct RestoreBody {
     /// Optional new start date. When provided, resets the user's start date
     /// to avoid negative flextime accumulation from the archived period.
-    pub start_date: Option<NaiveDate>,
+    pub start_date: Option<Date>,
     /// Approver IDs for the restored user. Required for non-admin users.
     #[serde(default)]
     pub approver_ids: Vec<i64>,

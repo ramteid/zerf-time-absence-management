@@ -7,7 +7,9 @@ use axum::extract::{Request, State};
 use axum::http::{header, Method};
 use axum::middleware::Next;
 use axum::response::Response;
-use chrono::{DateTime, Duration, Utc};
+use jiff::civil::Date;
+use jiff::SignedDuration;
+use jiff::Timestamp;
 use serde::Serialize;
 
 // Session timing policy — also referenced by services::auth::cleanup_loop.
@@ -40,13 +42,13 @@ pub struct User {
     /// Used to calculate daily targets, vacation days, submission status, etc.
     /// For 1-5 schedules, days are flexible within Mon-Fri (not fixed weekdays).
     pub workdays_per_week: i16,
-    pub start_date: chrono::NaiveDate,
+    pub start_date: Date,
     /// Optional employment start date that anchors annual-leave proration.
     /// Falls back to `start_date` when `None` — see `absence_balance::leave_entitlement_anchor`.
-    pub hire_date: Option<chrono::NaiveDate>,
+    pub hire_date: Option<Date>,
     pub active: bool,
     pub must_change_password: bool,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// When TRUE, this user's reopen requests are auto-approved without waiting
     /// for manual review. Silent: no notifications or emails are sent to
     /// anyone (requester or approvers).
@@ -62,7 +64,7 @@ pub struct User {
     pub tracks_time: bool,
     /// Set when the user has been archived. Archived users cannot log in.
     /// Cleared on restore.
-    pub archived_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<Timestamp>,
     /// When TRUE (admin only), this user receives in-app + email notifications
     /// for technical system errors. Default FALSE; forced FALSE for non-admins.
     pub receives_error_notifications: bool,
@@ -265,12 +267,13 @@ pub async fn auth_middleware(
         session_info.last_active_at,
         session_info.csrf_token,
     );
-    let now = Utc::now();
+    let now = Timestamp::now();
     // Enforce BOTH the absolute lifetime (since creation) and the sliding idle
     // timeout (since last activity) directly in the middleware, so we never
     // depend on the background cleanup task for authn correctness.
-    if now - session_created_at > Duration::hours(ABSOLUTE_TIMEOUT_HOURS)
-        || now - session_last_active_at > Duration::hours(IDLE_TIMEOUT_HOURS)
+    if now.duration_since(session_created_at) > SignedDuration::from_hours(ABSOLUTE_TIMEOUT_HOURS)
+        || now.duration_since(session_last_active_at)
+            > SignedDuration::from_hours(IDLE_TIMEOUT_HOURS)
     {
         app_state.db.sessions.delete(&token_hash).await?;
         return Err(AppError::Unauthorized);
@@ -356,6 +359,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_calc::ymd;
 
     fn sample_user(role: &str) -> User {
         User {
@@ -367,11 +371,11 @@ mod tests {
             role: role.to_string(),
             weekly_hours: 40.0,
             workdays_per_week: 5,
-            start_date: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            start_date: ymd(2026, 1, 1).unwrap(),
             hire_date: None,
             active: true,
             must_change_password: false,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             allow_reopen_without_approval: false,
             allow_submission_without_approval: false,
             dark_mode: false,

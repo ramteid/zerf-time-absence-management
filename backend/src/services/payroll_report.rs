@@ -23,8 +23,11 @@ use crate::repository::{AbsenceCategory, AbsenceCategoryDb, PayrollReportedConte
 use crate::roles::is_assistant_role;
 use crate::services::reports::MonthExportReadiness;
 use crate::services::settings;
+use crate::time_calc::ymd;
+use crate::time_calc::CalendarNumbers;
 use crate::AppState;
-use chrono::{Datelike, NaiveDate, NaiveTime};
+use jiff::civil::Date;
+use jiff::civil::Time;
 
 /// Heading translation key of the assistants' working-hours table.
 pub const ASSISTANT_HOURS_HEADING_KEY: &str = "pdf_payroll_assistant_hours_heading";
@@ -78,7 +81,7 @@ impl PayrollReportConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LateEntryDelta {
     user_id: i64,
-    date: NaiveDate,
+    date: Date,
     minutes: i64,
     /// False for a pre-migration day whose historic baseline is unknowable.
     /// Such a day stays on the entry-marker fallback permanently.
@@ -166,8 +169,8 @@ pub async fn load_config(pool: &crate::db::DatabasePool) -> AppResult<PayrollRep
 /// `services::submission_status`).
 pub async fn payroll_members(
     app_state: &AppState,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     excluded_user_ids: &[i64],
     everyone_needs_recorded_time: bool,
     carried: Option<&CarriedDays>,
@@ -256,8 +259,8 @@ pub async fn payroll_members(
                 .reports
                 .unreported_payroll_absences_before(carried.since, carried.before)
                 .await?;
-            let last_carried_day = carried.before.pred_opt().unwrap_or(carried.before);
-            let mut ranges_by_user: std::collections::HashMap<i64, Vec<(NaiveDate, NaiveDate)>> =
+            let last_carried_day = carried.before.yesterday().ok().unwrap_or(carried.before);
+            let mut ranges_by_user: std::collections::HashMap<i64, Vec<(Date, Date)>> =
                 std::collections::HashMap::new();
             for (user_id, _, start, end, _, _, _) in absences {
                 ranges_by_user
@@ -416,10 +419,10 @@ pub struct CarriedDays {
     /// Never below this date. A report always asks from the very beginning
     /// ([`NO_CARRY_OVER_FLOOR`]); history from before payroll reporting is kept
     /// out by its marker instead. Tests narrow it to keep a scenario small.
-    pub since: NaiveDate,
+    pub since: Date,
     /// Only days before this date — always the reported month's own start,
     /// since everything from there on belongs to its regular sections.
-    pub before: NaiveDate,
+    pub before: Date,
     /// Months ("YYYY-MM") whose own report has not gone out yet. Days in them
     /// are skipped: that report will print them itself, and carrying them here
     /// as well would send the same hours twice.
@@ -463,7 +466,7 @@ pub struct CarriedDays {
 /// delivered, and nothing can be a late booking yet.
 pub async fn carry_over_boundary(
     pool: &crate::db::DatabasePool,
-    period_start: NaiveDate,
+    period_start: Date,
 ) -> AppResult<Option<CarriedDays>> {
     // Nothing ever reached the queue, so no month has been reported and no
     // entry can have missed its report.
@@ -517,10 +520,7 @@ pub async fn carry_over_boundary(
 /// two, losing the earlier part once the report marks it. Earlier than any
 /// date this application can hold: a time entry cannot precede its owner's
 /// start date, and no real employment record reaches back this far.
-const NO_CARRY_OVER_FLOOR: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
-    Some(date) => date,
-    None => unreachable!(),
-};
+const NO_CARRY_OVER_FLOOR: Date = Date::constant(1970, 1, 1);
 
 /// The month an admin's "Send now" targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -589,8 +589,8 @@ pub struct PayrollContentRow {
     pub kind: &'static str,
     /// Localized absence category; `None` on an hours line.
     pub category: Option<String>,
-    pub from: Option<NaiveDate>,
-    pub to: Option<NaiveDate>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
     /// Absence days, or days worked on an hours line.
     pub days: f64,
     /// Minutes worked; `None` on an absence line.
@@ -606,8 +606,8 @@ pub struct PayrollContent {
     pub enabled: bool,
     pub period: String,
     pub period_label: String,
-    pub from: NaiveDate,
-    pub to: NaiveDate,
+    pub from: Date,
+    pub to: Date,
     /// True once the scheduled delivery for this period has gone out.
     pub sent: bool,
     pub day_of_month: u8,
@@ -799,7 +799,7 @@ pub async fn build_content(
         crate::background::schedule::previous_period(today)
     };
     let (from, month_end) = crate::background::schedule::period_bounds(&period)?;
-    let period_label = crate::i18n::format_month(language, from.year(), from.month());
+    let period_label = crate::i18n::format_month(language, from.year_number(), from.month_number());
     let in_progress = show_current_month;
     let to = if in_progress {
         month_end.min(today)
@@ -979,8 +979,8 @@ pub struct MemberReadiness {
 pub async fn evaluate_members(
     app_state: &AppState,
     members: &[User],
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     unapproved: impl Fn(&str) -> crate::services::reports::UnapprovedEntries,
     require_week_submission: bool,
     pending_absences: crate::services::reports::PendingAbsences,
@@ -1063,9 +1063,9 @@ pub fn format_excluded_ids(ids: &[i64]) -> String {
 /// carry meaning at that point.
 #[derive(Debug, Clone)]
 pub struct ReportWindow {
-    pub from: NaiveDate,
+    pub from: Date,
     /// Last day covered. Today rather than the month end while `interim`.
-    pub to: NaiveDate,
+    pub to: Date,
     /// The month is still running, so rows that only mean something once it is
     /// over — a salaried employee's "worked 0 days" — are left out.
     pub interim: bool,
@@ -1073,7 +1073,7 @@ pub struct ReportWindow {
     /// on the report and used in its filename. Passed in rather than read here
     /// so every part of one document agrees on the date — for an interim look
     /// `to` is derived from this very day.
-    pub created_on: NaiveDate,
+    pub created_on: Date,
     /// Days from earlier months this report carries; see [`CarriedDays`].
     /// `None` carries nothing.
     ///
@@ -1249,7 +1249,7 @@ pub async fn build_report_data(
         // `from` is the first day of the reported month, so it carries the
         // period the heading needs without passing the raw "YYYY-MM" string
         // (and its parsing) down into the service layer.
-        period_label: crate::i18n::format_month(language, from.year(), from.month()),
+        period_label: crate::i18n::format_month(language, from.year_number(), from.month_number()),
         organization_name,
         absence_rows,
         hours_sections,
@@ -1310,7 +1310,7 @@ async fn build_late_entry_rows(
                         && !carried
                             .owed_periods
                             .iter()
-                            .any(|owed| owed == &day.day.format("%Y-%m").to_string())
+                            .any(|owed| owed == &day.day.strftime("%Y-%m").to_string())
                 })
                 .map(|day| LateEntryDelta {
                     user_id: day.user_id,
@@ -1335,7 +1335,7 @@ async fn build_late_entry_rows(
                 )
                 .await?;
             let legacy_by_day = net_minutes_by_day(app_state, entries, &printed).await?;
-            let legacy_days: Vec<(i64, NaiveDate)> = legacy_by_day.keys().copied().collect();
+            let legacy_days: Vec<(i64, Date)> = legacy_by_day.keys().copied().collect();
             let known_ledger_days = app_state
                 .db
                 .reports
@@ -1374,8 +1374,11 @@ async fn build_late_entry_rows(
             employee: employee_name(printed[&delta.user_id]),
             date: delta.date,
             minutes: delta.minutes,
-            month_total_minutes: month_totals
-                [&(delta.user_id, delta.date.year(), delta.date.month())],
+            month_total_minutes: month_totals[&(
+                delta.user_id,
+                delta.date.year_number(),
+                delta.date.month_number(),
+            )],
         })
         .collect();
     let declared_work_days = if records_declarations {
@@ -1424,13 +1427,19 @@ async fn approved_month_totals(
 ) -> AppResult<std::collections::HashMap<(i64, i32, u32), i64>> {
     let months: std::collections::BTreeSet<(i64, i32, u32)> = deltas
         .iter()
-        .map(|delta| (delta.user_id, delta.date.year(), delta.date.month()))
+        .map(|delta| {
+            (
+                delta.user_id,
+                delta.date.year_number(),
+                delta.date.month_number(),
+            )
+        })
         .collect();
     let mut totals = std::collections::HashMap::new();
     for (user_id, year, month) in months {
         let invalid_month = || crate::error::AppError::BadRequest("date".into());
-        let from = NaiveDate::from_ymd_opt(year, month, 1).ok_or_else(invalid_month)?;
-        let to = NaiveDate::from_ymd_opt(
+        let from = ymd(year, month, 1).ok_or_else(invalid_month)?;
+        let to = ymd(
             year,
             month,
             crate::time_calc::last_day_of_month(year, month),
@@ -1466,8 +1475,8 @@ async fn late_entry_deltas(
         return Ok(Vec::new());
     }
 
-    let mut days: std::collections::HashSet<(i64, NaiveDate)> = std::collections::HashSet::new();
-    let mut marked_work_days: std::collections::HashSet<(i64, NaiveDate)> =
+    let mut days: std::collections::HashSet<(i64, Date)> = std::collections::HashSet::new();
+    let mut marked_work_days: std::collections::HashSet<(i64, Date)> =
         std::collections::HashSet::new();
     let mut current_entries = Vec::new();
     let mut marked_entries = Vec::new();
@@ -1501,7 +1510,7 @@ async fn late_entry_deltas(
     // alone does not.
     let legacy_marked_minutes =
         net_minutes_by_day_with_rules(marked_entries, auto_break.as_deref())?;
-    let mut ordered_days: Vec<(i64, NaiveDate)> = days.into_iter().collect();
+    let mut ordered_days: Vec<(i64, Date)> = days.into_iter().collect();
     ordered_days.sort_unstable();
     let declared_minutes = app_state
         .db
@@ -1525,7 +1534,7 @@ async fn late_entry_deltas(
                 // No ledger row means the day predates migration 047. Preserve
                 // the established marker behavior instead of inventing a past
                 // declared total that cannot be reconstructed.
-                None if declared_periods.contains(&date.format("%Y-%m").to_string())
+                None if declared_periods.contains(&date.strftime("%Y-%m").to_string())
                     && !marked_work_days.contains(&(user_id, date)) =>
                 {
                     (
@@ -1563,9 +1572,9 @@ async fn late_entry_deltas(
 /// would disagree.
 async fn net_minutes_by_day(
     app_state: &AppState,
-    entries: Vec<(i64, NaiveDate, String, String)>,
+    entries: Vec<(i64, Date, String, String)>,
     eligible: &std::collections::HashMap<i64, &User>,
-) -> AppResult<std::collections::HashMap<(i64, NaiveDate), i64>> {
+) -> AppResult<std::collections::HashMap<(i64, Date), i64>> {
     let entries = entries.into_iter().filter(|(user_id, entry_date, _, _)| {
         eligible
             .get(user_id)
@@ -1576,10 +1585,10 @@ async fn net_minutes_by_day(
 }
 
 fn net_minutes_by_day_with_rules(
-    entries: impl IntoIterator<Item = (i64, NaiveDate, String, String)>,
+    entries: impl IntoIterator<Item = (i64, Date, String, String)>,
     auto_break: Option<&[(i64, i64)]>,
-) -> AppResult<std::collections::HashMap<(i64, NaiveDate), i64>> {
-    let mut times_by_day: std::collections::HashMap<(i64, NaiveDate), Vec<(NaiveTime, NaiveTime)>> =
+) -> AppResult<std::collections::HashMap<(i64, Date), i64>> {
+    let mut times_by_day: std::collections::HashMap<(i64, Date), Vec<(Time, Time)>> =
         std::collections::HashMap::new();
     for (user_id, entry_date, start_time, end_time) in entries {
         times_by_day
@@ -1595,7 +1604,7 @@ fn net_minutes_by_day_with_rules(
     for (key, times) in times_by_day {
         let raw_minutes: i64 = times
             .iter()
-            .map(|(start, end)| (*end - *start).num_minutes())
+            .map(|(start, end)| end.duration_since(*start).as_mins())
             .sum();
         let deduction = auto_break
             .map(|rules| crate::time_calc::compute_day_auto_break(&times, rules))
@@ -1623,8 +1632,8 @@ fn net_minutes_by_day_with_rules(
 async fn sent_hours_rows(
     app_state: &AppState,
     period: &str,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     members: &[User],
     config: &PayrollReportConfig,
 ) -> AppResult<Vec<PayrollHoursSection>> {
@@ -1708,13 +1717,13 @@ async fn sent_hours_rows(
 }
 
 /// The first day of the month after `date`.
-fn next_month_start(date: NaiveDate) -> Option<NaiveDate> {
+fn next_month_start(date: Date) -> Option<Date> {
     let (year, month) = if date.month() == 12 {
         (date.year() + 1, 1)
     } else {
         (date.year(), date.month() + 1)
     };
-    NaiveDate::from_ymd_opt(year, month, 1)
+    ymd(year, month, 1)
 }
 
 /// The stretches of `[from, to]` a report may declare as catch-up days, in
@@ -1731,13 +1740,9 @@ fn next_month_start(date: NaiveDate) -> Option<NaiveDate> {
 /// half declared by nobody, because the owed month's report marks the absence
 /// as declared the moment it prints its own half, and the catch-up path never
 /// looks at it again.
-fn reportable_segments(
-    from: NaiveDate,
-    to: NaiveDate,
-    owed_periods: &[String],
-) -> Vec<(NaiveDate, NaiveDate)> {
-    let mut segments: Vec<(NaiveDate, NaiveDate)> = Vec::new();
-    let mut month_start = match NaiveDate::from_ymd_opt(from.year(), from.month(), 1) {
+fn reportable_segments(from: Date, to: Date, owed_periods: &[String]) -> Vec<(Date, Date)> {
+    let mut segments: Vec<(Date, Date)> = Vec::new();
+    let mut month_start = match ymd(from.year(), from.month(), 1) {
         Some(start) => start,
         None => return segments,
     };
@@ -1746,13 +1751,13 @@ fn reportable_segments(
             break;
         };
         let slice_from = month_start.max(from);
-        let slice_to = next_month.pred_opt().unwrap_or(next_month).min(to);
+        let slice_to = next_month.yesterday().ok().unwrap_or(next_month).min(to);
         let period = format!("{:04}-{:02}", month_start.year(), month_start.month());
         if slice_from <= slice_to && !owed_periods.iter().any(|owed| owed == &period) {
             match segments.last_mut() {
                 // Grow the run while consecutive months stay declarable, so an
                 // absence nothing interrupts still prints as one row.
-                Some(last) if last.1.succ_opt() == Some(slice_from) => last.1 = slice_to,
+                Some(last) if last.1.tomorrow().ok() == Some(slice_from) => last.1 = slice_to,
                 _ => segments.push((slice_from, slice_to)),
             }
         }
@@ -1888,8 +1893,8 @@ async fn build_late_absence_rows(
         slug: String,
         category: &'a (String, String, usize, bool),
         medical_certificate_required: bool,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     }
 
     let mut segments_to_print: Vec<CarriedSegment> = Vec::new();
@@ -1909,7 +1914,7 @@ async fn build_late_absence_rows(
         // twice; carrying nothing would lose the earlier ones for good, because
         // the ordinary path marks the absence as reported either way.
         let row_from = start_date.max(member.start_date).max(carried.since);
-        let row_to = end_date.min(carried.before.pred_opt().unwrap_or(carried.before));
+        let row_to = end_date.min(carried.before.yesterday().ok().unwrap_or(carried.before));
         if row_from > row_to {
             continue;
         }
@@ -1985,8 +1990,8 @@ async fn build_late_absence_rows(
 /// reported month and to the employee's start date.
 async fn build_absence_rows(
     app_state: &AppState,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     members: &[User],
     relevant_categories: &[AbsenceCategory],
     language: &Language,
@@ -2040,8 +2045,8 @@ async fn build_absence_rows(
         #[allow(clippy::type_complexity)]
         let printable: Vec<(
             i64,
-            NaiveDate,
-            NaiveDate,
+            Date,
+            Date,
             String,
             String,
             &(String, String, usize, bool),
@@ -2102,7 +2107,7 @@ async fn finish_absence_rows(
     app_state: &AppState,
     regular: &mut AbsenceRows,
     late: &mut AbsenceRows,
-    period_start: NaiveDate,
+    period_start: Date,
     check_earlier_reports: bool,
 ) -> AppResult<(
     Vec<PayrollAbsenceRow>,
@@ -2135,7 +2140,7 @@ async fn finish_absence_rows(
                 if schedule.history.on(day).weekly_leave_cap().is_some() {
                     return true;
                 }
-                let Some(next) = day.succ_opt() else { break };
+                let Ok(next) = day.tomorrow() else { break };
                 day = next;
             }
             false
@@ -2147,7 +2152,7 @@ async fn finish_absence_rows(
                 .reports
                 .reported_payroll_absence_ranges(user_id, first_week, period_start)
                 .await?;
-            let last_earlier_day = period_start.pred_opt().unwrap_or(period_start);
+            let last_earlier_day = period_start.yesterday().ok().unwrap_or(period_start);
             let needs_review = rows.iter().any(|row| {
                 let mut day = row.from;
                 while day <= row.to {
@@ -2166,7 +2171,7 @@ async fn finish_absence_rows(
                             return true;
                         }
                     }
-                    let Some(next) = day.succ_opt() else { break };
+                    let Ok(next) = day.tomorrow() else { break };
                     day = next;
                 }
                 false
@@ -2254,7 +2259,7 @@ async fn finish_absence_rows(
 /// confusing row for a wrong one, so it is left alone.
 fn merge_continuous_illness_rows(
     rows: Vec<(usize, String, i64, PayrollAbsenceRow)>,
-    holidays: &std::collections::HashSet<NaiveDate>,
+    holidays: &std::collections::HashSet<Date>,
 ) -> Vec<PayrollAbsenceRow> {
     let mut merged: Vec<(usize, String, i64, PayrollAbsenceRow)> = Vec::with_capacity(rows.len());
     for (rank, employee_key, user_id, row) in rows {
@@ -2297,8 +2302,8 @@ fn merge_continuous_illness_rows(
 /// so the numbers match the archived timesheets exactly.
 async fn build_hours_rows(
     app_state: &AppState,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     members: &[User],
     assistants: bool,
     drop_zero_rows: bool,
@@ -2413,8 +2418,8 @@ pub fn people_in_report(data: &PayrollReportData) -> usize {
 mod tests {
     use super::*;
 
-    fn day(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+    fn day(year: i32, month: u32, day: u32) -> Date {
+        ymd(year, month, day).expect("valid date")
     }
 
     /// With every month already reported, the whole stretch is one row — the
@@ -2626,7 +2631,7 @@ mod tests {
             late_absence_snapshots: Vec::new(),
             cancelled_absence_rows: Vec::new(),
             absence_review_rows: Vec::new(),
-            created_on: NaiveDate::from_ymd_opt(2026, 9, 2).unwrap(),
+            created_on: ymd(2026, 9, 2).unwrap(),
             provisional: None,
         };
         assert_eq!(
@@ -2665,7 +2670,7 @@ mod tests {
                 late_absence_snapshots: Vec::new(),
                 cancelled_absence_rows: Vec::new(),
                 absence_review_rows: Vec::new(),
-                created_on: NaiveDate::from_ymd_opt(2026, 9, 2).unwrap(),
+                created_on: ymd(2026, 9, 2).unwrap(),
                 provisional: None,
             }
         };
@@ -2680,8 +2685,8 @@ mod tests {
                 user_id: 1,
                 employee: "Doe, Jane".into(),
                 category: "Sick".into(),
-                from: NaiveDate::from_ymd_opt(2026, 8, 3).unwrap(),
-                to: NaiveDate::from_ymd_opt(2026, 8, 4).unwrap(),
+                from: ymd(2026, 8, 3).unwrap(),
+                to: ymd(2026, 8, 4).unwrap(),
                 days: 2.0,
                 medical_certificate_required: None,
             }]),
@@ -2730,7 +2735,7 @@ mod tests {
             late_absence_snapshots: Vec::new(),
             cancelled_absence_rows: Vec::new(),
             absence_review_rows: Vec::new(),
-            created_on: NaiveDate::from_ymd_opt(2026, 9, 2).unwrap(),
+            created_on: ymd(2026, 9, 2).unwrap(),
             provisional: None,
         };
 

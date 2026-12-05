@@ -1,56 +1,62 @@
 use crate::db::DatabasePool;
 use crate::error::{AppError, AppResult};
+use crate::repository::{from_sql, ToSql};
 use crate::time_calc;
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use crate::time_calc::Days;
+use jiff::civil::Date;
+use jiff::civil::Time;
+use jiff::Timestamp;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, QueryBuilder};
 use std::collections::{BTreeMap, HashSet};
 
-async fn app_now(conn: &mut sqlx::PgConnection) -> AppResult<chrono::DateTime<chrono_tz::Tz>> {
+async fn app_now(conn: &mut sqlx::PgConnection) -> AppResult<ZonedDateTime> {
     let timezone: Option<String> =
         sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'timezone'")
             .fetch_optional(&mut *conn)
             .await?;
     let tz_name =
         timezone.unwrap_or_else(|| crate::services::settings::DEFAULT_TIMEZONE.to_string());
-    let tz = tz_name
-        .parse::<chrono_tz::Tz>()
-        .unwrap_or(chrono_tz::Europe::Berlin);
+    let tz = time_calc::timezone_or_berlin(&tz_name);
     if let Some(d) = crate::services::settings::pinned_test_date() {
         // Pin to end-of-day on the reference date so entries for that date
         // are never rejected for having an end_time in the "future".
-        // Use earliest()/latest() to handle DST gaps/ambiguous times
-        // deterministically instead of falling back to Utc::now().
-        use chrono::TimeZone;
-        let naive = d.and_hms_opt(23, 59, 59).unwrap();
+        // A repeated time resolves to its first occurrence, so the result is
+        // deterministic instead of falling back to Timestamp::now().
         let resolved = tz
-            .from_local_datetime(&naive)
-            .earliest()
-            .or_else(|| tz.from_local_datetime(&naive).latest())
-            .unwrap_or_else(|| Utc::now().with_timezone(&tz));
+            .to_ambiguous_zoned_datetime(d.at(23, 59, 59, 0))
+            .earlier()
+            .unwrap_or_else(|_| Timestamp::now().to_zoned_datetime(tz.clone()));
         return Ok(resolved);
     }
-    Ok(Utc::now().with_timezone(&tz))
+    Ok(Timestamp::now().to_zoned_datetime(tz))
 }
 
 #[derive(sqlx::FromRow, Serialize, Clone)]
 pub struct TimeEntry {
     pub id: i64,
     pub user_id: i64,
-    pub entry_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub entry_date: Date,
     pub start_time: String,
     pub end_time: String,
     pub category_id: i64,
     pub comment: Option<String>,
     pub status: String,
-    pub submitted_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>")]
+    pub submitted_at: Option<Timestamp>,
     pub reviewed_by: Option<i64>,
-    pub reviewed_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>")]
+    pub reviewed_at: Option<Timestamp>,
     pub rejection_reason: Option<String>,
-    pub rejection_resolved_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>")]
+    pub rejection_resolved_at: Option<Timestamp>,
     pub rejection_resolved_by: Option<i64>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created_at: Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub updated_at: Timestamp,
 }
 
 /// Team-list projection that includes the entry owner's display name.
@@ -64,14 +70,14 @@ pub struct TeamTimeEntry {
 /// Input for creating or updating a time entry.
 #[derive(Deserialize, Clone)]
 pub struct NewEntryData {
-    pub entry_date: NaiveDate,
+    pub entry_date: Date,
     pub start_time: String,
     pub end_time: String,
     pub category_id: i64,
     pub comment: Option<String>,
 }
 
-fn parse_time(s: &str) -> AppResult<NaiveTime> {
+fn parse_time(s: &str) -> AppResult<Time> {
     time_calc::parse_input_time(s)
 }
 
@@ -81,7 +87,7 @@ fn duration_min(start: &str, end: &str) -> AppResult<i64> {
     if e <= s {
         return Err(AppError::bad_request("End time must be after start time."));
     }
-    Ok((e - s).num_minutes())
+    Ok(e.duration_since(s).as_mins())
 }
 
 /// The correction half of one payroll report's entry marker: which exact older
@@ -96,16 +102,16 @@ pub struct PayrollCarryScope<'a> {
     /// Permanent floor: the start of the very first period the payroll report
     /// ever queued, so a first-ever report cannot reach into pre-existing
     /// history. `None` carries nothing.
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// Exclusive upper bound — the reported month's own start. `None` carries
     /// nothing.
-    pub before: Option<NaiveDate>,
+    pub before: Option<Date>,
     /// Months ("YYYY-MM") whose own report is still to come; their days belong
     /// to that report, not this one.
     pub owed_periods: &'a [String],
     /// Exact older person-days whose corrections this document printed.
     /// Nobody else's entries may be marked — they were in no report at all.
-    pub days: &'a [(i64, NaiveDate)],
+    pub days: &'a [(i64, Date)],
 }
 
 /// One entry row captured before a payroll report is assembled.
@@ -115,7 +121,8 @@ pub struct PayrollCarryScope<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct PayrollEntrySnapshot {
     pub id: i64,
-    pub updated_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub updated_at: Timestamp,
 }
 
 const TE_SELECT: &str =
@@ -166,10 +173,12 @@ pub(crate) async fn validate_entry(
             return Err(AppError::bad_request("Comment too long (max 2000)."));
         }
     }
-    let user_start: NaiveDate = sqlx::query_scalar("SELECT start_date FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_one(&mut *conn)
-        .await?;
+    let user_start: Date = from_sql(
+        sqlx::query_scalar("SELECT start_date FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&mut *conn)
+            .await?,
+    );
     if te.entry_date < user_start {
         return Err(AppError::bad_request(
             "Entry date is before user start date.",
@@ -189,7 +198,7 @@ pub(crate) async fn validate_entry(
         return Err(AppError::bad_request("Category is inactive."));
     }
     let app_now = app_now(conn).await?;
-    let today = app_now.date_naive();
+    let today = app_now.date();
     if te.entry_date > today {
         return Err(AppError::bad_request(
             "Entries in the future are not allowed.",
@@ -234,7 +243,7 @@ pub(crate) async fn validate_entry(
          WHERE te.user_id=$1 AND te.entry_date=$2",
     )
     .bind(user_id)
-    .bind(te.entry_date)
+    .bind(te.entry_date.to_sql())
     .fetch_all(&mut *conn)
     .await?;
 
@@ -262,7 +271,7 @@ pub(crate) async fn validate_entry(
          AND c.auto_approve_past = FALSE LIMIT 1",
     )
     .bind(user_id)
-    .bind(te.entry_date)
+    .bind(te.entry_date.to_sql())
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(kind) = absence_on_day {
@@ -314,7 +323,7 @@ async fn validate_work_stretch(
            AND te.status <> 'rejected' AND c.counts_as_work",
     )
     .bind(user_id)
-    .bind(te.entry_date)
+    .bind(te.entry_date.to_sql())
     .bind(exclude_id)
     .fetch_all(&mut *conn)
     .await?;
@@ -356,11 +365,13 @@ async fn is_work_stretch_exempt(conn: &mut sqlx::PgConnection, entry_id: i64) ->
 #[derive(sqlx::FromRow)]
 struct ReopenValidationEntry {
     id: i64,
-    entry_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    entry_date: Date,
     start_time: String,
     end_time: String,
     status: String,
-    rejection_resolved_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>")]
+    rejection_resolved_at: Option<Timestamp>,
 }
 
 pub(crate) async fn validate_entries_after_reopen(
@@ -402,7 +413,7 @@ pub(crate) async fn validate_entries_after_reopen(
     // overlap, since resurrecting rejected entries can newly collide with drafts
     // created in the meantime. (There is no per-day hour cap to re-check — Zerf
     // never limits how many hours a day may hold.)
-    let mut affected_dates: Vec<NaiveDate> = affected_entries
+    let mut affected_dates: Vec<Date> = affected_entries
         .iter()
         .map(|entry| entry.entry_date)
         .collect();
@@ -419,11 +430,11 @@ pub(crate) async fn validate_entries_after_reopen(
          ORDER BY te.entry_date, te.start_time, te.id",
     )
     .bind(user_id)
-    .bind(&affected_dates)
+    .bind(affected_dates.to_sql())
     .fetch_all(&mut *conn)
     .await?;
 
-    let mut entries_by_date: BTreeMap<NaiveDate, Vec<(NaiveTime, NaiveTime)>> = BTreeMap::new();
+    let mut entries_by_date: BTreeMap<Date, Vec<(Time, Time)>> = BTreeMap::new();
     for entry in date_entries {
         if entry.status == "rejected" {
             // Resolved rejected are pure history and never block.
@@ -475,8 +486,9 @@ async fn validate_entries_do_not_overlap_blocking_absences(
     // submit a week, and would cause the approver's batch-approve to error on
     // a conflict that was created after submission - handing employees a lever
     // to block approvals indefinitely.
-    let conflict: Option<(i64, NaiveDate, String)> = sqlx::query_as(
-        "SELECT te.id, te.entry_date, c.slug \
+    let conflict: Option<(i64, Date, String)> = from_sql(
+        sqlx::query_as(
+            "SELECT te.id, te.entry_date, c.slug \
          FROM time_entries te \
          JOIN absences a ON a.user_id = te.user_id \
              AND a.status IN ('approved','cancellation_pending') \
@@ -487,10 +499,11 @@ async fn validate_entries_do_not_overlap_blocking_absences(
          AND c.auto_approve_past = FALSE \
          ORDER BY te.entry_date, te.id \
          LIMIT 1",
-    )
-    .bind(entry_ids)
-    .fetch_optional(&mut *conn)
-    .await?;
+        )
+        .bind(entry_ids)
+        .fetch_optional(&mut *conn)
+        .await?,
+    );
 
     if let Some((entry_id, entry_date, kind)) = conflict {
         return Err(AppError::bad_request(format!(
@@ -552,8 +565,8 @@ impl TimeEntryDb {
     pub async fn list_for_user(
         &self,
         user_id: i64,
-        from: Option<NaiveDate>,
-        to: Option<NaiveDate>,
+        from: Option<Date>,
+        to: Option<Date>,
     ) -> AppResult<Vec<TimeEntry>> {
         let mut builder = QueryBuilder::<Postgres>::new(format!("{TE_SELECT} WHERE user_id = "));
         builder.push_bind(user_id);
@@ -566,10 +579,10 @@ impl TimeEntryDb {
             .push_bind(user_id)
             .push(")");
         if let Some(f) = from {
-            builder.push(" AND entry_date >= ").push_bind(f);
+            builder.push(" AND entry_date >= ").push_bind(f.to_sql());
         }
         if let Some(t) = to {
-            builder.push(" AND entry_date <= ").push_bind(t);
+            builder.push(" AND entry_date <= ").push_bind(t.to_sql());
         }
         builder.push(" ORDER BY entry_date, start_time");
         Ok(builder
@@ -582,8 +595,8 @@ impl TimeEntryDb {
         &self,
         is_admin: bool,
         requester_id: i64,
-        from: Option<NaiveDate>,
-        to: Option<NaiveDate>,
+        from: Option<Date>,
+        to: Option<Date>,
         user_id_filter: Option<i64>,
         status_filter: Option<String>,
     ) -> AppResult<Vec<TeamTimeEntry>> {
@@ -607,10 +620,10 @@ impl TimeEntryDb {
                 .push(" AND u.active=TRUE AND u.role != 'admin')");
         }
         if let Some(f) = from {
-            builder.push(" AND te.entry_date >= ").push_bind(f);
+            builder.push(" AND te.entry_date >= ").push_bind(f.to_sql());
         }
         if let Some(t) = to {
-            builder.push(" AND te.entry_date <= ").push_bind(t);
+            builder.push(" AND te.entry_date <= ").push_bind(t.to_sql());
         }
         if let Some(uid) = user_id_filter {
             builder.push(" AND te.user_id = ").push_bind(uid);
@@ -654,20 +667,22 @@ impl TimeEntryDb {
     pub async fn revert_submitted_to_draft_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-    ) -> AppResult<Vec<NaiveDate>> {
-        let rows: Vec<(NaiveDate,)> = sqlx::query_as(
-            "UPDATE time_entries \
+    ) -> AppResult<Vec<Date>> {
+        let rows: Vec<(Date,)> = from_sql(
+            sqlx::query_as(
+                "UPDATE time_entries \
              SET status='draft', submitted_at=NULL, reviewed_by=NULL, \
                  reviewed_at=NULL, rejection_reason=NULL, \
                  rejection_resolved_at=NULL, rejection_resolved_by=NULL, \
                  updated_at=CURRENT_TIMESTAMP \
              WHERE user_id=$1 AND status='submitted' \
              RETURNING entry_date",
-        )
-        .bind(user_id)
-        .fetch_all(tx)
-        .await?;
-        let mut weeks: Vec<NaiveDate> = rows
+            )
+            .bind(user_id)
+            .fetch_all(tx)
+            .await?,
+        );
+        let mut weeks: Vec<Date> = rows
             .into_iter()
             .map(|(entry_date,)| crate::time_calc::week_monday(entry_date))
             .collect();
@@ -719,13 +734,13 @@ impl TimeEntryDb {
         .is_some())
     }
 
-    pub async fn get_date_for_entry(&self, id: i64) -> AppResult<Option<NaiveDate>> {
-        Ok(
+    pub async fn get_date_for_entry(&self, id: i64) -> AppResult<Option<Date>> {
+        Ok(from_sql(
             sqlx::query_scalar("SELECT entry_date FROM time_entries WHERE id=$1")
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?,
-        )
+        ))
     }
 
     /// Returns true if every entry in `ids` is owned by `user_id`.
@@ -748,19 +763,21 @@ impl TimeEntryDb {
         &self,
         user_id: i64,
         ids: &[i64],
-    ) -> AppResult<Vec<NaiveDate>> {
+    ) -> AppResult<Vec<Date>> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
-        Ok(sqlx::query_scalar(
-            "SELECT te.entry_date FROM time_entries te \
+        Ok(from_sql(
+            sqlx::query_scalar(
+                "SELECT te.entry_date FROM time_entries te \
                          WHERE te.user_id = $1 AND te.id = ANY($2) \
                          AND te.status = 'submitted'",
-        )
-        .bind(user_id)
-        .bind(ids)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     // ── Count helpers for reopen/submission checks ─────────────────────────
@@ -768,8 +785,8 @@ impl TimeEntryDb {
     pub async fn count_non_draft_in_week(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
-        week_end: NaiveDate,
+        week_start: Date,
+        week_end: Date,
     ) -> AppResult<i64> {
         // Exclude resolved rejected entries – they are pure history and must not
         // make a week count as non-draft.
@@ -780,8 +797,8 @@ impl TimeEntryDb {
                               OR (te.status='rejected' AND te.rejection_resolved_at IS NULL))",
         )
         .bind(user_id)
-        .bind(week_start)
-        .bind(week_end)
+        .bind(week_start.to_sql())
+        .bind(week_end.to_sql())
         .fetch_one(&self.pool)
         .await?)
     }
@@ -823,7 +840,7 @@ impl TimeEntryDb {
              category_id, comment) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
         )
         .bind(user_id)
-        .bind(entry.entry_date)
+        .bind(entry.entry_date.to_sql())
         .bind(&entry.start_time)
         .bind(&entry.end_time)
         .bind(entry.category_id)
@@ -944,7 +961,7 @@ impl TimeEntryDb {
                      ELSE NULL END \
              WHERE id=$6",
         )
-        .bind(entry.entry_date)
+        .bind(entry.entry_date.to_sql())
         .bind(&entry.start_time)
         .bind(&entry.end_time)
         .bind(entry.category_id)
@@ -1282,16 +1299,16 @@ impl TimeEntryDb {
     pub async fn get_by_user_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<TimeEntry>> {
         Ok(QueryBuilder::<Postgres>::new(format!(
             "{TE_SELECT} WHERE user_id=$1 AND entry_date BETWEEN $2 AND $3"
         ))
         .build_query_as::<TimeEntry>()
         .bind(user_id)
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1312,17 +1329,17 @@ impl TimeEntryDb {
     pub async fn has_submitted_entries_in_week(
         &self,
         user_id: i64,
-        week_monday: NaiveDate,
+        week_monday: Date,
     ) -> AppResult<bool> {
-        let week_end = week_monday + chrono::Duration::days(6);
+        let week_end = week_monday + Days::new(6);
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM time_entries \
              WHERE user_id=$1 AND status='submitted' \
              AND entry_date BETWEEN $2 AND $3",
         )
         .bind(user_id)
-        .bind(week_monday)
-        .bind(week_end)
+        .bind(week_monday.to_sql())
+        .bind(week_end.to_sql())
         .fetch_one(&self.pool)
         .await?;
         Ok(count > 0)
@@ -1331,43 +1348,47 @@ impl TimeEntryDb {
     pub async fn get_submitted_dates_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<NaiveDate>> {
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<Date>> {
         // Submission completeness is workflow-based, not crediting-based: any
         // submitted/approved entry (including non-crediting categories) marks
         // the day as submitted.
-        let rows: Vec<(NaiveDate,)> = sqlx::query_as(
-            "SELECT DISTINCT entry_date FROM time_entries \
+        let rows: Vec<(Date,)> = from_sql(
+            sqlx::query_as(
+                "SELECT DISTINCT entry_date FROM time_entries \
              WHERE user_id=$1 AND status IN ('submitted','approved') \
              AND entry_date BETWEEN $2 AND $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        );
         Ok(rows.into_iter().map(|(d,)| d).collect())
     }
 
     pub async fn get_incomplete_dates_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<NaiveDate>> {
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<Date>> {
         let sql = format!(
             "SELECT DISTINCT te.entry_date FROM time_entries te \
              WHERE te.user_id=$1 AND ({INCOMPLETE_TIME_ENTRY_CONDITION}) \
              AND te.entry_date BETWEEN $2 AND $3"
         );
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
-        let rows: Vec<(NaiveDate,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(user_id)
-            .bind(from)
-            .bind(to)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows: Vec<(Date,)> = from_sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(user_id)
+                .bind(from.to_sql())
+                .bind(to.to_sql())
+                .fetch_all(&self.pool)
+                .await?,
+        );
         Ok(rows.into_iter().map(|(d,)| d).collect())
     }
 
@@ -1377,8 +1398,8 @@ impl TimeEntryDb {
     pub async fn get_monthly_submission_stats(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<(i32, i32, i64, i64)>> {
         let sql = format!(
             "SELECT \
@@ -1394,8 +1415,8 @@ impl TimeEntryDb {
         Ok(
             sqlx::query_as::<_, (i32, i32, i64, i64)>(sqlx::AssertSqlSafe(sql))
                 .bind(user_id)
-                .bind(from)
-                .bind(to)
+                .bind(from.to_sql())
+                .bind(to.to_sql())
                 .fetch_all(&self.pool)
                 .await?,
         )
@@ -1446,8 +1467,8 @@ impl TimeEntryDb {
     pub async fn mark_payroll_reported(
         &self,
         period: &str,
-        period_start: NaiveDate,
-        period_end: NaiveDate,
+        period_start: Date,
+        period_end: Date,
         carried: PayrollCarryScope<'_>,
     ) -> AppResult<u64> {
         let period_entries = self
@@ -1470,15 +1491,15 @@ impl TimeEntryDb {
     /// Entry identities and versions present before payroll report assembly.
     pub async fn payroll_entry_snapshot(
         &self,
-        period_start: NaiveDate,
-        period_end: NaiveDate,
+        period_start: Date,
+        period_end: Date,
     ) -> AppResult<Vec<PayrollEntrySnapshot>> {
         Ok(sqlx::query_as(
             "SELECT id, updated_at FROM time_entries \
              WHERE entry_date BETWEEN $1 AND $2 ORDER BY id",
         )
-        .bind(period_start)
-        .bind(period_end)
+        .bind(period_start.to_sql())
+        .bind(period_end.to_sql())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1489,8 +1510,8 @@ impl TimeEntryDb {
     pub async fn mark_payroll_reported_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         period: &str,
-        period_start: NaiveDate,
-        period_end: NaiveDate,
+        period_start: Date,
+        period_end: Date,
         period_entries: &[PayrollEntrySnapshot],
         carried: PayrollCarryScope<'_>,
     ) -> AppResult<u64> {
@@ -1501,9 +1522,9 @@ impl TimeEntryDb {
             days: carried_days,
         } = carried;
         let carried_user_ids: Vec<i64> = carried_days.iter().map(|(user_id, _)| *user_id).collect();
-        let carried_dates: Vec<NaiveDate> = carried_days.iter().map(|(_, day)| *day).collect();
+        let carried_dates: Vec<Date> = carried_days.iter().map(|(_, day)| *day).collect();
         let period_entry_ids: Vec<i64> = period_entries.iter().map(|entry| entry.id).collect();
-        let period_entry_versions: Vec<DateTime<Utc>> = period_entries
+        let period_entry_versions: Vec<Timestamp> = period_entries
             .iter()
             .map(|entry| entry.updated_at)
             .collect();
@@ -1537,21 +1558,25 @@ impl TimeEntryDb {
                                   WHERE c.id = z.category_id AND c.counts_as_work)))",
         )
         .bind(period)
-        .bind(period_start)
-        .bind(period_end)
-        .bind(carry_over_since)
-        .bind(carry_over_before.map(|boundary| boundary.min(period_start)))
+        .bind(period_start.to_sql())
+        .bind(period_end.to_sql())
+        .bind(carry_over_since.to_sql())
+        .bind(
+            carry_over_before
+                .map(|boundary| boundary.min(period_start))
+                .to_sql(),
+        )
         .bind(owed_periods)
         .bind(&carried_user_ids)
-        .bind(&carried_dates)
+        .bind(carried_dates.to_sql())
         .bind(&period_entry_ids)
-        .bind(&period_entry_versions)
+        .bind(period_entry_versions.to_sql())
         .execute(&mut **tx)
         .await?;
         Ok(result.rows_affected())
     }
 
-    pub fn parse_time_pub(s: &str) -> AppResult<NaiveTime> {
+    pub fn parse_time_pub(s: &str) -> AppResult<Time> {
         parse_time(s)
     }
 }

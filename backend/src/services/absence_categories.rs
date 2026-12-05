@@ -6,6 +6,7 @@ use crate::repository::{AbsenceCategoryDb, UserDb};
 use crate::AppState;
 
 pub use crate::repository::AbsenceCategory;
+use crate::time_calc::ymd;
 
 fn is_valid_hex_color(color: &str) -> bool {
     let bytes = color.as_bytes();
@@ -30,7 +31,7 @@ fn normalize_leave_account_carryover_expiry(value: &str) -> AppResult<String> {
     let day: u32 = day.parse().map_err(|_| {
         AppError::BadRequest("Invalid day in leave-account carryover expiry.".into())
     })?;
-    if chrono::NaiveDate::from_ymd_opt(2024, month, day).is_none() {
+    if ymd(2024, month, day).is_none() {
         return Err(AppError::BadRequest(
             "Invalid leave-account carryover expiry.".into(),
         ));

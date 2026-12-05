@@ -1,12 +1,17 @@
-use chrono::{Datelike, Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use reqwest::StatusCode;
 use serde_json::json;
+use zerf::time_calc::Days;
 
 use crate::common::TestApp;
 use crate::helpers::{
     absence_cat, admin_login, bootstrap_team_with_suffix, create_and_submit_entry, id,
     login_change_pw, reference_date, temp_pw,
 };
+use jiff::civil::Weekday;
+use zerf::time_calc::ymd;
+use zerf::time_calc::CalendarNumbers;
 
 #[tokio::test]
 async fn sessions_repository_workflow() {
@@ -32,7 +37,7 @@ async fn sessions_repository_workflow() {
     let _temp = temp_pw(&body);
 
     let sessions = zerf::repository::SessionDb::new(app.state.pool.clone());
-    let since = Utc::now() - Duration::hours(1);
+    let since = Timestamp::now() - SignedDuration::from_hours(1);
     assert_eq!(
         sessions
             .count_recent_failures("repo-sessions@example.com", since)
@@ -109,7 +114,11 @@ async fn sessions_repository_workflow() {
     // Create and consume expired token first to hit explicit expired branch.
     let expired_hash = zerf::middleware::auth::hash_token("repo-expired-token");
     sessions
-        .upsert_reset_token(&expired_hash, user_id, Utc::now() - Duration::minutes(1))
+        .upsert_reset_token(
+            &expired_hash,
+            user_id,
+            Timestamp::now() - SignedDuration::from_mins(1),
+        )
         .await
         .expect("insert expired reset token");
     let expired_err = sessions
@@ -138,7 +147,11 @@ async fn sessions_repository_workflow() {
     let reset_hash = zerf::middleware::auth::hash_token("repo-valid-token");
     let new_hash = zerf::services::auth::hash_password("RepoFresh!234").expect("hash new password");
     sessions
-        .upsert_reset_token(&reset_hash, user_id, Utc::now() + Duration::hours(1))
+        .upsert_reset_token(
+            &reset_hash,
+            user_id,
+            Timestamp::now() + SignedDuration::from_hours(1),
+        )
         .await
         .expect("insert valid reset token");
     // A second, still-unused reset link for the same user (e.g. they clicked
@@ -148,7 +161,11 @@ async fn sessions_repository_workflow() {
     // other one could reset the password again later.
     let sibling_hash = zerf::middleware::auth::hash_token("repo-sibling-token");
     sessions
-        .upsert_reset_token(&sibling_hash, user_id, Utc::now() + Duration::hours(1))
+        .upsert_reset_token(
+            &sibling_hash,
+            user_id,
+            Timestamp::now() + SignedDuration::from_hours(1),
+        )
         .await
         .expect("insert sibling reset token");
 
@@ -188,7 +205,10 @@ async fn sessions_repository_workflow() {
     sessions.record_reset_attempt("repo-reset-key").await;
     assert_eq!(
         sessions
-            .count_reset_attempts("repo-reset-key", Utc::now() - Duration::hours(1))
+            .count_reset_attempts(
+                "repo-reset-key",
+                Timestamp::now() - SignedDuration::from_hours(1)
+            )
             .await,
         1
     );
@@ -225,7 +245,11 @@ async fn sessions_repository_workflow() {
 
     let reset_hash_two = zerf::middleware::auth::hash_token("repo-valid-token-two");
     sessions
-        .upsert_reset_token(&reset_hash_two, user_id, Utc::now() + Duration::hours(1))
+        .upsert_reset_token(
+            &reset_hash_two,
+            user_id,
+            Timestamp::now() + SignedDuration::from_hours(1),
+        )
         .await
         .expect("insert second valid reset token");
     sessions
@@ -478,7 +502,7 @@ async fn users_repository_workflow() {
         .expect("admin not direct report"));
     assert_eq!(
         users.get_start_date(emp_id).await.expect("start date"),
-        NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()
+        ymd(2024, 1, 1).unwrap()
     );
     assert!(users
         .check_email_available("lead-repo-users@example.com", None)
@@ -551,7 +575,7 @@ async fn users_repository_workflow() {
         .expect("hash exists");
     assert_eq!(stored_hash, new_hash);
 
-    let account_year = reference_date().year();
+    let account_year = reference_date().year_number();
     assert_eq!(
         users
             .effective_leave_account_days(emp_id, vacation_account_category_id, account_year)
@@ -625,7 +649,7 @@ async fn users_repository_workflow() {
         &seeded_hash,
         "Repo",
         "SeededAdmin",
-        NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+        ymd(2024, 1, 1).unwrap(),
         true,
     )
     .await
@@ -693,8 +717,8 @@ async fn time_entries_repository_workflow() {
     let (lead_id, _lead_pw, emp_id, _emp_pw, monday_iso, cat_id) =
         bootstrap_team_with_suffix(&app, &admin, false, "repo-time").await;
     let time_entries = zerf::repository::TimeEntryDb::new(app.state.pool.clone());
-    let monday = NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
-    let tuesday = monday + Duration::days(1);
+    let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
+    let tuesday = monday + Days::new(1);
 
     let monday_entry = time_entries
         .create(
@@ -832,7 +856,7 @@ async fn time_entries_repository_workflow() {
         .is_empty());
     assert_eq!(
         time_entries
-            .count_non_draft_in_week(emp_id, monday, monday + Duration::days(6))
+            .count_non_draft_in_week(emp_id, monday, monday + Days::new(6))
             .await
             .expect("non-draft in week"),
         2
@@ -916,7 +940,7 @@ async fn time_entries_repository_workflow() {
         .create(
             emp_id,
             &zerf::repository::NewEntryData {
-                entry_date: monday + Duration::days(2),
+                entry_date: monday + Days::new(2),
                 start_time: "08:00".to_string(),
                 end_time: "09:00".to_string(),
                 category_id: cat_id,
@@ -976,7 +1000,7 @@ async fn holidays_repository_workflow() {
     let app = TestApp::spawn().await;
 
     let holidays = zerf::repository::HolidayDb::new(app.state.pool.clone());
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     assert_eq!(
         holidays
             .get_country_setting()
@@ -1001,8 +1025,8 @@ async fn holidays_repository_workflow() {
         .expect("list holidays")
         .is_empty());
 
-    let from = NaiveDate::from_ymd_opt(current_year, 1, 1).unwrap();
-    let to = NaiveDate::from_ymd_opt(current_year, 12, 31).unwrap();
+    let from = ymd(current_year, 1, 1).unwrap();
+    let to = ymd(current_year, 12, 31).unwrap();
     assert!(!holidays
         .get_dates_in_range(from, to)
         .await
@@ -1014,7 +1038,7 @@ async fn holidays_repository_workflow() {
         .expect("holiday rows")
         .is_empty());
 
-    let manual_date = NaiveDate::from_ymd_opt(current_year + 2, 12, 30).unwrap();
+    let manual_date = ymd(current_year + 2, 12, 30).unwrap();
     holidays
         .create_manual(manual_date, "Repository Manual Holiday", false, None)
         .await
@@ -1036,7 +1060,7 @@ async fn holidays_repository_workflow() {
     let auto_year = current_year + 3;
     holidays
         .insert_auto_holidays(&[zerf::repository::PreparedHoliday {
-            holiday_date: NaiveDate::from_ymd_opt(auto_year, 1, 2).unwrap(),
+            holiday_date: ymd(auto_year, 1, 2).unwrap(),
             name: "Repo Auto One".to_string(),
             local_name: "Repo Auto One".to_string(),
             year: auto_year,
@@ -1053,7 +1077,7 @@ async fn holidays_repository_workflow() {
 
     holidays
         .replace_auto_holidays(&[zerf::repository::PreparedHoliday {
-            holiday_date: NaiveDate::from_ymd_opt(auto_year, 5, 1).unwrap(),
+            holiday_date: ymd(auto_year, 5, 1).unwrap(),
             name: "Repo Auto Replacement".to_string(),
             local_name: "Repo Auto Replacement".to_string(),
             year: auto_year,
@@ -1077,19 +1101,19 @@ async fn recurring_holidays_repository_workflow() {
     let holidays = zerf::repository::HolidayDb::new(app.state.pool.clone());
     let absences = zerf::repository::AbsenceDb::new(app.state.pool.clone());
     let reports = zerf::repository::ReportDb::new(app.state.pool.clone());
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
 
     // A recurring holiday with no end, defined on a date that is never a
     // real German public holiday (Heiligabend/Christmas Eve) so it can't
     // collide with an auto-imported Nager.Date row.
-    let defining_date = NaiveDate::from_ymd_opt(current_year, 12, 24).unwrap();
+    let defining_date = ymd(current_year, 12, 24).unwrap();
     let recurring_id = holidays
         .create_manual(defining_date, "Recurring Test Holiday", true, None)
         .await
         .expect("create recurring holiday");
 
     let future_year = current_year + 5;
-    let future_date = NaiveDate::from_ymd_opt(future_year, 12, 24).unwrap();
+    let future_date = ymd(future_year, 12, 24).unwrap();
 
     let future_list = holidays
         .list_for_year(future_year)
@@ -1117,8 +1141,8 @@ async fn recurring_holidays_repository_workflow() {
         "a recurring holiday must not apply to years before it was defined"
     );
 
-    let window_from = NaiveDate::from_ymd_opt(future_year, 12, 1).unwrap();
-    let window_to = NaiveDate::from_ymd_opt(future_year, 12, 31).unwrap();
+    let window_from = ymd(future_year, 12, 1).unwrap();
+    let window_to = ymd(future_year, 12, 31).unwrap();
     assert!(holidays
         .get_dates_in_range(window_from, window_to)
         .await
@@ -1151,7 +1175,7 @@ async fn recurring_holidays_repository_workflow() {
     // holidays fall between late March and late June at the latest), so this
     // can't collide with an auto-imported row in any year.
     let end_year = current_year + 3;
-    let bounded_date = NaiveDate::from_ymd_opt(current_year, 8, 20).unwrap();
+    let bounded_date = ymd(current_year, 8, 20).unwrap();
     holidays
         .create_manual(
             bounded_date,
@@ -1162,7 +1186,7 @@ async fn recurring_holidays_repository_workflow() {
         .await
         .expect("create bounded recurring holiday");
 
-    let present_date = NaiveDate::from_ymd_opt(end_year, 8, 20).unwrap();
+    let present_date = ymd(end_year, 8, 20).unwrap();
     assert!(
         holidays
             .list_for_year(end_year)
@@ -1185,9 +1209,9 @@ async fn recurring_holidays_repository_workflow() {
     // A recurring holiday defined on Feb 29 must not error, and must simply
     // not occur, when projected onto a non-leap year.
     let leap_year = (current_year..current_year + 8)
-        .find(|y| NaiveDate::from_ymd_opt(*y, 2, 29).is_some())
+        .find(|y| ymd(*y, 2, 29).is_some())
         .expect("a leap year within range");
-    let feb29 = NaiveDate::from_ymd_opt(leap_year, 2, 29).unwrap();
+    let feb29 = ymd(leap_year, 2, 29).unwrap();
     holidays
         .create_manual(feb29, "Leap Day Holiday", true, None)
         .await
@@ -1235,10 +1259,10 @@ async fn absences_repository_workflow() {
     let absences = zerf::repository::AbsenceDb::new(app.state.pool.clone());
     let time_entries = zerf::repository::TimeEntryDb::new(app.state.pool.clone());
     let users = zerf::repository::UserDb::new(app.state.pool.clone());
-    let monday = NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
-    let tuesday = monday + Duration::days(1);
-    let wednesday = monday + Duration::days(2);
-    let friday = monday + Duration::days(4);
+    let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
+    let tuesday = monday + Days::new(1);
+    let wednesday = monday + Days::new(2);
+    let friday = monday + Days::new(4);
 
     // Pre-load category IDs used throughout this test.
     let vacation_cat = absence_cat(&app.state.pool, "vacation").await;
@@ -1490,7 +1514,7 @@ async fn absences_repository_workflow() {
         3.0
     );
 
-    let sick_day = friday + Duration::days(1);
+    let sick_day = friday + Days::new(1);
     let draft_sick = absences
         .create(
             emp_id,
@@ -1517,8 +1541,8 @@ async fn absences_repository_workflow() {
             emp_id,
             special_cat.id,
             special_cat.auto_approve_past,
-            friday + Duration::days(3),
-            friday + Duration::days(3),
+            friday + Days::new(3),
+            friday + Days::new(3),
             Some("cancel requested"),
             "requested",
         )
@@ -1531,8 +1555,8 @@ async fn absences_repository_workflow() {
     zerf::repository::AbsenceDb::assert_no_overlap_tx(
         &mut tx,
         emp_id,
-        friday + Duration::days(4),
-        friday + Duration::days(4),
+        friday + Days::new(4),
+        friday + Days::new(4),
         None,
     )
     .await
@@ -1543,8 +1567,8 @@ async fn absences_repository_workflow() {
             user_id: emp_id,
             category_id: vacation_cat.id,
             leave_account_category_id: Some(vacation_cat.id),
-            start_date: friday + Duration::days(4),
-            end_date: friday + Duration::days(4),
+            start_date: friday + Days::new(4),
+            end_date: friday + Days::new(4),
             comment: Some("insert tx absence"),
             initial_status: "requested",
         },
@@ -1557,8 +1581,8 @@ async fn absences_repository_workflow() {
             absence_id: inserted_id,
             category_id: special_cat.id,
             leave_account_category_id: None,
-            start_date: friday + Duration::days(4),
-            end_date: friday + Duration::days(5),
+            start_date: friday + Days::new(4),
+            end_date: friday + Days::new(5),
             comment: Some("updated in tx"),
             new_status: "requested",
         },
@@ -1573,7 +1597,7 @@ async fn absences_repository_workflow() {
         emp_id,
         vacation_cat.id,
         monday,
-        friday + Duration::days(7),
+        friday + Days::new(7),
         None,
     )
     .await
@@ -1584,7 +1608,7 @@ async fn absences_repository_workflow() {
     // Time-conflict is checked at approval, not at creation — requesting an absence
     // while logged time exists is now allowed. The approval path calls
     // ensure_no_time_conflict_tx and will reject.
-    let non_sick_time_conflict_date = monday - Duration::days(7);
+    let non_sick_time_conflict_date = monday - Days::new(7);
     time_entries
         .create(
             emp_id,
@@ -1680,8 +1704,8 @@ async fn time_entries_repository_validation_guards() {
     let time_entries = zerf::repository::TimeEntryDb::new(app.state.pool.clone());
     let absences = zerf::repository::AbsenceDb::new(app.state.pool.clone());
 
-    let monday = NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
-    let next_day = monday + Duration::days(1);
+    let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
+    let next_day = monday + Days::new(1);
 
     let end_before_start = time_entries
         .create(
@@ -1775,7 +1799,7 @@ async fn time_entries_repository_validation_guards() {
         .to_string()
         .contains("Category is inactive"));
 
-    let future_date = reference_date() + Duration::days(2);
+    let future_date = reference_date() + Days::new(2);
     let future_entry = time_entries
         .create(
             emp_id,
@@ -1897,9 +1921,9 @@ async fn reports_repository_workflow() {
     let _lead = login_change_pw(&app, "lead-repo-reports@example.com", &lead_pw).await;
     let emp = login_change_pw(&app, "emp-repo-reports@example.com", &emp_pw).await;
 
-    let monday = NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
-    let tuesday = monday + Duration::days(1);
-    let wednesday = monday + Duration::days(2);
+    let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
+    let tuesday = monday + Days::new(1);
+    let wednesday = monday + Days::new(2);
     let report_db = zerf::repository::ReportDb::new(app.state.pool.clone());
 
     let entry_id = create_and_submit_entry(&emp, &monday_iso, cat_id).await;
@@ -1920,7 +1944,7 @@ async fn reports_repository_workflow() {
         .post(
             "/api/v1/time-entries",
             &json!({
-                "entry_date": tuesday.format("%Y-%m-%d").to_string(),
+                "entry_date": tuesday.strftime("%Y-%m-%d").to_string(),
                 "start_time": "10:00",
                 "end_time": "11:00",
                 "category_id": cat_id,
@@ -2053,7 +2077,7 @@ async fn reports_repository_workflow() {
         .any(|(uid, _, _)| *uid == emp_id));
     // The team was set up with a 2024-01-01 start: a period ending before it
     // lists nobody of theirs.
-    let before_anybody_started = NaiveDate::from_ymd_opt(2023, 12, 31).unwrap();
+    let before_anybody_started = ymd(2023, 12, 31).unwrap();
     assert!(!report_db
         .team_category_members(lead_id, false, before_anybody_started)
         .await
@@ -2334,8 +2358,8 @@ async fn reopen_requests_repository_workflow() {
         bootstrap_team_with_suffix(&app, &admin, false, "rr-repo").await;
     let lead = login_change_pw(&app, "lead-rr-repo@example.com", &lead_pw).await;
 
-    let monday = chrono::NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
-    let week_end = monday + chrono::Duration::days(6);
+    let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
+    let week_end = monday + Days::new(6);
 
     let reopen_requests = zerf::repository::ReopenRequestDb::new(app.state.pool.clone());
 
@@ -2606,10 +2630,7 @@ async fn work_schedule_history_repository_workflow() {
     // roster that already existed when it ran).
     let rows = schedules.list_for_user(user_id).await.expect("list");
     assert_eq!(rows.len(), 1, "one starting pattern: {rows:?}");
-    assert_eq!(
-        rows[0].valid_from,
-        chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap()
-    );
+    assert_eq!(rows[0].valid_from, ymd(2026, 7, 1).unwrap());
     assert_eq!(
         rows[0].weekdays,
         vec![1, 2, 3, 4],
@@ -2619,12 +2640,7 @@ async fn work_schedule_history_repository_workflow() {
     // Correcting a guessed pattern replaces that date's row rather than adding
     // a second one, because nothing about the person's schedule changed.
     schedules
-        .set_for_user(
-            user_id,
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap(),
-            &[5, 3, 2, 4, 4],
-            Some(1),
-        )
+        .set_for_user(user_id, ymd(2026, 7, 1).unwrap(), &[5, 3, 2, 4, 4], Some(1))
         .await
         .expect("correct the pattern");
     let rows = schedules.list_for_user(user_id).await.expect("list");
@@ -2637,12 +2653,7 @@ async fn work_schedule_history_repository_workflow() {
 
     // A real change carries the date it takes effect.
     schedules
-        .set_for_user(
-            user_id,
-            chrono::NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
-            &[1, 2, 3, 4],
-            Some(1),
-        )
+        .set_for_user(user_id, ymd(2027, 3, 1).unwrap(), &[1, 2, 3, 4], Some(1))
         .await
         .expect("record a change");
     let rows = schedules.list_for_user(user_id).await.expect("list");
@@ -2653,14 +2664,14 @@ async fn work_schedule_history_repository_workflow() {
         .history_for_user(user_id, 4)
         .await
         .expect("history");
-    let before = history.on(chrono::NaiveDate::from_ymd_opt(2027, 1, 4).unwrap());
-    let after = history.on(chrono::NaiveDate::from_ymd_opt(2027, 3, 1).unwrap());
+    let before = history.on(ymd(2027, 1, 4).unwrap());
+    let after = history.on(ymd(2027, 3, 1).unwrap());
     assert!(
-        !before.covers(chrono::NaiveDate::from_ymd_opt(2027, 1, 4).unwrap()),
+        !before.covers(ymd(2027, 1, 4).unwrap()),
         "Monday was not worked before the change"
     );
     assert!(
-        after.covers(chrono::NaiveDate::from_ymd_opt(2027, 3, 1).unwrap()),
+        after.covers(ymd(2027, 3, 1).unwrap()),
         "Monday is worked after it"
     );
 
@@ -2671,7 +2682,7 @@ async fn work_schedule_history_repository_workflow() {
         .expect("history");
     assert!(assistant_history.is_empty());
     assert!(!assistant_history
-        .on(chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap())
+        .on(ymd(2026, 7, 1).unwrap())
         .has_fixed_days());
 
     // What the database refuses.
@@ -2683,22 +2694,14 @@ async fn work_schedule_history_repository_workflow() {
         ("a real day beside a refused one", vec![1i16, 6]),
     ] {
         let result = schedules
-            .set_for_user(
-                user_id,
-                chrono::NaiveDate::from_ymd_opt(2028, 1, 3).unwrap(),
-                &days,
-                None,
-            )
+            .set_for_user(user_id, ymd(2028, 1, 3).unwrap(), &days, None)
             .await;
         assert!(result.is_err(), "{label} must be refused");
     }
 
     // Withdrawing a later change removes that row and leaves the rest.
     let removed = schedules
-        .delete_change(
-            user_id,
-            chrono::NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
-        )
+        .delete_change(user_id, ymd(2027, 3, 1).unwrap())
         .await
         .expect("withdraw the change");
     assert_eq!(removed, 1);
@@ -2712,10 +2715,7 @@ async fn work_schedule_history_repository_workflow() {
     // them back to the old spread over Monday to Friday, so the statement
     // itself refuses rather than relying on anyone to check first.
     let removed = schedules
-        .delete_change(
-            user_id,
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap(),
-        )
+        .delete_change(user_id, ymd(2026, 7, 1).unwrap())
         .await
         .expect("no error, simply nothing removed");
     assert_eq!(removed, 0, "the starting pattern stays");
@@ -2725,12 +2725,7 @@ async fn work_schedule_history_repository_workflow() {
 
     // A wrong starting pattern is corrected by writing its date again.
     schedules
-        .set_for_user(
-            user_id,
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap(),
-            &[1, 2, 3, 4],
-            Some(1),
-        )
+        .set_for_user(user_id, ymd(2026, 7, 1).unwrap(), &[1, 2, 3, 4], Some(1))
         .await
         .expect("correct the starting pattern");
     let rows = schedules.list_for_user(user_id).await.expect("list");
@@ -2836,10 +2831,7 @@ async fn a_user_who_gains_a_work_target_gains_a_pattern() {
     assert_eq!(st, StatusCode::OK, "move the start date earlier: {body}");
     let rows = schedules.list_for_user(promoted_id).await.expect("list");
     assert_eq!(rows.len(), 1, "extending is not a change of pattern");
-    assert_eq!(
-        rows[0].valid_from,
-        chrono::NaiveDate::from_ymd_opt(2026, 5, 4).unwrap()
-    );
+    assert_eq!(rows[0].valid_from, ymd(2026, 5, 4).unwrap());
 
     app.cleanup().await;
 }
@@ -2870,12 +2862,7 @@ async fn restoring_a_contract_keeps_its_working_days_covered() {
 
     // Give them the days they really work, as an admin would.
     schedules
-        .set_for_user(
-            user_id,
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap(),
-            &[2, 3, 4, 5],
-            Some(1),
-        )
+        .set_for_user(user_id, ymd(2026, 7, 1).unwrap(), &[2, 3, 4, 5], Some(1))
         .await
         .expect("record the real days");
 
@@ -2902,7 +2889,7 @@ async fn restoring_a_contract_keeps_its_working_days_covered() {
     );
     assert_eq!(
         rows[0].valid_from,
-        chrono::NaiveDate::from_ymd_opt(2026, 5, 4).unwrap(),
+        ymd(2026, 5, 4).unwrap(),
         "the pattern reaches back to the new start"
     );
     assert_eq!(
@@ -2943,12 +2930,12 @@ async fn the_starting_pattern_survives_concurrent_withdrawals() {
     let schedules = app.state.db.work_schedules.clone();
 
     // Four more dated changes on top of the starting pattern.
-    let dates: Vec<chrono::NaiveDate> = vec![
-        chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap(),
-        chrono::NaiveDate::from_ymd_opt(2027, 1, 4).unwrap(),
-        chrono::NaiveDate::from_ymd_opt(2027, 6, 7).unwrap(),
-        chrono::NaiveDate::from_ymd_opt(2028, 2, 7).unwrap(),
-        chrono::NaiveDate::from_ymd_opt(2028, 9, 4).unwrap(),
+    let dates: Vec<Date> = vec![
+        ymd(2026, 7, 1).unwrap(),
+        ymd(2027, 1, 4).unwrap(),
+        ymd(2027, 6, 7).unwrap(),
+        ymd(2028, 2, 7).unwrap(),
+        ymd(2028, 9, 4).unwrap(),
     ];
     for date in dates.iter().skip(1) {
         schedules
@@ -2979,10 +2966,7 @@ async fn the_starting_pattern_survives_concurrent_withdrawals() {
         1,
         "exactly the starting pattern is left: {rows:?}"
     );
-    assert_eq!(
-        rows[0].valid_from,
-        chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap()
-    );
+    assert_eq!(rows[0].valid_from, ymd(2026, 7, 1).unwrap());
 
     app.cleanup().await;
 }
@@ -3013,7 +2997,7 @@ async fn a_changed_contract_day_count_reaches_the_pattern() {
         .await;
     assert_eq!(st, StatusCode::OK, "create: {body}");
     let user_id = id(&body);
-    let start = chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+    let start = ymd(2026, 1, 5).unwrap();
 
     // Down to three days a week.
     let (st, body) = admin
@@ -3123,7 +3107,7 @@ async fn a_corrected_count_leaves_hand_picked_days_alone() {
     let admin = admin_login(&app).await;
     let schedules = &app.state.db.work_schedules;
 
-    let start = reference_date() - Duration::days(400);
+    let start = reference_date() - Days::new(400);
     let (st, body) = admin
         .post(
             "/api/v1/users",
@@ -3132,7 +3116,7 @@ async fn a_corrected_count_leaves_hand_picked_days_alone() {
                 "first_name": "Orla", "last_name": "Dienstag",
                 "role": "employee", "weekly_hours": 30.0,
                 "workdays_per_week": 5,
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )
@@ -3141,7 +3125,7 @@ async fn a_corrected_count_leaves_hand_picked_days_alone() {
     let user_id = id(&body);
 
     // The admin records the days actually worked: Tuesday to Friday.
-    let picked_on = reference_date() - Duration::days(200);
+    let picked_on = reference_date() - Days::new(200);
     schedules
         .set_for_user(user_id, picked_on, &[2, 3, 4, 5], Some(1))
         .await
@@ -3205,7 +3189,7 @@ async fn a_contract_without_a_work_target_is_never_judged_by_fixed_days() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let schedules = &app.state.db.work_schedules;
-    let start = reference_date() - Duration::days(300);
+    let start = reference_date() - Days::new(300);
 
     let (st, body) = admin
         .post(
@@ -3215,7 +3199,7 @@ async fn a_contract_without_a_work_target_is_never_judged_by_fixed_days() {
                 "first_name": "Wanda", "last_name": "Wechsel",
                 "role": "employee", "weekly_hours": 23.4,
                 "workdays_per_week": 4,
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )
@@ -3263,27 +3247,23 @@ async fn a_contract_without_a_work_target_is_never_judged_by_fixed_days() {
     // Every weekday can carry an absence for them — Wanda used to work Monday
     // to Thursday, and a Friday is charged all the same — but a weekend never
     // is.
-    let weekday_on = |weekday: chrono::Weekday| {
+    let weekday_on = |weekday: Weekday| {
         let mut d = reference_date();
         while d.weekday() != weekday {
-            d += Duration::days(1);
+            d += Days::new(1);
         }
         d
     };
-    for weekday in [
-        chrono::Weekday::Mon,
-        chrono::Weekday::Thu,
-        chrono::Weekday::Fri,
-    ] {
+    for weekday in [Weekday::Monday, Weekday::Thursday, Weekday::Friday] {
         assert!(
             schedule.covers(weekday_on(weekday)),
-            "an assistant's absence is charged on a {weekday}"
+            "an assistant's absence is charged on a {weekday:?}"
         );
     }
-    for weekday in [chrono::Weekday::Sat, chrono::Weekday::Sun] {
+    for weekday in [Weekday::Saturday, Weekday::Sunday] {
         assert!(
             !schedule.covers(weekday_on(weekday)),
-            "an assistant's absence is never charged on a {weekday}"
+            "an assistant's absence is never charged on a {weekday:?}"
         );
     }
 
@@ -3303,7 +3283,7 @@ async fn an_admin_can_state_which_weekdays_a_contract_works() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let schedules = &app.state.db.work_schedules;
-    let start = reference_date() - Duration::days(400);
+    let start = reference_date() - Days::new(400);
 
     let (st, body) = admin
         .post(
@@ -3313,7 +3293,7 @@ async fn an_admin_can_state_which_weekdays_a_contract_works() {
                 "first_name": "Silke", "last_name": "Sagt",
                 "role": "employee", "weekly_hours": 32.0,
                 "work_weekdays": [5, 2, 4, 3, 3],
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )
@@ -3420,8 +3400,8 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let schedules = &app.state.db.work_schedules;
-    let start = reference_date() - Duration::days(400);
-    let iso = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+    let start = reference_date() - Days::new(400);
+    let iso = |date: Date| date.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -3447,7 +3427,7 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
     );
 
     // Change effective on a past date.
-    let change = reference_date() - Duration::days(100);
+    let change = reference_date() - Days::new(100);
     let (st, body) = admin
         .put(
             &format!("/api/v1/users/{user_id}"),
@@ -3477,7 +3457,7 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
     // A report names the hours in force over the period it shows, split where
     // they changed. A period from before the change must not be labelled with
     // today's hours, which it was never worked under.
-    let report_hours = |from: chrono::NaiveDate, to: chrono::NaiveDate| {
+    let report_hours = |from: Date, to: Date| {
         let admin = &admin;
         async move {
             let (st, report) = admin
@@ -3489,8 +3469,8 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
             report["weekly_hours"].clone()
         }
     };
-    let before_change = change - Duration::days(10);
-    let after_change = change + Duration::days(10);
+    let before_change = change - Days::new(10);
+    let after_change = change + Days::new(10);
     assert_eq!(
         report_hours(before_change, after_change).await,
         json!([
@@ -3500,16 +3480,13 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
         "a period across the change shows both"
     );
     assert_eq!(
-        report_hours(before_change, change - Duration::days(1)).await,
+        report_hours(before_change, change - Days::new(1)).await,
         json!([{"from": iso(before_change), "weekly_hours": 20.0}]),
         "a period before the change shows the hours it was worked under"
     );
 
     // Before the contract start, and in the future, are refused.
-    for bad in [
-        start - Duration::days(1),
-        reference_date() + Duration::days(30),
-    ] {
+    for bad in [start - Days::new(1), reference_date() + Days::new(30)] {
         let (st, body) = admin
             .put(
                 &format!("/api/v1/users/{user_id}"),
@@ -3562,11 +3539,7 @@ async fn weekly_hours_changes_are_dated_and_not_retroactive() {
 }
 
 /// The target one day carries, read from the range report for that day alone.
-async fn day_target_minutes(
-    admin: &crate::common::TestClient,
-    user_id: i64,
-    day: chrono::NaiveDate,
-) -> i64 {
+async fn day_target_minutes(admin: &crate::common::TestClient, user_id: i64, day: Date) -> i64 {
     let (st, body) = admin
         .get(&format!(
             "/api/v1/reports/range?user_id={user_id}&from={day}&to={day}"
@@ -3591,8 +3564,8 @@ async fn hours_and_working_days_change_from_one_date() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let schedules = &app.state.db.work_schedules;
-    let start = reference_date() - Duration::days(400);
-    let iso = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+    let start = reference_date() - Days::new(400);
+    let iso = |date: Date| date.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -3612,7 +3585,7 @@ async fn hours_and_working_days_change_from_one_date() {
 
     // reference_date() is a Monday, so the change starts on a Monday too, in
     // December, clear of any public holiday.
-    let change = reference_date() - Duration::days(28);
+    let change = reference_date() - Days::new(28);
     let (st, body) = admin
         .put(
             &format!("/api/v1/users/{user_id}"),
@@ -3642,9 +3615,9 @@ async fn hours_and_working_days_change_from_one_date() {
         "the days change on the same date as the hours"
     );
 
-    let friday_before = change - Duration::days(3);
-    let thursday_after = change + Duration::days(3);
-    let friday_after = change + Duration::days(4);
+    let friday_before = change - Days::new(3);
+    let thursday_after = change + Days::new(3);
+    let friday_after = change + Days::new(4);
     assert_eq!(
         day_target_minutes(&admin, user_id, friday_before).await,
         480,
@@ -3683,7 +3656,7 @@ async fn hours_and_working_days_change_from_one_date() {
 
     // A change dated before a later one replaces it: from that day on, the
     // days just saved apply. The hours were not touched and keep their history.
-    let earlier = change - Duration::days(14);
+    let earlier = change - Days::new(14);
     let (st, body) = admin
         .put(
             &format!("/api/v1/users/{user_id}"),
@@ -3723,7 +3696,7 @@ async fn hours_and_working_days_change_from_one_date() {
             &format!("/api/v1/users/{user_id}"),
             &json!({
                 "work_weekdays": [1, 2, 3],
-                "changes_from": iso(reference_date() + Duration::days(30)),
+                "changes_from": iso(reference_date() + Days::new(30)),
             }),
         )
         .await;
@@ -3751,8 +3724,8 @@ async fn a_first_target_leaves_the_weeks_before_it_without_one() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let schedules = &app.state.db.work_schedules;
-    let start = reference_date() - Duration::days(400);
-    let iso = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+    let start = reference_date() - Days::new(400);
+    let iso = |date: Date| date.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -3770,8 +3743,8 @@ async fn a_first_target_leaves_the_weeks_before_it_without_one() {
     let user_id = id(&body);
 
     // A week of work as an assistant, handed in and approved.
-    let change = reference_date() - Duration::days(28);
-    let assistant_monday = change - Duration::days(7);
+    let change = reference_date() - Days::new(28);
+    let assistant_monday = change - Days::new(7);
     let assistant = login_change_pw(&app, "promoted@example.com", &temp_pw(&body)).await;
     let (_, categories) = admin.get("/api/v1/categories").await;
     let category_id = categories[0]["id"].as_i64().expect("a work category");
@@ -3808,12 +3781,12 @@ async fn a_first_target_leaves_the_weeks_before_it_without_one() {
         "no target until the promotion"
     );
     assert_eq!(
-        day_target_minutes(&admin, user_id, change - Duration::days(3)).await,
+        day_target_minutes(&admin, user_id, change - Days::new(3)).await,
         0,
         "the weeks before the promotion keep no target"
     );
     assert_eq!(
-        day_target_minutes(&admin, user_id, change + Duration::days(4)).await,
+        day_target_minutes(&admin, user_id, change + Days::new(4)).await,
         360,
         "30 hours over five days from the promotion on"
     );
@@ -3831,7 +3804,7 @@ async fn a_first_target_leaves_the_weeks_before_it_without_one() {
         .get(&format!(
             "/api/v1/reports/flextime?user_id={user_id}&from={}&to={}",
             assistant_monday,
-            change - Duration::days(1)
+            change - Days::new(1)
         ))
         .await;
     assert_eq!(st, StatusCode::OK, "flextime: {ledger}");
@@ -3859,8 +3832,8 @@ async fn a_target_that_ends_is_kept_on_record() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let schedules = &app.state.db.work_schedules;
-    let start = reference_date() - Duration::days(400);
-    let iso = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+    let start = reference_date() - Days::new(400);
+    let iso = |date: Date| date.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(

@@ -5,9 +5,11 @@ use reqwest::StatusCode;
 use serde_json::json;
 
 use crate::common::TestApp;
-use chrono::Datelike;
 
 use crate::helpers::{admin_login, reference_date};
+use zerf::time_calc::ymd;
+use zerf::time_calc::CalendarNumbers;
+use zerf::time_calc::Days;
 
 #[tokio::test]
 async fn start_date_full_workflow() {
@@ -16,29 +18,27 @@ async fn start_date_full_workflow() {
     // process-wide TEST_REFERENCE_DATE env var cannot skew the values we use
     // throughout this long-running test.
     let ref_date = reference_date();
-    let today_str = ref_date.format("%Y-%m-%d").to_string();
-    let yesterday_str = (ref_date - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
+    let today_str = ref_date.strftime("%Y-%m-%d").to_string();
+    let yesterday_str = (ref_date - Days::new(1)).strftime("%Y-%m-%d").to_string();
     // Next Monday ≥8 days out — used as the sick-absence end date.
     let sick_end_str = {
-        let start = ref_date + chrono::Duration::days(7);
-        let wd = start.weekday().num_days_from_monday();
+        let start = ref_date + Days::new(7);
+        let wd = start.weekday().to_monday_zero_offset();
         let monday = if wd == 0 {
             start
         } else {
-            start + chrono::Duration::days((7 - wd) as i64)
+            start + Days::new((7 - wd) as i64)
         };
-        monday.format("%Y-%m-%d").to_string()
+        monday.strftime("%Y-%m-%d").to_string()
     };
-    // Next Monday ≥8 days out as a NaiveDate — used as the flex-carry user's start_date.
+    // Next Monday ≥8 days out as a Date — used as the flex-carry user's start_date.
     let flex_start_day = {
-        let start = ref_date + chrono::Duration::days(7);
-        let wd = start.weekday().num_days_from_monday();
+        let start = ref_date + Days::new(7);
+        let wd = start.weekday().to_monday_zero_offset();
         if wd == 0 {
             start
         } else {
-            start + chrono::Duration::days((7 - wd) as i64)
+            start + Days::new((7 - wd) as i64)
         }
     };
 
@@ -142,7 +142,7 @@ async fn start_date_full_workflow() {
     // current month (if any), not months before it, and the cumulative balance
     // must be non-positive only by at most one day's target.
     {
-        let year = ref_date.format("%Y").to_string();
+        let year = ref_date.strftime("%Y").to_string();
         let (st, body) = admin
             .get(&format!("/api/v1/reports/overtime?year={year}"))
             .await;
@@ -150,7 +150,7 @@ async fn start_date_full_workflow() {
 
         let rows = body["rows"].as_array().expect("overtime rows array");
         // Admin was seeded with the reference date. Only the current month (or none) should appear.
-        let current_month = ref_date.format("%Y-%m").to_string();
+        let current_month = ref_date.strftime("%Y-%m").to_string();
         for row in rows {
             let month = row["month"].as_str().unwrap();
             assert!(
@@ -171,10 +171,8 @@ async fn start_date_full_workflow() {
 
     // -- Overtime start balance carries into later years --
     {
-        let current_year: i32 = ref_date.year();
-        let start_date = chrono::NaiveDate::from_ymd_opt(current_year - 1, 1, 1)
-            .unwrap()
-            .to_string();
+        let current_year: i32 = ref_date.year_number();
+        let start_date = ymd(current_year - 1, 1, 1).unwrap().to_string();
         let (st, body) = admin
             .post(
                 "/api/v1/users",
@@ -215,9 +213,9 @@ async fn start_date_full_workflow() {
     // -- Flextime start balance begins on start date --
     {
         // Use flex_start_day (captured at the top, before any await).
-        let start_day_str = flex_start_day.format("%Y-%m-%d").to_string();
-        let day_before_str = (flex_start_day - chrono::Duration::days(1))
-            .format("%Y-%m-%d")
+        let start_day_str = flex_start_day.strftime("%Y-%m-%d").to_string();
+        let day_before_str = (flex_start_day - Days::new(1))
+            .strftime("%Y-%m-%d")
             .to_string();
 
         let (st, body) = admin
@@ -266,10 +264,8 @@ async fn start_date_full_workflow() {
         // Use the top-level ref_date (captured before any await) so that
         // concurrent TEST_REFERENCE_DATE mutations by other parallel tests
         // cannot skew start_date_str and before_start_str against each other.
-        let start_date_str = ref_date.format("%Y-%m-%d").to_string();
-        let before_start_str = (ref_date - chrono::Duration::days(1))
-            .format("%Y-%m-%d")
-            .to_string();
+        let start_date_str = ref_date.strftime("%Y-%m-%d").to_string();
+        let before_start_str = (ref_date - Days::new(1)).strftime("%Y-%m-%d").to_string();
 
         // Create a user with start_date = today
         let (st, body) = admin

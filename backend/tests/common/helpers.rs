@@ -1,8 +1,10 @@
-use chrono::Datelike;
+use jiff::civil::Date;
 use sqlx::{migrate::Migrator, postgres::PgPoolOptions};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use zerf::repository::ToSql;
 use zerf::services::{auth, users};
+use zerf::time_calc::CalendarNumbers;
 use zerf::{db, repository::UserDb};
 
 static TEST_DB_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -72,7 +74,7 @@ pub async fn seed_admin(
         let hash = auth::hash_password(&temp)?;
         let ref_date = reference_date();
         sqlx::query("INSERT INTO users(email,password_hash,first_name,last_name,role,weekly_hours,start_date,must_change_password) VALUES ($1,$2,$3,$4,'admin',39.0,$5,TRUE)")
-            .bind(admin_email.to_lowercase()).bind(hash).bind("Test").bind("Admin").bind(ref_date)
+            .bind(admin_email.to_lowercase()).bind(hash).bind("Test").bind("Admin").bind(ref_date.to_sql())
             .execute(pool).await?;
 
         let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE email=$1")
@@ -93,7 +95,7 @@ pub async fn seed_admin(
         .bind(admin_id)
         .execute(pool)
         .await?;
-        let current_year = ref_date.year();
+        let current_year = ref_date.year_number();
         let vacation_category_id: i64 =
             sqlx::query_scalar("SELECT id FROM absence_categories WHERE slug = 'vacation'")
                 .fetch_one(pool)
@@ -121,11 +123,10 @@ pub async fn seed_admin(
 
 /// Returns the reference date used by all test date helpers.
 /// Reads TEST_REFERENCE_DATE (YYYY-MM-DD) when set, otherwise today.
-pub fn reference_date() -> chrono::NaiveDate {
+pub fn reference_date() -> Date {
     if let Ok(s) = std::env::var("TEST_REFERENCE_DATE") {
-        chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d")
-            .expect("TEST_REFERENCE_DATE must be YYYY-MM-DD")
+        Date::strptime("%Y-%m-%d", &s).expect("TEST_REFERENCE_DATE must be YYYY-MM-DD")
     } else {
-        chrono::Local::now().date_naive()
+        jiff::ZonedDateTime::now().date()
     }
 }

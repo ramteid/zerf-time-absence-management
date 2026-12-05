@@ -1,7 +1,7 @@
 //! End-to-end absence workflow tests running in a single container for efficiency.
 //! All test cases run sequentially within the same app instance.
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use std::collections::HashSet;
 
 use reqwest::StatusCode;
@@ -12,6 +12,8 @@ use crate::helpers::{
     absence_cat, admin_login, bootstrap_team, id, login_change_pw, next_monday, reference_date,
     set_flextime_opening_balance, temp_pw,
 };
+use zerf::repository::ToSql;
+use zerf::time_calc::Days;
 
 fn vacation_balance(balances: &Value) -> &Value {
     balances
@@ -36,7 +38,7 @@ async fn absences_full_workflow() {
     // This allows employees to request an absence they forgot to log time for;
     // the approver then handles the conflict.
     {
-        let work_day = next_monday(-7).format("%Y-%m-%d").to_string();
+        let work_day = next_monday(-7).strftime("%Y-%m-%d").to_string();
         let (st, _) = emp
             .post(
                 "/api/v1/time-entries",
@@ -89,11 +91,11 @@ async fn absences_full_workflow() {
     // -- Absence requires at least one effective workday --
     {
         let next_week_monday = next_monday(7);
-        let saturday = (next_week_monday + chrono::Duration::days(5))
-            .format("%Y-%m-%d")
+        let saturday = (next_week_monday + Days::new(5))
+            .strftime("%Y-%m-%d")
             .to_string();
-        let sunday = (next_week_monday + chrono::Duration::days(6))
-            .format("%Y-%m-%d")
+        let sunday = (next_week_monday + Days::new(6))
+            .strftime("%Y-%m-%d")
             .to_string();
 
         for kind in ["vacation", "sick", "training", "special_leave", "unpaid"] {
@@ -122,12 +124,12 @@ async fn absences_full_workflow() {
         // (e.g. Whit Monday) that would make the single-day absence invalid,
         // and distinct from dates used in other test sections.
         let next_week_monday = next_monday(21);
-        let monday = next_week_monday.format("%Y-%m-%d").to_string();
-        let saturday = (next_week_monday + chrono::Duration::days(5))
-            .format("%Y-%m-%d")
+        let monday = next_week_monday.strftime("%Y-%m-%d").to_string();
+        let saturday = (next_week_monday + Days::new(5))
+            .strftime("%Y-%m-%d")
             .to_string();
-        let sunday = (next_week_monday + chrono::Duration::days(6))
-            .format("%Y-%m-%d")
+        let sunday = (next_week_monday + Days::new(6))
+            .strftime("%Y-%m-%d")
             .to_string();
 
         let (st, body) = emp
@@ -162,8 +164,8 @@ async fn absences_full_workflow() {
         // Use a different workday than the previous block to avoid state bleed
         // from the earlier "logged time" test case.
         // Use next_monday(-14) + 1 day to ensure it's in the past and not a holiday.
-        let conflict_day = (next_monday(-14) + chrono::Duration::days(1))
-            .format("%Y-%m-%d")
+        let conflict_day = (next_monday(-14) + Days::new(1))
+            .strftime("%Y-%m-%d")
             .to_string();
 
         // Create the time entry FIRST — once a requested absence covers this day,
@@ -236,9 +238,9 @@ async fn absences_full_workflow() {
 
     // -- Sick updates cannot backdate and auto-approved sick can be cancelled --
     {
-        let future_start = next_monday(14).format("%Y-%m-%d").to_string();
-        let future_end = (next_monday(14) + chrono::Duration::days(2))
-            .format("%Y-%m-%d")
+        let future_start = next_monday(14).strftime("%Y-%m-%d").to_string();
+        let future_end = (next_monday(14) + Days::new(2))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, body) = emp
             .post(
@@ -250,8 +252,8 @@ async fn absences_full_workflow() {
         let future_sick = id(&body);
         assert_eq!(body["status"], "requested", "future sick stays requested");
 
-        let too_old = (reference_date() - chrono::Duration::days(31))
-            .format("%Y-%m-%d")
+        let too_old = (reference_date() - Days::new(31))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, body) = emp
             .put(
@@ -269,9 +271,9 @@ async fn absences_full_workflow() {
             "error mentions backdate limit: {body}"
         );
 
-        let current_start = next_monday(-21).format("%Y-%m-%d").to_string();
-        let current_end = (next_monday(-21) + chrono::Duration::days(2))
-            .format("%Y-%m-%d")
+        let current_start = next_monday(-21).strftime("%Y-%m-%d").to_string();
+        let current_end = (next_monday(-21) + Days::new(2))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, body) = emp
             .post(
@@ -306,9 +308,9 @@ async fn absences_full_workflow() {
 
     // -- Approved absence cannot be edited but cancellation requires approval --
     {
-        let day_start = next_monday(28).format("%Y-%m-%d").to_string();
-        let day_end = (next_monday(28) + chrono::Duration::days(2))
-            .format("%Y-%m-%d")
+        let day_start = next_monday(28).strftime("%Y-%m-%d").to_string();
+        let day_end = (next_monday(28) + Days::new(2))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, body) = emp
             .post(
@@ -411,7 +413,7 @@ async fn absences_full_workflow() {
         let peer = login_change_pw(&app, "peer@example.com", &peer_pw).await;
         let outsider = login_change_pw(&app, "outsider@example.com", &outsider_pw).await;
 
-        let calendar_day = next_monday(35).format("%Y-%m-%d").to_string();
+        let calendar_day = next_monday(35).strftime("%Y-%m-%d").to_string();
         let month = calendar_day[..7].to_string();
 
         let (st, _) = lead
@@ -527,7 +529,7 @@ async fn absences_full_workflow() {
     // -- scope rule applies regardless of category — sick is just a clear
     // -- example (GDPR Art. 9 health data).
     {
-        let sick_day = next_monday(36).format("%Y-%m-%d").to_string();
+        let sick_day = next_monday(36).strftime("%Y-%m-%d").to_string();
         let sick_month = sick_day[..7].to_string();
         let (st, _) = lead
             .post(
@@ -575,7 +577,7 @@ async fn absences_full_workflow() {
 
     // -- cancellation_pending vacation remains reserved and moves to pending bucket --
     {
-        let target_day = next_monday(42).format("%Y-%m-%d").to_string();
+        let target_day = next_monday(42).strftime("%Y-%m-%d").to_string();
         let year = &target_day[..4];
 
         let (st, balance_before) = emp
@@ -682,8 +684,8 @@ async fn absences_full_workflow() {
 
     // -- Cancellation approval and rejection follow distinct status and balance paths --
     {
-        let approval_day = next_monday(49).format("%Y-%m-%d").to_string();
-        let rejection_day = next_monday(56).format("%Y-%m-%d").to_string();
+        let approval_day = next_monday(49).strftime("%Y-%m-%d").to_string();
+        let rejection_day = next_monday(56).strftime("%Y-%m-%d").to_string();
         let year = &approval_day[..4];
 
         let (st, body) = emp
@@ -787,7 +789,7 @@ async fn absences_full_workflow() {
 
     // -- Admin revoke cancels approved absence and non-admins cannot revoke --
     {
-        let revoke_day = next_monday(63).format("%Y-%m-%d").to_string();
+        let revoke_day = next_monday(63).strftime("%Y-%m-%d").to_string();
 
         let (st, body) = emp
             .post(
@@ -887,7 +889,7 @@ async fn absence_request_fails_when_approver_is_archived() {
 
     // Employee tries to create a vacation absence — must fail because the
     // deactivated lead is filtered out and no valid approver remains.
-    let vac_start = next_monday(7).format("%Y-%m-%d").to_string();
+    let vac_start = next_monday(7).strftime("%Y-%m-%d").to_string();
     let vac_end = vac_start.clone();
     let (st, body) = emp
         .post(
@@ -919,9 +921,9 @@ async fn absences_admin_self_approval_uses_inapp_only_notifications() {
 
     // Create a future vacation for the admin (id=1) so the admin can approve it.
     // Use a Monday ≥ 14 days out to avoid upcoming public holidays.
-    let vac_start = next_monday(14).format("%Y-%m-%d").to_string();
-    let vac_end = (next_monday(14) + chrono::Duration::days(2))
-        .format("%Y-%m-%d")
+    let vac_start = next_monday(14).strftime("%Y-%m-%d").to_string();
+    let vac_end = (next_monday(14) + Days::new(2))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (st, body) = admin
@@ -975,9 +977,9 @@ async fn absences_admin_self_approval_uses_inapp_only_notifications() {
 
     // ── reject path ──────────────────────────────────────────────────────────
     // Create a second vacation and have the admin reject it themselves.
-    let vac2_start = next_monday(21).format("%Y-%m-%d").to_string();
-    let vac2_end = (next_monday(21) + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
+    let vac2_start = next_monday(21).strftime("%Y-%m-%d").to_string();
+    let vac2_end = (next_monday(21) + Days::new(1))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (st, body) = admin
@@ -1004,9 +1006,9 @@ async fn absences_admin_self_approval_uses_inapp_only_notifications() {
     assert_eq!(st, StatusCode::OK, "admin rejects own vacation: {body}");
 
     // ── revoke path: create + approve + revoke ────────────────────────────────
-    let vac3_start = next_monday(28).format("%Y-%m-%d").to_string();
-    let vac3_end = (next_monday(28) + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
+    let vac3_start = next_monday(28).strftime("%Y-%m-%d").to_string();
+    let vac3_end = (next_monday(28) + Days::new(1))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (st, body) = admin
@@ -1061,8 +1063,8 @@ async fn assistant_absence_any_weekday() {
 
     let next_week_monday = next_monday(7);
     let day_after = |offset: i64| {
-        (next_week_monday + chrono::Duration::days(offset))
-            .format("%Y-%m-%d")
+        (next_week_monday + Days::new(offset))
+            .strftime("%Y-%m-%d")
             .to_string()
     };
     let saturday = day_after(5);
@@ -1139,7 +1141,7 @@ async fn flextime_balance_revalidated_at_approval() {
         .await
         .expect("seed flextime balance positive");
 
-    let monday = next_monday(7).format("%Y-%m-%d").to_string();
+    let monday = next_monday(7).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -1194,7 +1196,7 @@ async fn flextime_balance_reserves_past_requests_after_cutoff() {
     let past_monday = next_monday(-21);
     let future_monday = next_monday(7);
     sqlx::query("UPDATE users SET start_date = $1 WHERE id = $2")
-        .bind(past_monday)
+        .bind(past_monday.to_sql())
         .bind(emp_id)
         .execute(&app.state.pool)
         .await
@@ -1203,7 +1205,7 @@ async fn flextime_balance_reserves_past_requests_after_cutoff() {
         .await
         .expect("set flextime test balance");
 
-    let past_date = past_monday.format("%Y-%m-%d").to_string();
+    let past_date = past_monday.strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -1216,7 +1218,7 @@ async fn flextime_balance_reserves_past_requests_after_cutoff() {
         "past flextime request must reserve the available balance: {body}"
     );
 
-    let future_date = future_monday.format("%Y-%m-%d").to_string();
+    let future_date = future_monday.strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -1254,7 +1256,7 @@ async fn flextime_balance_reserves_absences_in_open_weeks_before_the_cutoff() {
     let first_monday = next_monday(-28);
     let second_monday = next_monday(-21);
     sqlx::query("UPDATE users SET start_date = $1 WHERE id = $2")
-        .bind(first_monday)
+        .bind(first_monday.to_sql())
         .bind(emp_id)
         .execute(&app.state.pool)
         .await
@@ -1265,7 +1267,7 @@ async fn flextime_balance_reserves_absences_in_open_weeks_before_the_cutoff() {
          VALUES ($1,$2,'08:00','16:00',$3,'approved',$4,CURRENT_TIMESTAMP)",
     )
     .bind(emp_id)
-    .bind(second_monday)
+    .bind(second_monday.to_sql())
     .bind(cat_id)
     .bind(lead_id)
     .execute(&app.state.pool)
@@ -1276,7 +1278,7 @@ async fn flextime_balance_reserves_absences_in_open_weeks_before_the_cutoff() {
     set_flextime_opening_balance(&app.state.pool, emp_id, 10_000_000)
         .await
         .expect("ample balance");
-    let open_day = first_monday.format("%Y-%m-%d").to_string();
+    let open_day = first_monday.strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -1302,7 +1304,7 @@ async fn flextime_balance_reserves_absences_in_open_weeks_before_the_cutoff() {
     set_flextime_opening_balance(&app.state.pool, emp_id, 2428)
         .await
         .expect("tight balance");
-    let future_day = next_monday(7).format("%Y-%m-%d").to_string();
+    let future_day = next_monday(7).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -1347,7 +1349,7 @@ async fn flextime_balance_charges_every_potential_weekday_for_reduced_schedules(
     let target_per_day_min: i64 = 288;
     let monday = next_monday(7);
     sqlx::query("UPDATE users SET start_date=$1, weekly_hours=24, workdays_per_week=3 WHERE id=$2")
-        .bind(monday)
+        .bind(monday.to_sql())
         .bind(emp_id)
         .execute(&app.state.pool)
         .await
@@ -1358,14 +1360,14 @@ async fn flextime_balance_charges_every_potential_weekday_for_reduced_schedules(
         .await
         .expect("seed reduced-schedule flextime balance");
 
-    let friday = monday + chrono::Duration::days(4);
+    let friday = monday + Days::new(4);
     let (st, body) = emp
         .post(
             "/api/v1/absences",
             &json!({
                 "kind":"flextime_reduction",
-                "start_date": monday.format("%Y-%m-%d").to_string(),
-                "end_date": friday.format("%Y-%m-%d").to_string(),
+                "start_date": monday.strftime("%Y-%m-%d").to_string(),
+                "end_date": friday.strftime("%Y-%m-%d").to_string(),
             }),
         )
         .await;
@@ -1397,8 +1399,8 @@ async fn edit_requested_absence_allowed_when_inactive_category_unchanged() {
         bootstrap_team(&app, &admin, false).await;
     let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
 
-    let day_a = next_monday(30).format("%Y-%m-%d").to_string();
-    let day_b = next_monday(31).format("%Y-%m-%d").to_string();
+    let day_a = next_monday(30).strftime("%Y-%m-%d").to_string();
+    let day_b = next_monday(31).strftime("%Y-%m-%d").to_string();
 
     // Request a training absence (review-required, no balance impact).
     let (st, body) = emp
@@ -1530,7 +1532,7 @@ async fn absence_category_cost_flag_change_blocked_when_in_use() {
     assert_eq!(st, StatusCode::OK, "revert flag");
 
     // Once an employee submits a request in this category, the flag is locked.
-    let training_day = next_monday(20).format("%Y-%m-%d").to_string();
+    let training_day = next_monday(20).strftime("%Y-%m-%d").to_string();
     let (st, _) = emp
         .post(
             "/api/v1/absences",
@@ -1618,8 +1620,8 @@ async fn a_week_off_straddling_today_costs_one_weekly_quota() {
     // The reference date is a Monday, so a Mon-Fri absence starting today is
     // exactly the straddling case: one day taken, four still upcoming.
     let monday = reference_date();
-    let friday = monday + chrono::Duration::days(4);
-    let year = monday.format("%Y").to_string();
+    let friday = monday + Days::new(4);
+    let year = monday.strftime("%Y").to_string();
 
     let (status, body) = admin
         .post(
@@ -1690,7 +1692,7 @@ async fn a_week_off_straddling_today_costs_one_weekly_quota() {
     // The team report splits the same week into taken and planned columns and
     // must reach the same total — it used to count the two sides as separate
     // windows, so a lead saw a different number from the employee.
-    let month = monday.format("%Y-%m").to_string();
+    let month = monday.strftime("%Y-%m").to_string();
     let (status, team) = lead
         .get(&format!("/api/v1/reports/team?month={month}"))
         .await;
@@ -1747,8 +1749,8 @@ async fn a_second_booking_in_one_week_is_priced_by_what_it_adds() {
     // same year makes it their first leave-account year, so there is no
     // carryover and the entitlement below is the whole budget.
     let monday = reference_date();
-    let year = monday.format("%Y").to_string();
-    let year_start = monday.with_ordinal(1).expect("1 January of the same year");
+    let year = monday.strftime("%Y").to_string();
+    let year_start = monday.first_of_year();
 
     let (status, body) = admin
         .post(
@@ -1801,7 +1803,7 @@ async fn a_second_booking_in_one_week_is_priced_by_what_it_adds() {
             &json!({
                 "kind": "vacation",
                 "start_date": monday.to_string(),
-                "end_date": (monday + chrono::Duration::days(1)).to_string(),
+                "end_date": (monday + Days::new(1)).to_string(),
             }),
         )
         .await;
@@ -1820,8 +1822,8 @@ async fn a_second_booking_in_one_week_is_priced_by_what_it_adds() {
             "/api/v1/absences",
             &json!({
                 "kind": "vacation",
-                "start_date": (monday + chrono::Duration::days(2)).to_string(),
-                "end_date": (monday + chrono::Duration::days(3)).to_string(),
+                "start_date": (monday + Days::new(2)).to_string(),
+                "end_date": (monday + Days::new(3)).to_string(),
             }),
         )
         .await;
@@ -1857,7 +1859,7 @@ async fn a_second_booking_in_one_week_is_priced_by_what_it_adds() {
 async fn the_server_reports_what_a_booking_costs_in_leave_days() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
-    let start = reference_date() - chrono::Duration::days(400);
+    let start = reference_date() - Days::new(400);
 
     let (st, body) = admin
         .post(
@@ -1867,7 +1869,7 @@ async fn the_server_reports_what_a_booking_costs_in_leave_days() {
                 "first_name": "Cora", "last_name": "Zaehl",
                 "role": "employee", "weekly_hours": 32.0,
                 "workdays_per_week": 4,
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )
@@ -1883,8 +1885,8 @@ async fn the_server_reports_what_a_booking_costs_in_leave_days() {
         .expect("Tuesday to Friday");
 
     // A quiet week in mid-February, well clear of any public holiday.
-    let monday = reference_date() + chrono::Duration::days(35);
-    let friday = monday + chrono::Duration::days(4);
+    let monday = reference_date() + Days::new(35);
+    let friday = monday + Days::new(4);
 
     // The dialog's preview, for the whole calendar week and for the Monday.
     let (st, body) = employee
@@ -1954,7 +1956,7 @@ async fn the_server_reports_what_a_booking_costs_in_leave_days() {
 async fn two_bookings_in_one_week_add_up_to_that_week() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
-    let start = reference_date() - chrono::Duration::days(400);
+    let start = reference_date() - Days::new(400);
 
     let (st, body) = admin
         .post(
@@ -1964,7 +1966,7 @@ async fn two_bookings_in_one_week_add_up_to_that_week() {
                 "first_name": "Sam", "last_name": "Teilt",
                 "role": "employee", "weekly_hours": 32.0,
                 "work_weekdays": [2, 3, 4, 5],
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )
@@ -1974,10 +1976,10 @@ async fn two_bookings_in_one_week_add_up_to_that_week() {
 
     // A quiet week in mid-February, well clear of any public holiday. The
     // request runs from the Monday, which this contract does not work.
-    let monday = reference_date() + chrono::Duration::days(35);
-    let wednesday = monday + chrono::Duration::days(2);
-    let thursday = monday + chrono::Duration::days(3);
-    let friday = monday + chrono::Duration::days(4);
+    let monday = reference_date() + Days::new(35);
+    let wednesday = monday + Days::new(2);
+    let thursday = monday + Days::new(3);
+    let friday = monday + Days::new(4);
 
     for (from, to) in [(monday, wednesday), (thursday, friday)] {
         let (st, body) = employee
@@ -1997,7 +1999,7 @@ async fn two_bookings_in_one_week_add_up_to_that_week() {
         .get(&format!("/api/v1/absences?year={}", monday.year()))
         .await;
     assert_eq!(st, StatusCode::OK, "list: {list}");
-    let days_for = |from: NaiveDate| {
+    let days_for = |from: Date| {
         list.as_array()
             .expect("a list")
             .iter()

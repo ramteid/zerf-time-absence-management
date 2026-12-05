@@ -5,8 +5,10 @@ use serde_json::json;
 
 use crate::common::TestApp;
 use crate::helpers::{admin_login, login_change_pw, reference_date, temp_pw, today};
+use jiff::Timestamp;
 use zerf::middleware::auth::hash_token;
 use zerf::services::auth::hash_password;
+use zerf::time_calc::Days;
 
 #[tokio::test]
 async fn auth_full_workflow() {
@@ -453,7 +455,7 @@ async fn forgot_password_rate_limit_and_generic_responses() {
     let reset_attempts = zerf::repository::SessionDb::new(app.state.pool.clone())
         .count_reset_attempts(
             "reset:admin@example.com",
-            chrono::Utc::now() - chrono::Duration::minutes(15),
+            Timestamp::now() - jiff::SignedDuration::from_mins(15),
         )
         .await;
     assert_eq!(reset_attempts, 3, "rate limiter stores at most 3 attempts");
@@ -787,7 +789,7 @@ async fn insert_reset_token(app: &TestApp, user_id: i64, token: &str, interval: 
 async fn auth_me_names_the_weekdays_the_contract_works() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
-    let start = reference_date() - chrono::Duration::days(200);
+    let start = reference_date() - Days::new(200);
 
     let (st, body) = admin
         .post(
@@ -797,7 +799,7 @@ async fn auth_me_names_the_weekdays_the_contract_works() {
                 "first_name": "Nora", "last_name": "Namen",
                 "role": "employee", "weekly_hours": 32.0,
                 "work_weekdays": [2, 3, 4, 5],
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )

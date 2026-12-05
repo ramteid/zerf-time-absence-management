@@ -6,26 +6,27 @@ use crate::services::absences::{
     reject_cancellation_absence, repo_absence_to_service, require_tracks_time, revoke_absence,
     update_absence, Absence, LeaveBalance, NewAbsence,
 };
+use crate::time_calc::ymd;
 use crate::AppState;
 use axum::{
     extract::{Path, Query, State},
     Json,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub struct YearQuery {
     pub year: Option<i32>,
     /// An explicit window, used instead of `year` when both ends are given.
-    pub from: Option<NaiveDate>,
-    pub to: Option<NaiveDate>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
 }
 
 #[derive(Deserialize)]
 pub struct AllQuery {
-    pub from: Option<NaiveDate>,
-    pub to: Option<NaiveDate>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
     pub status: Option<String>,
 }
 
@@ -46,15 +47,15 @@ pub struct RejectBody {
 
 #[derive(Deserialize)]
 pub struct WorkdayPreviewQuery {
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    pub start_date: Date,
+    pub end_date: Date,
 }
 
 #[derive(Deserialize)]
 pub struct MedicalCertificatePreviewQuery {
     pub category_id: i64,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    pub start_date: Date,
+    pub end_date: Date,
     /// The absence being edited, if any, so it isn't counted twice against
     /// its own hypothetical replacement range.
     pub exclude_absence_id: Option<i64>,
@@ -77,7 +78,7 @@ pub async fn list(
                     "from must not be after to.".into(),
                 ));
             }
-            if (to - from).num_days() > 365 {
+            if (to - from).get_days() > 365 {
                 return Err(crate::error::AppError::BadRequest(
                     "Date range must not exceed 366 days.".into(),
                 ));
@@ -90,9 +91,9 @@ pub async fn list(
                 None => crate::services::settings::app_current_year(&app_state.pool).await,
             };
             (
-                chrono::NaiveDate::from_ymd_opt(year, 1, 1)
+                ymd(year, 1, 1)
                     .ok_or_else(|| crate::error::AppError::BadRequest("Invalid year.".into()))?,
-                chrono::NaiveDate::from_ymd_opt(year, 12, 31)
+                ymd(year, 12, 31)
                     .ok_or_else(|| crate::error::AppError::BadRequest("Invalid year.".into()))?,
             )
         }
@@ -129,7 +130,7 @@ pub async fn list_all(
         // of 366 days means a difference of 365. Keeping the two in lockstep
         // stops one section of the Reports page from loading while another
         // rejects the very same period.
-        if (to - from).num_days() > 365 {
+        if (to - from).get_days() > 365 {
             return Err(crate::error::AppError::BadRequest(
                 "Date range must not exceed 366 days.".into(),
             ));
@@ -187,7 +188,7 @@ pub async fn calendar(
     requester: User,
     Query(query): Query<MonthQuery>,
 ) -> AppResult<Json<Vec<serde_json::Value>>> {
-    use chrono::Duration;
+    use crate::time_calc::Days;
     let (year_str, month_str) = query
         .month
         .split_once('-')
@@ -198,19 +199,19 @@ pub async fn calendar(
     let month: u32 = month_str
         .parse()
         .map_err(|_| crate::error::AppError::BadRequest("Invalid month".into()))?;
-    let from = NaiveDate::from_ymd_opt(year, month, 1)
+    let from = ymd(year, month, 1)
         .ok_or_else(|| crate::error::AppError::BadRequest("Invalid date".into()))?;
     let next_month_first = if month == 12 {
         let next_year = year
             .checked_add(1)
             .ok_or_else(|| crate::error::AppError::BadRequest("Invalid date".into()))?;
-        NaiveDate::from_ymd_opt(next_year, 1, 1)
+        ymd(next_year, 1, 1)
             .ok_or_else(|| crate::error::AppError::BadRequest("Invalid date".into()))?
     } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
+        ymd(year, month + 1, 1)
             .ok_or_else(|| crate::error::AppError::BadRequest("Invalid date".into()))?
     };
-    let to = next_month_first - Duration::days(1);
+    let to = next_month_first - Days::new(1);
     let scope_user_ids = app_state
         .db
         .absences
@@ -405,7 +406,7 @@ pub async fn workday_preview(
     }
     // The same bound the range report and the absence listing use, so one part
     // of the page cannot accept a span another rejects.
-    if (query.end_date - query.start_date).num_days() > 365 {
+    if (query.end_date - query.start_date).get_days() > 365 {
         return Err(crate::error::AppError::BadRequest(
             "Date range must not exceed 366 days.".into(),
         ));

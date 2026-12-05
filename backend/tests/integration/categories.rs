@@ -206,7 +206,7 @@ async fn category_per_user_access_workflow() {
     );
 
     // An existing entry created before the category is disabled stays untouched.
-    let work_day = next_monday(-7).format("%Y-%m-%d").to_string();
+    let work_day = next_monday(-7).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/time-entries",
@@ -359,7 +359,7 @@ async fn absence_category_per_user_access_workflow() {
         "disabled absence category must not appear in employee's dropdown"
     );
 
-    let day = next_monday(40).format("%Y-%m-%d").to_string();
+    let day = next_monday(40).strftime("%Y-%m-%d").to_string();
     let (st, _) = emp
         .post(
             "/api/v1/absences",
@@ -573,7 +573,7 @@ async fn leave_account_access_revoke_grant_reconciles_entitlement_and_tile() {
     );
 
     // Book a future absence against the new account, approved by the lead.
-    let future_day = next_monday(60).format("%Y-%m-%d").to_string();
+    let future_day = next_monday(60).strftime("%Y-%m-%d").to_string();
     let future_year = &future_day[..4];
     let (st, body) = emp
         .post(

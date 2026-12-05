@@ -13,9 +13,11 @@
 
 use crate::error::{AppError, AppResult};
 use crate::services::settings;
+use crate::time_calc::{hms, ymd};
 use crate::AppState;
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::civil::Date;
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 use std::future::Future;
 
 /// Invalid/out-of-range dates retry through the same bounded sleep as normal
@@ -35,39 +37,41 @@ pub fn scheduler_sleep_duration(wait: std::time::Duration) -> std::time::Duratio
 /// time, use the first valid minute afterwards (including a skipped date).
 /// The search is bounded even for unusual historical timezone transitions.
 pub fn resolve_local_time(
-    date: NaiveDate,
+    date: Date,
     hour: u32,
     minute: u32,
     second: u32,
-    timezone: Tz,
-) -> Option<DateTime<Tz>> {
-    let start = date.and_hms_opt(hour, minute, second)?;
+    timezone: &TimeZone,
+) -> Option<ZonedDateTime> {
+    let start = date.to_datetime(hms(hour, minute, second)?);
     for minutes in 0..=48 * 60 {
-        let candidate = start.checked_add_signed(chrono::Duration::minutes(minutes))?;
-        if let Some(target) = timezone.from_local_datetime(&candidate).earliest() {
-            return Some(target);
+        let candidate = start.checked_add(SignedDuration::from_mins(minutes)).ok()?;
+        let target = timezone.to_ambiguous_zoned_datetime(candidate);
+        // A time the clocks skip has no instant, so the search moves on to
+        // the next minute. jiff would otherwise shift it by the gap's length,
+        // which is not the first valid minute.
+        if !matches!(target.offset(), AmbiguousOffset::Gap { .. }) {
+            return target.earlier().ok();
         }
     }
     None
 }
 
-pub fn next_monday_at(now: DateTime<Tz>, hour: u32) -> Option<DateTime<Tz>> {
-    let days = (7 - now.weekday().num_days_from_monday()) % 7;
-    let date = now
-        .date_naive()
-        .checked_add_days(chrono::Days::new(days.into()))?;
-    let target = resolve_local_time(date, hour, 0, 0, now.timezone())?;
-    if target > now {
+pub fn next_monday_at(now: &ZonedDateTime, hour: u32) -> Option<ZonedDateTime> {
+    let days = (7 - now.weekday().to_monday_zero_offset()) % 7;
+    let date = now.date().checked_add(Span::new().days(days)).ok()?;
+    let target = resolve_local_time(date, hour, 0, 0, now.time_zone())?;
+    if target > *now {
         Some(target)
     } else {
         resolve_local_time(
-            date.checked_add_days(chrono::Days::new(7))?,
+            date.checked_add(Span::new().days(7)).ok()?,
             hour,
             0,
             0,
-            now.timezone(),
+            now.time_zone(),
         )
-        .filter(|target| *target > now)
+        .filter(|target| target > now)
     }
 }
 
@@ -78,17 +82,17 @@ pub enum CalendarSchedule {
 }
 
 impl CalendarSchedule {
-    fn next(self, now: DateTime<Tz>) -> Option<DateTime<Tz>> {
+    fn next(self, now: &ZonedDateTime) -> Option<ZonedDateTime> {
         match self {
             Self::MondayNoon => next_monday_at(now, 12),
             Self::DailyAfterMidnight => {
-                let date = now.date_naive();
-                let today = resolve_local_time(date, 0, 0, 30, now.timezone())?;
-                if today > now {
+                let date = now.date();
+                let today = resolve_local_time(date, 0, 0, 30, now.time_zone())?;
+                if today > *now {
                     Some(today)
                 } else {
-                    resolve_local_time(date.succ_opt()?, 0, 0, 30, now.timezone())
-                        .filter(|target| *target > now)
+                    resolve_local_time(date.tomorrow().ok()?, 0, 0, 30, now.time_zone())
+                        .filter(|target| target > now)
                 }
             }
         }
@@ -100,8 +104,8 @@ impl CalendarSchedule {
 pub async fn wait_for_calendar_run(
     pool: &crate::db::DatabasePool,
     schedule: CalendarSchedule,
-    last_run: Option<NaiveDate>,
-) -> NaiveDate {
+    last_run: Option<Date>,
+) -> Date {
     let mut timer = CalendarTimer {
         schedule,
         planned: None,
@@ -109,13 +113,14 @@ pub async fn wait_for_calendar_run(
     };
     loop {
         let timezone = settings::load_app_timezone(pool).await;
-        let now = Utc::now().with_timezone(&timezone);
-        if let Some(date) = timer.poll(now) {
+        let now = Timestamp::now().to_zoned_datetime(timezone);
+        if let Some(date) = timer.poll(&now) {
             return date;
         }
         let wait = timer
             .planned
-            .and_then(|(_, target)| (target - now).to_std().ok())
+            .as_ref()
+            .and_then(|(_, target)| std::time::Duration::try_from(target.duration_since(&now)).ok())
             .unwrap_or(FALLBACK_WAIT);
         tokio::time::sleep(scheduler_sleep_duration(wait)).await;
     }
@@ -123,24 +128,30 @@ pub async fn wait_for_calendar_run(
 
 struct CalendarTimer {
     schedule: CalendarSchedule,
-    planned: Option<(Tz, DateTime<Tz>)>,
-    last_run: Option<NaiveDate>,
+    planned: Option<(TimeZone, ZonedDateTime)>,
+    last_run: Option<Date>,
 }
 
 impl CalendarTimer {
-    fn poll(&mut self, now: DateTime<Tz>) -> Option<NaiveDate> {
-        let timezone = now.timezone();
-        if self.planned.is_none_or(|(tz, _)| tz != timezone) {
-            self.planned = self.schedule.next(now).map(|target| (timezone, target));
+    fn poll(&mut self, now: &ZonedDateTime) -> Option<Date> {
+        let timezone = now.time_zone();
+        if self.planned.as_ref().is_none_or(|(tz, _)| tz != timezone) {
+            self.planned = self
+                .schedule
+                .next(now)
+                .map(|target| (timezone.clone(), target));
         }
-        if let Some((_, target)) = self.planned {
-            if target <= now {
-                self.planned = self.schedule.next(now).map(|target| (timezone, target));
-                if self.last_run.is_none_or(|date| target.date_naive() > date) {
+        if let Some((_, target)) = self.planned.clone() {
+            if target <= *now {
+                self.planned = self
+                    .schedule
+                    .next(now)
+                    .map(|target| (timezone.clone(), target));
+                if self.last_run.is_none_or(|date| target.date() > date) {
                     // After a forward jump the task processes today's state,
                     // not every missed day. Remember today to avoid replaying
                     // it if the clock subsequently moves backwards.
-                    self.last_run = Some(now.date_naive());
+                    self.last_run = Some(now.date());
                     return self.last_run;
                 }
             }
@@ -171,9 +182,9 @@ where
 }
 
 /// The `YYYY-MM` period immediately before `today`'s month.
-pub fn previous_period(today: NaiveDate) -> String {
+pub fn previous_period(today: Date) -> String {
     let (year, month) = if today.month() == 1 {
-        (today.year() - 1, 12u32)
+        (today.year() - 1, 12)
     } else {
         (today.year(), today.month() - 1)
     };
@@ -185,7 +196,7 @@ pub fn previous_period(today: NaiveDate) -> String {
 /// Only used for the payroll dashboard tile's transient "show this month"
 /// peek — the scheduled jobs always run against [`previous_period`], since a
 /// month in progress is by definition never final.
-pub fn current_period(today: NaiveDate) -> String {
+pub fn current_period(today: Date) -> String {
     format!("{:04}-{:02}", today.year(), today.month())
 }
 
@@ -236,12 +247,12 @@ pub fn parse_year_month(period: &str) -> AppResult<(i32, u32)> {
 }
 
 /// First and last calendar day of a `YYYY-MM` period.
-pub fn period_bounds(period: &str) -> AppResult<(NaiveDate, NaiveDate)> {
+pub fn period_bounds(period: &str) -> AppResult<(Date, Date)> {
     let (year, month) = parse_year_month(period)?;
-    let from = NaiveDate::from_ymd_opt(year, month, 1)
+    let from = ymd(year, month, 1)
         .ok_or_else(|| AppError::Internal(format!("invalid period {period}")))?;
     let last_day = crate::time_calc::last_day_of_month(year, month);
-    let to = NaiveDate::from_ymd_opt(year, month, last_day)
+    let to = ymd(year, month, last_day)
         .ok_or_else(|| AppError::Internal(format!("invalid period end {period}")))?;
     Ok((from, to))
 }
@@ -310,7 +321,7 @@ pub fn periods_to_backfill(last_queued: &str, target: &str) -> Vec<String> {
 pub async fn queue_periods_through_previous_month<F, Fut>(
     state: &AppState,
     last_period_key: &str,
-    today: NaiveDate,
+    today: Date,
     queue_period: F,
 ) -> AppResult<()>
 where
@@ -344,10 +355,10 @@ where
 /// Before the configured day of month is reached, the just-finished previous
 /// month is still deferred while older, caught-up months are processed;
 /// `None` means "no restriction" (the day of month has been reached).
-pub fn process_through_period(today: NaiveDate, day_of_month: u8) -> AppResult<Option<String>> {
+pub fn process_through_period(today: Date, day_of_month: u8) -> AppResult<Option<String>> {
     // Clamp day_of_month to 1..=28 as documented; 0 never defers, >31 would defer whole month.
     let clamped_day = day_of_month.clamp(1, 28);
-    if today.day() >= u32::from(clamped_day) {
+    if i64::from(today.day()) >= i64::from(clamped_day) {
         return Ok(None);
     }
     Ok(Some(period_before(&previous_period(today))?))
@@ -365,42 +376,76 @@ pub fn period_is_deferred(period: &str, process_through: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Timelike;
-    use chrono_tz::Europe::Berlin;
+    use jiff::civil::Weekday;
+    use jiff::tz::AmbiguousZonedDateTime;
+
+    fn berlin() -> TimeZone {
+        crate::time_calc::berlin()
+    }
+
+    fn zone(name: &str) -> TimeZone {
+        TimeZone::get(name).unwrap()
+    }
+
+    /// The wall-clock time `year-month-day hour:minute:second` in `tz`,
+    /// before a gap or an overlap is resolved.
+    fn wall_clock(
+        tz: &TimeZone,
+        (year, month, day): (i32, u32, u32),
+        (hour, minute, second): (u32, u32, u32),
+    ) -> AmbiguousZonedDateTime {
+        tz.to_ambiguous_zoned_datetime(
+            date(year, month, day).to_datetime(hms(hour, minute, second).unwrap()),
+        )
+    }
+
+    /// A wall-clock time that occurs exactly once in `tz`.
+    fn local(tz: &TimeZone, day: (i32, u32, u32), time: (u32, u32, u32)) -> ZonedDateTime {
+        wall_clock(tz, day, time).unambiguous().unwrap()
+    }
+
+    fn utc(year: i32, month: u32, day: u32) -> Timestamp {
+        local(&TimeZone::UTC, (year, month, day), (0, 0, 0)).timestamp()
+    }
 
     #[test]
     fn berlin_gap_is_shifted_forward_and_overlap_uses_first_occurrence() {
         let gap = date(2026, 3, 29);
-        assert!(Berlin
-            .with_ymd_and_hms(2026, 3, 29, 2, 30, 0)
-            .single()
-            .is_none());
-        let resolved = resolve_local_time(gap, 2, 30, 0, Berlin).unwrap();
+        assert!(matches!(
+            wall_clock(&berlin(), (2026, 3, 29), (2, 30, 0)).offset(),
+            AmbiguousOffset::Gap { .. }
+        ));
+        let resolved = resolve_local_time(gap, 2, 30, 0, &berlin()).unwrap();
         assert_eq!((resolved.hour(), resolved.minute()), (3, 0));
-        let overlap = Berlin.with_ymd_and_hms(2026, 10, 25, 2, 30, 0);
-        assert_ne!(overlap.earliest(), overlap.latest());
+        let overlap = wall_clock(&berlin(), (2026, 10, 25), (2, 30, 0));
+        assert_ne!(
+            overlap.clone().earlier().unwrap(),
+            overlap.clone().later().unwrap()
+        );
         assert_eq!(
-            resolve_local_time(date(2026, 10, 25), 2, 30, 0, Berlin),
-            overlap.earliest()
+            resolve_local_time(date(2026, 10, 25), 2, 30, 0, &berlin()),
+            Some(overlap.earlier().unwrap())
         );
     }
 
     #[test]
     fn resolver_handles_a_whole_skipped_date_and_invalid_input() {
         let target =
-            resolve_local_time(date(2011, 12, 30), 0, 0, 0, chrono_tz::Pacific::Apia).unwrap();
-        assert_eq!(target.date_naive(), date(2011, 12, 31));
-        assert!(resolve_local_time(date(2026, 1, 1), 24, 0, 0, Berlin).is_none());
-        assert!(resolve_local_time(NaiveDate::MAX, 23, 59, 59, Berlin).is_some());
+            resolve_local_time(date(2011, 12, 30), 0, 0, 0, &zone("Pacific/Apia")).unwrap();
+        assert_eq!(target.date(), date(2011, 12, 31));
+        assert!(resolve_local_time(date(2026, 1, 1), 24, 0, 0, &berlin()).is_none());
+        // Past the last instant jiff can represent there is no deadline,
+        // rather than a panic.
+        assert!(resolve_local_time(Date::MAX, 23, 59, 59, &berlin()).is_none());
     }
 
     #[test]
     fn daily_schedule_has_23_and_25_hour_days() {
         for (month, day, expected_hours) in [(3, 29, 23), (10, 25, 25)] {
-            let now = Berlin.with_ymd_and_hms(2026, month, day, 0, 0, 30).unwrap();
-            let target = CalendarSchedule::DailyAfterMidnight.next(now).unwrap();
-            assert_eq!((target - now).num_hours(), expected_hours);
-            assert_eq!(target.date_naive(), now.date_naive().succ_opt().unwrap());
+            let now = local(&berlin(), (2026, month, day), (0, 0, 30));
+            let target = CalendarSchedule::DailyAfterMidnight.next(&now).unwrap();
+            assert_eq!(target.duration_since(&now).as_hours(), expected_hours);
+            assert_eq!(target.date(), now.date().tomorrow().unwrap());
         }
     }
 
@@ -408,13 +453,11 @@ mod tests {
     fn weekly_schedules_follow_local_time_across_short_and_long_weeks() {
         for (month, day, expected_hours) in [(3, 23, 167), (10, 19, 169)] {
             for hour in [7, 12] {
-                let now = Berlin
-                    .with_ymd_and_hms(2026, month, day, hour, 0, 0)
-                    .unwrap();
-                let target = next_monday_at(now, hour).unwrap();
-                assert_eq!((target - now).num_hours(), expected_hours);
-                assert_eq!(target.hour(), hour);
-                assert_eq!(target.weekday(), chrono::Weekday::Mon);
+                let now = local(&berlin(), (2026, month, day), (hour, 0, 0));
+                let target = next_monday_at(&now, hour).unwrap();
+                assert_eq!(target.duration_since(&now).as_hours(), expected_hours);
+                assert_eq!(i64::from(target.hour()), i64::from(hour));
+                assert_eq!(target.weekday(), Weekday::Monday);
             }
         }
     }
@@ -422,20 +465,20 @@ mod tests {
     #[test]
     fn all_calendar_deadlines_advance_through_both_berlin_transitions() {
         for (month, day) in [(3, 28), (10, 24)] {
-            let start = Utc.with_ymd_and_hms(2026, month, day, 0, 0, 0).unwrap();
+            let start = utc(2026, month, day);
             for minute in 0..3 * 24 * 60 {
-                let now = (start + chrono::Duration::minutes(minute)).with_timezone(&Berlin);
+                let now = (start + SignedDuration::from_mins(minute)).to_zoned_datetime(berlin());
                 for target in [
-                    CalendarSchedule::DailyAfterMidnight.next(now).unwrap(),
-                    next_monday_at(now, 7).unwrap(),
-                    next_monday_at(now, 12).unwrap(),
+                    CalendarSchedule::DailyAfterMidnight.next(&now).unwrap(),
+                    next_monday_at(&now, 7).unwrap(),
+                    next_monday_at(&now, 12).unwrap(),
                 ] {
                     assert!(target > now);
                 }
                 for day in 1..=28 {
                     assert!(
                         !crate::background::submission_reminders::duration_until_next_deadline(
-                            now, day
+                            &now, day
                         )
                         .is_zero()
                     );
@@ -454,17 +497,19 @@ mod tests {
 
     #[test]
     fn daily_timer_does_not_repeat_a_midnight_when_the_clock_moves_backwards() {
-        // Cuba changes its clocks at midnight, so the daily job itself lands
-        // in the repeated hour (Berlin's overlap is later in the night).
-        let tz = chrono_tz::America::Havana;
+        // Cuba changed its clocks at midnight, so the daily job itself lands
+        // in the repeated hour (Berlin's overlap is later in the night). A
+        // past change keeps the test independent of the installed time zone
+        // data: later releases may drop changes that are still to come.
+        let tz = zone("America/Havana");
         let mut timer = timer(CalendarSchedule::DailyAfterMidnight);
-        let before = tz.with_ymd_and_hms(2026, 10, 31, 23, 59, 0).unwrap();
-        assert_eq!(timer.poll(before), None);
-        let overlap = tz.with_ymd_and_hms(2026, 11, 1, 0, 0, 30);
-        let first = overlap.earliest().unwrap();
-        let second = overlap.latest().unwrap();
+        let before = local(&tz, (2024, 11, 2), (23, 59, 0));
+        assert_eq!(timer.poll(&before), None);
+        let overlap = wall_clock(&tz, (2024, 11, 3), (0, 0, 30));
+        let first = overlap.clone().earlier().unwrap();
+        let second = overlap.later().unwrap();
         assert_ne!(first, second);
-        assert_eq!(timer.poll(first), Some(date(2026, 11, 1)));
+        assert_eq!(timer.poll(&first), Some(date(2024, 11, 3)));
         // The service constructs a new waiter after every completed task.
         // Its retained date must also protect against a backwards wall clock.
         let mut timer = CalendarTimer {
@@ -472,12 +517,12 @@ mod tests {
             planned: None,
             last_run: timer.last_run,
         };
-        assert_eq!(timer.poll(before), None);
-        assert_eq!(timer.poll(first), None);
-        assert_eq!(timer.poll(second), None);
+        assert_eq!(timer.poll(&before), None);
+        assert_eq!(timer.poll(&first), None);
+        assert_eq!(timer.poll(&second), None);
         assert_eq!(
-            timer.poll(tz.with_ymd_and_hms(2026, 11, 2, 0, 0, 30).unwrap()),
-            Some(date(2026, 11, 2))
+            timer.poll(&local(&tz, (2024, 11, 4), (0, 0, 30))),
+            Some(date(2024, 11, 4))
         );
     }
 
@@ -488,17 +533,14 @@ mod tests {
             CalendarSchedule::MondayNoon,
         ] {
             let mut timer = timer(schedule);
-            let now = Utc.with_ymd_and_hms(2026, 5, 3, 20, 0, 0).unwrap();
-            assert_eq!(timer.poll(now.with_timezone(&Berlin)), None);
-            let old_target = timer.planned.unwrap().1;
-            let new_now = now.with_timezone(&chrono_tz::America::New_York);
-            assert_eq!(timer.poll(new_now), None);
-            let new_target = timer.planned.unwrap().1;
-            assert_ne!(
-                old_target.with_timezone(&Utc),
-                new_target.with_timezone(&Utc)
-            );
-            assert_eq!(timer.poll(new_target), Some(new_target.date_naive()));
+            let now = utc(2026, 5, 3) + SignedDuration::from_hours(20);
+            assert_eq!(timer.poll(&now.to_zoned_datetime(berlin())), None);
+            let old_target = timer.planned.clone().unwrap().1;
+            let new_now = now.to_zoned_datetime(zone("America/New_York"));
+            assert_eq!(timer.poll(&new_now), None);
+            let new_target = timer.planned.clone().unwrap().1;
+            assert_ne!(old_target.timestamp(), new_target.timestamp());
+            assert_eq!(timer.poll(&new_target), Some(new_target.date()));
         }
     }
 
@@ -506,12 +548,12 @@ mod tests {
     fn a_forward_clock_jump_runs_once_without_replaying_missed_days() {
         let mut timer = timer(CalendarSchedule::DailyAfterMidnight);
         assert_eq!(
-            timer.poll(Berlin.with_ymd_and_hms(2026, 3, 28, 23, 0, 0).unwrap()),
+            timer.poll(&local(&berlin(), (2026, 3, 28), (23, 0, 0))),
             None
         );
-        let later = Berlin.with_ymd_and_hms(2026, 4, 2, 12, 0, 0).unwrap();
-        assert!(timer.poll(later).is_some());
-        assert_eq!(timer.poll(later), None);
+        let later = local(&berlin(), (2026, 4, 2), (12, 0, 0));
+        assert!(timer.poll(&later).is_some());
+        assert_eq!(timer.poll(&later), None);
         assert!(timer.planned.unwrap().1 > later);
     }
 
@@ -532,8 +574,8 @@ mod tests {
         );
     }
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    fn date(year: i32, month: u32, day: u32) -> Date {
+        ymd(year, month, day).unwrap()
     }
 
     #[test]

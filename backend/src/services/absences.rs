@@ -6,8 +6,10 @@ use crate::services::absence_balance::{
     validate_absence_has_workday, validate_auto_approve_end_date, validate_backdating_window,
     validate_flextime_balance, validate_leave_account_balance,
 };
+use crate::time_calc::ymd;
 use crate::AppState;
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize, Serializer};
 
 async fn notification_language(pool: &crate::db::DatabasePool) -> i18n::Language {
@@ -149,9 +151,9 @@ fn json_opt_string(value: &serde_json::Value, key: &str) -> Option<String> {
     value.get(key)?.as_str().map(ToOwned::to_owned)
 }
 
-fn json_opt_date(value: &serde_json::Value, key: &str) -> Option<NaiveDate> {
+fn json_opt_date(value: &serde_json::Value, key: &str) -> Option<Date> {
     let date_str = value.get(key)?.as_str()?;
-    NaiveDate::parse_from_str(date_str, "%Y-%m-%d").ok()
+    Date::strptime("%Y-%m-%d", date_str).ok()
 }
 
 pub fn enrich_absence_with_metadata(
@@ -215,14 +217,14 @@ pub struct Absence {
     /// Replaces the pre-019 boolean pair.
     pub cost_type: String,
     pub auto_approve_past: bool,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    pub start_date: Date,
+    pub end_date: Date,
     pub comment: Option<String>,
     pub status: String,
     pub reviewed_by: Option<i64>,
-    pub reviewed_at: Option<DateTime<Utc>>,
+    pub reviewed_at: Option<Timestamp>,
     pub rejection_reason: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// Leave days this absence costs inside the window it was asked for.
     ///
     /// Filled by the listing endpoints, which know that window; absent where no
@@ -244,8 +246,8 @@ pub struct Absence {
     /// category has since been deactivated (and thus dropped from the
     /// active-only frontend store cache).
     pub previous_category_name: Option<String>,
-    pub previous_start_date: Option<NaiveDate>,
-    pub previous_end_date: Option<NaiveDate>,
+    pub previous_start_date: Option<Date>,
+    pub previous_end_date: Option<Date>,
     pub previous_comment: Option<String>,
 }
 
@@ -271,7 +273,7 @@ pub fn validate_new_absence_shape(input: &NewAbsence) -> AppResult<()> {
             "end_date must be >= start_date.".into(),
         ));
     }
-    if (input.end_date - input.start_date).num_days() > 365 {
+    if (input.end_date - input.start_date).get_days() > 365 {
         return Err(AppError::BadRequest(
             "Absence range exceeds one year.".into(),
         ));
@@ -391,8 +393,8 @@ pub struct NewAbsence {
     pub category_id: Option<i64>,
     #[serde(default)]
     pub kind: Option<String>,
-    pub start_date: NaiveDate,
-    pub end_date: NaiveDate,
+    pub start_date: Date,
+    pub end_date: Date,
     pub comment: Option<String>,
 }
 
@@ -1422,10 +1424,8 @@ pub async fn compute_balances(
         .await?
         .ok_or(AppError::NotFound)?;
     let target_user = crate::services::users::repo_user_to_auth_user(repo_user);
-    let year_from = NaiveDate::from_ymd_opt(year, 1, 1)
-        .ok_or_else(|| AppError::BadRequest("Invalid year.".into()))?;
-    let year_to = NaiveDate::from_ymd_opt(year, 12, 31)
-        .ok_or_else(|| AppError::BadRequest("Invalid year.".into()))?;
+    let year_from = ymd(year, 1, 1).ok_or_else(|| AppError::BadRequest("Invalid year.".into()))?;
+    let year_to = ymd(year, 12, 31).ok_or_else(|| AppError::BadRequest("Invalid year.".into()))?;
     let today = crate::services::settings::app_today(&app_state.pool).await;
     let categories_by_id: std::collections::HashMap<_, _> = app_state
         .db
@@ -1471,7 +1471,7 @@ pub async fn compute_balances(
         // them, so a reduced-hours employee away for one calendar week that
         // happens to straddle today was billed for it twice (see
         // `time_calc::counted_workdays`).
-        let approved_ranges: Vec<(NaiveDate, NaiveDate)> = account_absences
+        let approved_ranges: Vec<(Date, Date)> = account_absences
             .iter()
             .filter(|absence| absence.status == "approved")
             .map(|absence| (absence.start_date, absence.end_date))
@@ -1480,7 +1480,7 @@ pub async fn compute_balances(
         // already limits the statuses to requested, approved and
         // cancellation-pending — the three that reserve budget — so this is the
         // full reserved set.
-        let account_ranges: Vec<(NaiveDate, NaiveDate)> = account_absences
+        let account_ranges: Vec<(Date, Date)> = account_absences
             .iter()
             .map(|absence| (absence.start_date, absence.end_date))
             .collect();
@@ -1592,8 +1592,8 @@ pub async fn compute_balances(
 pub async fn fill_counted_days(
     pool: &crate::db::DatabasePool,
     absences: &mut [Absence],
-    window_start: NaiveDate,
-    window_end: NaiveDate,
+    window_start: Date,
+    window_end: Date,
 ) -> AppResult<()> {
     if absences.is_empty() || window_end < window_start {
         return Ok(());
@@ -1645,7 +1645,7 @@ pub async fn fill_counted_days(
     for ((user_id, _account, _alone), mut indices) in groups {
         let schedule = schedules.get(&user_id).expect("every person was loaded");
         indices.sort_by_key(|index| (absences[*index].start_date, absences[*index].id));
-        let ranges: Vec<(NaiveDate, NaiveDate)> = indices
+        let ranges: Vec<(Date, Date)> = indices
             .iter()
             .map(|index| (absences[*index].start_date, absences[*index].end_date))
             .collect();
@@ -1667,7 +1667,7 @@ pub async fn fill_counted_days(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     // ──────────────────────────────────────────────────────────────────────
     // Helpers
@@ -1683,11 +1683,11 @@ mod tests {
             role: "employee".to_string(),
             weekly_hours: 40.0,
             workdays_per_week: 5,
-            start_date: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            start_date: ymd(2020, 1, 1).unwrap(),
             hire_date: None,
             active: true,
             must_change_password: false,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             allow_reopen_without_approval: false,
             allow_submission_without_approval: false,
             dark_mode: false,
@@ -1714,14 +1714,14 @@ mod tests {
             category_color: "#000000".to_string(),
             cost_type: cost_type.to_string(),
             auto_approve_past,
-            start_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2026, 6, 5).unwrap(),
+            start_date: ymd(2026, 6, 1).unwrap(),
+            end_date: ymd(2026, 6, 5).unwrap(),
             comment: None,
             status: status.to_string(),
             reviewed_by: None,
             reviewed_at: None,
             rejection_reason: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             days: None,
             review_type: None,
             previous_kind: None,
@@ -1742,8 +1742,8 @@ mod tests {
         let input = NewAbsence {
             category_id: Some(1),
             kind: None,
-            start_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2026, 6, 5).unwrap(),
+            start_date: ymd(2026, 6, 1).unwrap(),
+            end_date: ymd(2026, 6, 5).unwrap(),
             comment: None,
         };
         assert!(validate_new_absence_shape(&input).is_ok());
@@ -1755,8 +1755,8 @@ mod tests {
         let input = NewAbsence {
             category_id: Some(1),
             kind: None,
-            start_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2026, 6, 5).unwrap(),
+            start_date: ymd(2026, 6, 1).unwrap(),
+            end_date: ymd(2026, 6, 5).unwrap(),
             comment: Some("x".repeat(2001)),
         };
         assert!(matches!(
@@ -1771,8 +1771,8 @@ mod tests {
         let input = NewAbsence {
             category_id: Some(1),
             kind: None,
-            start_date: NaiveDate::from_ymd_opt(2026, 6, 10).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+            start_date: ymd(2026, 6, 10).unwrap(),
+            end_date: ymd(2026, 6, 1).unwrap(),
             comment: None,
         };
         assert!(matches!(
@@ -1787,8 +1787,8 @@ mod tests {
         let input = NewAbsence {
             category_id: Some(1),
             kind: None,
-            start_date: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2027, 1, 3).unwrap(), // 367 days
+            start_date: ymd(2026, 1, 1).unwrap(),
+            end_date: ymd(2027, 1, 3).unwrap(), // 367 days
             comment: None,
         };
         assert!(matches!(
@@ -1859,14 +1859,8 @@ mod tests {
         enrich_absence_with_metadata(&mut absence, &map);
         assert_eq!(absence.review_type.as_deref(), Some("change"));
         assert_eq!(absence.previous_kind.as_deref(), Some("sick"));
-        assert_eq!(
-            absence.previous_start_date,
-            NaiveDate::from_ymd_opt(2026, 5, 1)
-        );
-        assert_eq!(
-            absence.previous_end_date,
-            NaiveDate::from_ymd_opt(2026, 5, 3)
-        );
+        assert_eq!(absence.previous_start_date, ymd(2026, 5, 1));
+        assert_eq!(absence.previous_end_date, ymd(2026, 5, 3));
         assert_eq!(absence.previous_comment.as_deref(), Some("was sick"));
     }
 
@@ -1955,14 +1949,14 @@ mod tests {
             category_color: "#ef4444".to_string(),
             cost_type: "none".to_string(),
             auto_approve_past: true,
-            start_date: NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2026, 3, 5).unwrap(),
+            start_date: ymd(2026, 3, 1).unwrap(),
+            end_date: ymd(2026, 3, 5).unwrap(),
             comment: Some("flu".to_string()),
             status: "approved".to_string(),
             reviewed_by: Some(2),
-            reviewed_at: Some(Utc::now()),
+            reviewed_at: Some(Timestamp::now()),
             rejection_reason: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         let svc = repo_absence_to_service(repo.clone());
         assert_eq!(svc.id, 99);

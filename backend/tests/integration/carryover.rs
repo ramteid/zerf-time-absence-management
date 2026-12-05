@@ -1,9 +1,13 @@
-use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use jiff::civil::Date;
+use jiff::civil::Weekday;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
+use zerf::time_calc::Days;
 
 use crate::common::TestApp;
 use crate::helpers::{admin_login, bootstrap_team, id, login_change_pw, reference_date, temp_pw};
+use zerf::time_calc::ymd;
+use zerf::time_calc::CalendarNumbers;
 
 fn json_f64(value: &Value, key: &str) -> f64 {
     value[key]
@@ -154,11 +158,11 @@ async fn pick_workdays(
     year: i32,
     start_month: u32,
     wanted: usize,
-) -> Vec<NaiveDate> {
+) -> Vec<Date> {
     let (st, holidays_json) = client.get(&format!("/api/v1/holidays?year={year}")).await;
     assert_eq!(st, StatusCode::OK, "load holidays for year {year}");
 
-    let mut holiday_set = std::collections::HashSet::<NaiveDate>::new();
+    let mut holiday_set = std::collections::HashSet::<Date>::new();
     for item in holidays_json
         .as_array()
         .expect("holidays should be an array")
@@ -166,21 +170,20 @@ async fn pick_workdays(
         let date_str = item["holiday_date"]
             .as_str()
             .expect("holiday_date should be string");
-        let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
-            .expect("holiday_date should be ISO date");
+        let date = Date::strptime("%Y-%m-%d", date_str).expect("holiday_date should be ISO date");
         holiday_set.insert(date);
     }
 
     let mut out = Vec::with_capacity(wanted);
-    let mut cursor = NaiveDate::from_ymd_opt(year, start_month, 1).expect("valid month");
-    let year_end = NaiveDate::from_ymd_opt(year, 12, 31).unwrap();
+    let mut cursor = ymd(year, start_month, 1).expect("valid month");
+    let year_end = ymd(year, 12, 31).unwrap();
 
     while cursor <= year_end && out.len() < wanted {
-        let is_weekday = !matches!(cursor.weekday(), Weekday::Sat | Weekday::Sun);
+        let is_weekday = !matches!(cursor.weekday(), Weekday::Saturday | Weekday::Sunday);
         if is_weekday && !holiday_set.contains(&cursor) {
             out.push(cursor);
         }
-        cursor += Duration::days(1);
+        cursor += Days::new(1);
     }
 
     assert_eq!(
@@ -195,7 +198,7 @@ async fn pick_workdays(
 async fn holiday_set_for_year(
     client: &crate::common::TestClient,
     year: i32,
-) -> std::collections::HashSet<NaiveDate> {
+) -> std::collections::HashSet<Date> {
     let (st, holidays_json) = client.get(&format!("/api/v1/holidays?year={year}")).await;
     assert_eq!(st, StatusCode::OK, "load holidays for year {year}");
 
@@ -204,46 +207,46 @@ async fn holiday_set_for_year(
         .expect("holidays should be an array")
         .iter()
         .map(|item| {
-            NaiveDate::parse_from_str(
+            Date::strptime(
+                "%Y-%m-%d",
                 item["holiday_date"]
                     .as_str()
                     .expect("holiday_date should be string"),
-                "%Y-%m-%d",
             )
             .expect("holiday_date should be ISO date")
         })
         .collect()
 }
 
-fn is_workday(date: NaiveDate, holiday_set: &std::collections::HashSet<NaiveDate>) -> bool {
-    !matches!(date.weekday(), Weekday::Sat | Weekday::Sun) && !holiday_set.contains(&date)
+fn is_workday(date: Date, holiday_set: &std::collections::HashSet<Date>) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) && !holiday_set.contains(&date)
 }
 
-async fn last_workday_in_year(client: &crate::common::TestClient, year: i32) -> NaiveDate {
+async fn last_workday_in_year(client: &crate::common::TestClient, year: i32) -> Date {
     let holiday_set = holiday_set_for_year(client, year).await;
-    let mut cursor = NaiveDate::from_ymd_opt(year, 12, 31).expect("valid year-end date");
-    while cursor.year() == year {
+    let mut cursor = ymd(year, 12, 31).expect("valid year-end date");
+    while cursor.year_number() == year {
         if is_workday(cursor, &holiday_set) {
             return cursor;
         }
-        cursor -= Duration::days(1);
+        cursor -= Days::new(1);
     }
     panic!("could not find a workday in year {year}");
 }
 
 async fn nth_workday_from(
     client: &crate::common::TestClient,
-    start_inclusive: NaiveDate,
+    start_inclusive: Date,
     n: usize,
-) -> NaiveDate {
+) -> Date {
     assert!(n > 0, "n must be >= 1");
-    let mut current_year = start_inclusive.year();
+    let mut current_year = start_inclusive.year_number();
     let mut holiday_set = holiday_set_for_year(client, current_year).await;
     let mut cursor = start_inclusive;
     let mut seen = 0usize;
     loop {
-        if cursor.year() != current_year {
-            current_year = cursor.year();
+        if cursor.year_number() != current_year {
+            current_year = cursor.year_number();
             holiday_set = holiday_set_for_year(client, current_year).await;
         }
         if is_workday(cursor, &holiday_set) {
@@ -252,12 +255,12 @@ async fn nth_workday_from(
                 return cursor;
             }
         }
-        cursor += Duration::days(1);
+        cursor += Days::new(1);
     }
 }
 
-async fn create_vacation(client: &crate::common::TestClient, day: NaiveDate) -> i64 {
-    let date = day.format("%Y-%m-%d").to_string();
+async fn create_vacation(client: &crate::common::TestClient, day: Date) -> i64 {
+    let date = day.strftime("%Y-%m-%d").to_string();
     let (st, body) = client
         .post(
             "/api/v1/absences",
@@ -276,7 +279,7 @@ async fn carryover_policy_edge_cases() {
     let lead = login_change_pw(&app, "lead-r@example.com", &lead_pw).await;
     let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
 
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     let next_year = current_year + 1;
     let vacation_account_id = vacation_leave_account_category_id(&admin).await;
 
@@ -427,7 +430,7 @@ async fn carryover_policy_edge_cases() {
     for day in &nov_workdays[0..2] {
         let _ = create_vacation(&emp, *day).await;
     }
-    let day3 = nov_workdays[2].format("%Y-%m-%d").to_string();
+    let day3 = nov_workdays[2].strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -455,7 +458,7 @@ async fn cross_year_request_enforces_end_year_post_expiry_budget() {
     let (_lead_id, _lead_pw, emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
     let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
 
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     let next_year = current_year + 1;
     let vacation_account_id = vacation_leave_account_category_id(&admin).await;
 
@@ -464,20 +467,15 @@ async fn cross_year_request_enforces_end_year_post_expiry_budget() {
     set_vacation_account_days_current_and_next(&admin, emp_id, vacation_account_id, 90, 2).await;
 
     let start = last_workday_in_year(&emp, current_year).await;
-    let end = nth_workday_from(
-        &emp,
-        NaiveDate::from_ymd_opt(next_year, 4, 1).expect("valid date"),
-        3,
-    )
-    .await;
+    let end = nth_workday_from(&emp, ymd(next_year, 4, 1).expect("valid date"), 3).await;
 
     let (st, body) = emp
         .post(
             "/api/v1/absences",
             &json!({
                 "kind": "vacation",
-                "start_date": start.format("%Y-%m-%d").to_string(),
-                "end_date": end.format("%Y-%m-%d").to_string()
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
+                "end_date": end.strftime("%Y-%m-%d").to_string()
             }),
         )
         .await;
@@ -503,7 +501,7 @@ async fn pre_expiry_days_can_be_requested_after_expiry() {
     let (_lead_id, _lead_pw, emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
     let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
 
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     let prev_year = current_year - 1;
     let vacation_account_id = vacation_leave_account_category_id(&admin).await;
 
@@ -514,7 +512,7 @@ async fn pre_expiry_days_can_be_requested_after_expiry() {
 
     let january_workdays = pick_workdays(&emp, current_year, 1, 2).await;
     for day in january_workdays {
-        let iso = day.format("%Y-%m-%d").to_string();
+        let iso = day.strftime("%Y-%m-%d").to_string();
         let (st, body) = emp
             .post(
                 "/api/v1/absences",
@@ -538,7 +536,7 @@ async fn requested_days_reduce_cross_year_carryover_source() {
     let (_lead_id, _lead_pw, emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
     let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
 
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     let next_year = current_year + 1;
     let vacation_account_id = vacation_leave_account_category_id(&admin).await;
 
@@ -551,7 +549,7 @@ async fn requested_days_reduce_cross_year_carryover_source() {
     // and reduce the carryover source for next year; otherwise a pending
     // current-year request could grant carryover that is already reserved.
     let current_year_requested_day = pick_workdays(&emp, current_year, 6, 1).await[0];
-    let day_iso = current_year_requested_day.format("%Y-%m-%d").to_string();
+    let day_iso = current_year_requested_day.strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -568,19 +566,14 @@ async fn requested_days_reduce_cross_year_carryover_source() {
     // consumes the last remaining current-year day, so no carryover is left to
     // fund the next-year day when next-year entitlement is zero.
     let cross_start = last_workday_in_year(&emp, current_year).await;
-    let cross_end = nth_workday_from(
-        &emp,
-        NaiveDate::from_ymd_opt(next_year, 1, 1).expect("valid date"),
-        1,
-    )
-    .await;
+    let cross_end = nth_workday_from(&emp, ymd(next_year, 1, 1).expect("valid date"), 1).await;
     let (st, body) = emp
         .post(
             "/api/v1/absences",
             &json!({
                 "kind":"vacation",
-                "start_date": cross_start.format("%Y-%m-%d").to_string(),
-                "end_date": cross_end.format("%Y-%m-%d").to_string()
+                "start_date": cross_start.strftime("%Y-%m-%d").to_string(),
+                "end_date": cross_end.strftime("%Y-%m-%d").to_string()
             }),
         )
         .await;
@@ -600,13 +593,13 @@ async fn carryover_expiry_allows_leap_day_and_normalizes_non_leap_years() {
     let (_lead_id, _lead_pw, emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
     let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
 
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     let vacation_account_id = vacation_leave_account_category_id(&admin).await;
     update_carryover_expiry(&admin, vacation_account_id, "02-29").await;
 
     let balance = leave_account_balance(&emp, emp_id, vacation_account_id, current_year).await;
 
-    let expected_expiry = if NaiveDate::from_ymd_opt(current_year, 2, 29).is_some() {
+    let expected_expiry = if ymd(current_year, 2, 29).is_some() {
         format!("{current_year:04}-02-29")
     } else {
         format!("{current_year:04}-02-28")
@@ -632,7 +625,7 @@ async fn hire_date_anchors_proration_independent_of_start_date() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
 
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     let vacation_account_id = vacation_leave_account_category_id(&admin).await;
     // Mid-year Zerf start date: by itself this would halve the entitlement
     // (6 of 12 months remaining from July onward).
@@ -705,7 +698,7 @@ async fn hire_date_does_not_inflate_carryover_with_phantom_pre_start_date_years(
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
 
-    let current_year = reference_date().year();
+    let current_year = reference_date().year_number();
     let next_year = current_year + 1;
     let vacation_account_id = vacation_leave_account_category_id(&admin).await;
     // Mid-year Zerf go-live: carryover into `next_year` must be derived starting

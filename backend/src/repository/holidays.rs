@@ -1,6 +1,9 @@
 use crate::db::DatabasePool;
 use crate::error::{AppError, AppResult};
-use chrono::{Datelike, NaiveDate};
+use crate::repository::ToSql;
+use crate::time_calc::ymd;
+use crate::time_calc::CalendarNumbers;
+use jiff::civil::Date;
 use serde::Serialize;
 use sqlx::FromRow;
 use std::collections::HashSet;
@@ -8,7 +11,8 @@ use std::collections::HashSet;
 #[derive(FromRow, Serialize, Clone)]
 pub struct Holiday {
     pub id: i64,
-    pub holiday_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub holiday_date: Date,
     pub name: String,
     #[sqlx(default)]
     pub local_name: Option<String>,
@@ -36,12 +40,12 @@ fn recurs_in_year(defining_year: i32, end_year: Option<i32>, target_year: i32) -
 /// month/day, different year). Returns `None` when the month/day has no
 /// equivalent in that year (a Feb 29 definition projected onto a non-leap
 /// year simply does not occur that year).
-fn project_occurrence(original: NaiveDate, target_year: i32) -> Option<NaiveDate> {
-    NaiveDate::from_ymd_opt(target_year, original.month(), original.day())
+fn project_occurrence(original: Date, target_year: i32) -> Option<Date> {
+    ymd(target_year, original.month(), original.day())
 }
 
 pub struct PreparedHoliday {
-    pub holiday_date: NaiveDate,
+    pub holiday_date: Date,
     pub name: String,
     pub local_name: String,
     pub year: i32,
@@ -67,8 +71,8 @@ impl HolidayDb {
     }
 
     pub async fn list_for_year(&self, year: i32) -> AppResult<Vec<Holiday>> {
-        let jan1 = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
-        let dec31 = NaiveDate::from_ymd_opt(year, 12, 31).unwrap();
+        let jan1 = ymd(year, 1, 1).unwrap();
+        let dec31 = ymd(year, 12, 31).unwrap();
         self.holidays_in_range(jan1, dec31).await
     }
 
@@ -77,15 +81,15 @@ impl HolidayDb {
     /// visible in this window" — it accounts for recurring manual holidays by
     /// projecting their defining (month, day) onto every year they still
     /// apply to, not just the year they were first added for.
-    async fn holidays_in_range(&self, from: NaiveDate, to: NaiveDate) -> AppResult<Vec<Holiday>> {
+    async fn holidays_in_range(&self, from: Date, to: Date) -> AppResult<Vec<Holiday>> {
         // Non-recurring rows, and — for recurring rows — their own defining
         // occurrence, when its literal date falls in range.
         let literal: Vec<Holiday> = sqlx::query_as(
             "SELECT id, holiday_date, name, local_name, year, is_auto, recurring, recurrence_end_year \
              FROM holidays WHERE holiday_date BETWEEN $1 AND $2",
         )
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?;
 
@@ -108,7 +112,7 @@ impl HolidayDb {
 
         // Manual holidays must shadow auto holidays. Build map with priority: manual > auto, literal manual > projected.
         use std::collections::HashMap;
-        let mut map: HashMap<NaiveDate, Holiday> = HashMap::new();
+        let mut map: HashMap<Date, Holiday> = HashMap::new();
         // First insert manual literals (highest priority for literal).
         for h in literal.iter().filter(|h| !h.is_auto) {
             map.insert(h.holiday_date, h.clone());
@@ -120,7 +124,7 @@ impl HolidayDb {
         // Recurring candidates are manual – they should shadow auto but not literal manual.
         for candidate in &candidates {
             // Recurring definitions are always manual (is_auto never true for recurring).
-            for target_year in from.year()..=to.year() {
+            for target_year in from.year_number()..=to.year_number() {
                 if !recurs_in_year(candidate.year, candidate.recurrence_end_year, target_year) {
                     continue;
                 }
@@ -160,11 +164,7 @@ impl HolidayDb {
     }
 
     /// Fetch all holiday dates in a date range (for workday calculations).
-    pub async fn get_dates_in_range(
-        &self,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<HashSet<NaiveDate>> {
+    pub async fn get_dates_in_range(&self, from: Date, to: Date) -> AppResult<HashSet<Date>> {
         Ok(self
             .holidays_in_range(from, to)
             .await?
@@ -176,9 +176,9 @@ impl HolidayDb {
     /// Fetch holiday date+name+local_name rows in a range (for reports).
     pub async fn get_rows_in_range(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, String, Option<String>)>> {
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, String, Option<String>)>> {
         Ok(self
             .holidays_in_range(from, to)
             .await?
@@ -209,7 +209,7 @@ impl HolidayDb {
 
     pub async fn insert(
         &self,
-        holiday_date: NaiveDate,
+        holiday_date: Date,
         name: &str,
         local_name: &str,
         year: i32,
@@ -220,7 +220,7 @@ impl HolidayDb {
              VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (holiday_date) DO NOTHING",
         )
-        .bind(holiday_date)
+        .bind(holiday_date.to_sql())
         .bind(name)
         .bind(local_name)
         .bind(year)
@@ -232,7 +232,7 @@ impl HolidayDb {
 
     pub async fn create_manual(
         &self,
-        holiday_date: NaiveDate,
+        holiday_date: Date,
         name: &str,
         recurring: bool,
         recurrence_end_year: Option<i32>,
@@ -242,7 +242,7 @@ impl HolidayDb {
             "INSERT INTO holidays(holiday_date, name, year, is_auto, recurring, recurrence_end_year) \
              VALUES ($1,$2,$3, FALSE, $4, $5) RETURNING id",
         )
-        .bind(holiday_date)
+        .bind(holiday_date.to_sql())
         .bind(name)
         .bind(year)
         .bind(recurring)
@@ -290,7 +290,7 @@ impl HolidayDb {
                  VALUES ($1, $2, $3, $4, TRUE) \
                  ON CONFLICT (holiday_date) DO NOTHING",
             )
-            .bind(h.holiday_date)
+            .bind(h.holiday_date.to_sql())
             .bind(&h.name)
             .bind(&h.local_name)
             .bind(h.year)
@@ -331,7 +331,7 @@ impl HolidayDb {
                  VALUES ($1, $2, $3, $4, TRUE) \
                  ON CONFLICT (holiday_date) DO NOTHING",
             )
-            .bind(h.holiday_date)
+            .bind(h.holiday_date.to_sql())
             .bind(&h.name)
             .bind(&h.local_name)
             .bind(h.year)

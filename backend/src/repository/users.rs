@@ -1,7 +1,9 @@
 use crate::db::DatabasePool;
 use crate::error::{AppError, AppResult};
+use crate::repository::{from_sql, ToSql};
 use crate::roles::{can_approve_non_admin_subjects, is_admin_role, ROLE_ASSISTANT};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::{Postgres, QueryBuilder};
 
@@ -13,7 +15,8 @@ pub struct ArchivedUser {
     pub first_name: String,
     pub last_name: String,
     pub role: String,
-    pub archived_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub archived_at: Timestamp,
 }
 
 const USER_GRAPH_LOCK_KEY: i64 = 0x7A_45_52_46_5F_53_54_55_i64;
@@ -32,13 +35,16 @@ pub struct User {
     pub role: String,
     pub weekly_hours: f64,
     pub workdays_per_week: i16,
-    pub start_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub start_date: Date,
     /// Optional employment start date that anchors annual-leave proration.
     /// Falls back to `start_date` when `None`.
-    pub hire_date: Option<NaiveDate>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Date>")]
+    pub hire_date: Option<Date>,
     pub active: bool,
     pub must_change_password: bool,
-    pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created_at: Timestamp,
     pub allow_reopen_without_approval: bool,
     /// When TRUE, this user's submitted weeks are auto-approved (draft ->
     /// approved directly, skipping the 'submitted' stop). No one is notified
@@ -50,7 +56,8 @@ pub struct User {
     pub tracks_time: bool,
     /// Set when the user is archived. Archived users cannot log in and are
     /// excluded from active user lists. Restore clears this field.
-    pub archived_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>")]
+    pub archived_at: Option<Timestamp>,
     /// When TRUE (admin only), this user receives in-app + email notifications
     /// for technical system errors. Default FALSE; forced FALSE for non-admins.
     pub receives_error_notifications: bool,
@@ -83,7 +90,7 @@ pub struct ActiveUserRow {
     pub email: String,
     pub first_name: String,
     pub last_name: String,
-    pub start_date: NaiveDate,
+    pub start_date: Date,
     pub workdays_per_week: i16,
 }
 
@@ -94,7 +101,7 @@ fn active_user_row(
         String,
         String,
         String,
-        NaiveDate,
+        Date,
         i16,
     ),
 ) -> ActiveUserRow {
@@ -390,21 +397,21 @@ impl UserDb {
         .is_some())
     }
 
-    pub async fn earliest_active_start_date(&self) -> AppResult<Option<NaiveDate>> {
-        Ok(
+    pub async fn earliest_active_start_date(&self) -> AppResult<Option<Date>> {
+        Ok(from_sql(
             sqlx::query_scalar("SELECT MIN(start_date) FROM users WHERE active = true")
                 .fetch_one(&self.pool)
                 .await?,
-        )
+        ))
     }
 
-    pub async fn get_start_date(&self, user_id: i64) -> AppResult<NaiveDate> {
-        Ok(
+    pub async fn get_start_date(&self, user_id: i64) -> AppResult<Date> {
+        Ok(from_sql(
             sqlx::query_scalar("SELECT start_date FROM users WHERE id=$1")
                 .bind(user_id)
                 .fetch_one(&self.pool)
                 .await?,
-        )
+        ))
     }
 
     pub async fn check_email_available(
@@ -595,7 +602,7 @@ impl UserDb {
         password_hash: &str,
         first_name: &str,
         last_name: &str,
-        start_date: NaiveDate,
+        start_date: Date,
         tracks_time: bool,
     ) -> AppResult<i64> {
         sqlx::query(
@@ -608,7 +615,7 @@ impl UserDb {
         .bind(password_hash)
         .bind(first_name)
         .bind(last_name)
-        .bind(start_date)
+        .bind(start_date.to_sql())
         .bind(tracks_time)
         .execute(&mut *tx)
         .await?;
@@ -659,8 +666,8 @@ impl UserDb {
         role: &str,
         weekly_hours: f64,
         workdays_per_week: i16,
-        start_date: NaiveDate,
-        hire_date: Option<NaiveDate>,
+        start_date: Date,
+        hire_date: Option<Date>,
         must_change_password: bool,
         tracks_time: bool,
         category_ids: Option<&[i64]>,
@@ -679,8 +686,8 @@ impl UserDb {
         .bind(role)
         .bind(weekly_hours)
         .bind(workdays_per_week)
-        .bind(start_date)
-        .bind(hire_date)
+        .bind(start_date.to_sql())
+        .bind(hire_date.to_sql())
         .bind(must_change_password)
         .bind(tracks_time)
         .fetch_one(&mut *tx)
@@ -744,8 +751,8 @@ impl UserDb {
         role: Option<String>,
         weekly_hours: Option<f64>,
         workdays_per_week: Option<i16>,
-        start_date: Option<NaiveDate>,
-        hire_date: Option<Option<NaiveDate>>,
+        start_date: Option<Date>,
+        hire_date: Option<Option<Date>>,
         allow_reopen_without_approval: Option<bool>,
         allow_submission_without_approval: Option<bool>,
         tracks_time: Option<bool>,
@@ -776,9 +783,9 @@ impl UserDb {
         .bind(role)
         .bind(weekly_hours)
         .bind(workdays_per_week)
-        .bind(start_date)
+        .bind(start_date.to_sql())
         .bind(update_hire_date)
-        .bind(hire_date)
+        .bind(hire_date.to_sql())
         .bind(allow_reopen_without_approval)
         .bind(allow_submission_without_approval)
         .bind(tracks_time)
@@ -1022,7 +1029,7 @@ impl UserDb {
     pub async fn restore_tx(
         tx: &mut sqlx::PgConnection,
         id: i64,
-        new_start_date: Option<NaiveDate>,
+        new_start_date: Option<Date>,
     ) -> AppResult<()> {
         sqlx::query(
             "UPDATE users SET active=TRUE, archived_at=NULL, \
@@ -1030,7 +1037,7 @@ impl UserDb {
              WHERE id=$1",
         )
         .bind(id)
-        .bind(new_start_date)
+        .bind(new_start_date.to_sql())
         .execute(tx)
         .await?;
         Ok(())
@@ -1598,14 +1605,14 @@ impl UserDb {
     // ── Submission reminder helper ─────────────────────────────────────────
 
     pub async fn get_active_non_assistant_users(&self) -> AppResult<Vec<ActiveUserRow>> {
-        let rows = sqlx::query_as::<_, (i64, String, String, String, NaiveDate, i16)>(
+        let rows: Vec<(i64, String, String, String, Date, i16)> = from_sql(sqlx::query_as(
             "SELECT id, email, first_name, last_name, start_date, workdays_per_week FROM users \
              WHERE active = TRUE AND lower(trim(role)) != $1 AND weekly_hours > 0 \
              AND tracks_time = TRUE",
         )
         .bind(ROLE_ASSISTANT)
         .fetch_all(&self.pool)
-        .await?;
+        .await?);
         tracing::debug!(
             target: "zerf::assistant_role",
             selected_user_count = rows.len(),
@@ -1626,14 +1633,14 @@ impl UserDb {
     pub async fn get_active_users_without_submission_obligation(
         &self,
     ) -> AppResult<Vec<ActiveUserRow>> {
-        let rows = sqlx::query_as::<_, (i64, String, String, String, NaiveDate, i16)>(
+        let rows: Vec<(i64, String, String, String, Date, i16)> = from_sql(sqlx::query_as(
             "SELECT id, email, first_name, last_name, start_date, workdays_per_week FROM users \
              WHERE active = TRUE AND tracks_time = TRUE \
              AND (lower(trim(role)) = $1 OR COALESCE(weekly_hours, 0) <= 0)",
         )
         .bind(ROLE_ASSISTANT)
         .fetch_all(&self.pool)
-        .await?;
+        .await?);
         Ok(rows.into_iter().map(active_user_row).collect())
     }
 

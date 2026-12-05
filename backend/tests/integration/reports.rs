@@ -1,12 +1,17 @@
 //! End-to-end reports workflow tests running in a single container for efficiency.
 //! All test cases run sequentially within the same app instance.
 
-use chrono::{Datelike, Duration, NaiveDate};
+use jiff::civil::Date;
 use reqwest::StatusCode;
 use serde_json::json;
+use zerf::time_calc::Days;
 
 use crate::common::{TestApp, TestClient};
 use crate::helpers::*;
+use zerf::repository::ToSql;
+use zerf::time_calc::hms;
+use zerf::time_calc::ymd;
+use zerf::time_calc::CalendarNumbers;
 
 async fn assert_get_forbidden(client: &TestClient, path: &str, label: &str) {
     let (status, _) = client.get(path).await;
@@ -31,14 +36,14 @@ async fn report_export_queue_requeues_past_month_mutations() {
 
     let original_day = next_monday(-75);
     let moved_day = next_monday(-40);
-    let absence_day = original_day + chrono::Duration::days(1);
-    let revoked_absence_day = moved_day + chrono::Duration::days(1);
-    let original_iso = original_day.format("%Y-%m-%d").to_string();
-    let moved_iso = moved_day.format("%Y-%m-%d").to_string();
-    let absence_iso = absence_day.format("%Y-%m-%d").to_string();
-    let revoked_absence_iso = revoked_absence_day.format("%Y-%m-%d").to_string();
-    let original_period = original_day.format("%Y-%m").to_string();
-    let moved_period = moved_day.format("%Y-%m").to_string();
+    let absence_day = original_day + Days::new(1);
+    let revoked_absence_day = moved_day + Days::new(1);
+    let original_iso = original_day.strftime("%Y-%m-%d").to_string();
+    let moved_iso = moved_day.strftime("%Y-%m-%d").to_string();
+    let absence_iso = absence_day.strftime("%Y-%m-%d").to_string();
+    let revoked_absence_iso = revoked_absence_day.strftime("%Y-%m-%d").to_string();
+    let original_period = original_day.strftime("%Y-%m").to_string();
+    let moved_period = moved_day.strftime("%Y-%m").to_string();
     assert_ne!(
         original_period, moved_period,
         "test setup must span two past months"
@@ -349,21 +354,21 @@ async fn report_export_requeue_preserves_period_after_start_date_change() {
     let (_lead_id, _lead_pw, emp_id, _emp_pw, _default_monday, _cat_id) =
         bootstrap_team_with_suffix(&app, &admin, false, "export-pre-start-requeue").await;
     let old_day = next_monday(-75);
-    let old_period = old_day.format("%Y-%m").to_string();
-    let period_start = NaiveDate::from_ymd_opt(old_day.year(), old_day.month(), 1).unwrap();
-    let period_end = NaiveDate::from_ymd_opt(
+    let old_period = old_day.strftime("%Y-%m").to_string();
+    let period_start = ymd(old_day.year(), old_day.month(), 1).unwrap();
+    let period_end = ymd(
         old_day.year(),
         old_day.month(),
-        zerf::time_calc::last_day_of_month(old_day.year(), old_day.month()),
+        zerf::time_calc::last_day_of_month(old_day.year_number(), old_day.month_number()),
     )
     .unwrap();
     sqlx::query("UPDATE users SET start_date=$2 WHERE id=$1")
         .bind(emp_id)
-        .bind(period_start)
+        .bind(period_start.to_sql())
         .execute(&app.state.pool)
         .await
         .expect("set original start date to the start of the exported period");
-    let new_start_date = period_start + chrono::Duration::days(14);
+    let new_start_date = period_start + Days::new(14);
     let (status, _) = admin
         .put(
             &format!("/api/v1/users/{emp_id}"),
@@ -429,11 +434,14 @@ async fn report_export_queue_excludes_tracking_disabled_users_even_with_history(
     let cat_id = categories.as_array().unwrap()[0]["id"].as_i64().unwrap();
 
     let historical_day = next_monday(-75);
-    let period = historical_day.format("%Y-%m").to_string();
-    let month_end = NaiveDate::from_ymd_opt(
+    let period = historical_day.strftime("%Y-%m").to_string();
+    let month_end = ymd(
         historical_day.year(),
         historical_day.month(),
-        zerf::time_calc::last_day_of_month(historical_day.year(), historical_day.month()),
+        zerf::time_calc::last_day_of_month(
+            historical_day.year_number(),
+            historical_day.month_number(),
+        ),
     )
     .expect("valid month end");
 
@@ -460,7 +468,7 @@ async fn report_export_queue_excludes_tracking_disabled_users_even_with_history(
          VALUES ($1, $2, '08:00', '12:00', $3, 'approved', 1, NOW())",
     )
     .bind(admin_id)
-    .bind(historical_day)
+    .bind(historical_day.to_sql())
     .bind(cat_id)
     .execute(&app.state.pool)
     .await
@@ -517,13 +525,16 @@ async fn report_export_holds_tracking_disabled_users_with_unresolved_time_rows()
     let cat_id = categories.as_array().unwrap()[0]["id"].as_i64().unwrap();
 
     let historical_day = next_monday(-75);
-    let period = historical_day.format("%Y-%m").to_string();
-    let month_start = NaiveDate::from_ymd_opt(historical_day.year(), historical_day.month(), 1)
-        .expect("valid month start");
-    let month_end = NaiveDate::from_ymd_opt(
+    let period = historical_day.strftime("%Y-%m").to_string();
+    let month_start =
+        ymd(historical_day.year(), historical_day.month(), 1).expect("valid month start");
+    let month_end = ymd(
         historical_day.year(),
         historical_day.month(),
-        zerf::time_calc::last_day_of_month(historical_day.year(), historical_day.month()),
+        zerf::time_calc::last_day_of_month(
+            historical_day.year_number(),
+            historical_day.month_number(),
+        ),
     )
     .expect("valid month end");
 
@@ -550,7 +561,7 @@ async fn report_export_holds_tracking_disabled_users_with_unresolved_time_rows()
          VALUES ($1, $2, '08:00', '12:00', $3, 'submitted', NOW())",
     )
     .bind(admin_id)
-    .bind(historical_day)
+    .bind(historical_day.to_sql())
     .bind(cat_id)
     .execute(&app.state.pool)
     .await
@@ -567,7 +578,7 @@ async fn report_export_holds_tracking_disabled_users_with_unresolved_time_rows()
     let status_after_disable: String =
         sqlx::query_scalar("SELECT status FROM time_entries WHERE user_id=$1 AND entry_date=$2")
             .bind(admin_id)
-            .bind(historical_day)
+            .bind(historical_day.to_sql())
             .fetch_one(&app.state.pool)
             .await
             .expect("load reverted entry status");
@@ -617,12 +628,12 @@ async fn report_export_gate_waits_for_pending_absence_decision() {
     let day = next_monday(-75);
     sqlx::query("UPDATE users SET weekly_hours=8, workdays_per_week=1, start_date=$2 WHERE id=$1")
         .bind(emp_id)
-        .bind(day)
+        .bind(day.to_sql())
         .execute(&app.state.pool)
         .await
         .expect("set one-day work week from test day");
 
-    let day_iso = day.format("%Y-%m-%d").to_string();
+    let day_iso = day.strftime("%Y-%m-%d").to_string();
     let (status, body) = emp
         .post(
             "/api/v1/time-entries",
@@ -642,9 +653,9 @@ async fn report_export_gate_waits_for_pending_absence_decision() {
         .await;
     assert_eq!(status, StatusCode::OK, "submit entry");
 
-    let mut later_day = day + chrono::Duration::days(7);
+    let mut later_day = day + Days::new(7);
     while later_day.month() == day.month() {
-        let later_iso = later_day.format("%Y-%m-%d").to_string();
+        let later_iso = later_day.strftime("%Y-%m-%d").to_string();
         let (status, body) = emp
             .post(
                 "/api/v1/time-entries",
@@ -666,7 +677,7 @@ async fn report_export_gate_waits_for_pending_absence_decision() {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "submit later entry");
-        later_day += chrono::Duration::days(7);
+        later_day += Days::new(7);
     }
 
     let special_leave = absence_cat(&app.state.pool, "special_leave").await;
@@ -702,7 +713,7 @@ async fn report_export_gate_waits_for_pending_absence_decision() {
         user_facing_ready_while_pending,
         "pending absence must excuse user-facing completeness when entries are blocked"
     );
-    let month = day.format("%Y-%m").to_string();
+    let month = day.strftime("%Y-%m").to_string();
     let (status, team_rows) = admin
         .get(&format!("/api/v1/reports/team?month={month}"))
         .await;
@@ -766,25 +777,25 @@ async fn report_export_gate_ignores_pending_absence_outside_export_month() {
     let (_lead_id, _lead_pw, emp_id, _emp_pw, _default_monday, cat_id) =
         bootstrap_team_with_suffix(&app, &admin, false, "export-adjacent-absence").await;
 
-    let month_start = NaiveDate::from_ymd_opt(2025, 7, 1).unwrap();
-    let month_end = NaiveDate::from_ymd_opt(2025, 7, 31).unwrap();
-    let user_start_date = NaiveDate::from_ymd_opt(2025, 7, 28).unwrap();
+    let month_start = ymd(2025, 7, 1).unwrap();
+    let month_end = ymd(2025, 7, 31).unwrap();
+    let user_start_date = ymd(2025, 7, 28).unwrap();
     sqlx::query("UPDATE users SET weekly_hours=40, workdays_per_week=5, start_date=$2 WHERE id=$1")
         .bind(emp_id)
-        .bind(user_start_date)
+        .bind(user_start_date.to_sql())
         .execute(&app.state.pool)
         .await
         .expect("set user start date to last week of July");
 
     for day in 28..=31 {
-        let entry_date = NaiveDate::from_ymd_opt(2025, 7, day).unwrap();
+        let entry_date = ymd(2025, 7, day).unwrap();
         sqlx::query(
             "INSERT INTO time_entries \
              (user_id, entry_date, start_time, end_time, category_id, status, reviewed_by, reviewed_at) \
              VALUES ($1, $2, '08:00', '16:00', $3, 'approved', 1, NOW())",
         )
         .bind(emp_id)
-        .bind(entry_date)
+        .bind(entry_date.to_sql())
         .bind(cat_id)
         .execute(&app.state.pool)
         .await
@@ -792,14 +803,14 @@ async fn report_export_gate_ignores_pending_absence_outside_export_month() {
     }
 
     let special_leave = absence_cat(&app.state.pool, "special_leave").await;
-    let adjacent_pending_day = NaiveDate::from_ymd_opt(2025, 8, 1).unwrap();
+    let adjacent_pending_day = ymd(2025, 8, 1).unwrap();
     sqlx::query(
         "INSERT INTO absences (user_id, category_id, start_date, end_date, status) \
          VALUES ($1, $2, $3, $3, 'requested')",
     )
     .bind(emp_id)
     .bind(special_leave.id)
-    .bind(adjacent_pending_day)
+    .bind(adjacent_pending_day.to_sql())
     .execute(&app.state.pool)
     .await
     .expect("insert adjacent pending absence");
@@ -911,7 +922,7 @@ async fn reports_full_workflow() {
                  VALUES ($1,$2,'08:00','12:00',$3,'approved',$4,CURRENT_TIMESTAMP)",
             )
             .bind(excluded_user_id)
-            .bind(chrono::NaiveDate::parse_from_str(&monday, "%Y-%m-%d").unwrap())
+            .bind(Date::strptime("%Y-%m-%d", &monday).unwrap().to_sql())
             .bind(cat_id)
             .bind(lead_id)
             .execute(&app.state.pool)
@@ -996,10 +1007,9 @@ async fn reports_full_workflow() {
             .await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "CSV inverted range rejected");
 
-        let too_far = (chrono::NaiveDate::parse_from_str(&monday, "%Y-%m-%d").unwrap()
-            + chrono::Duration::days(367))
-        .format("%Y-%m-%d")
-        .to_string();
+        let too_far = (Date::strptime("%Y-%m-%d", &monday).unwrap() + Days::new(367))
+            .strftime("%Y-%m-%d")
+            .to_string();
         let (st, _) = lead
             .get(&format!(
                 "/api/v1/reports/csv?user_id={}&from={}&to={}",
@@ -1032,10 +1042,9 @@ async fn reports_full_workflow() {
             bootstrap_team_with_suffix(&app, &admin, false, "5").await;
         let lead = login_change_pw(&app, "lead-5@example.com", &lead_pw).await;
         let emp = login_change_pw(&app, "emp-5@example.com", &emp_pw).await;
-        let tuesday = (chrono::NaiveDate::parse_from_str(&monday, "%Y-%m-%d").unwrap()
-            + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
+        let tuesday = (Date::strptime("%Y-%m-%d", &monday).unwrap() + Days::new(1))
+            .strftime("%Y-%m-%d")
+            .to_string();
 
         let (_, categories_body) = admin.get("/api/v1/categories").await;
         let flextime_reduction_category_id =
@@ -1384,7 +1393,7 @@ async fn reports_full_workflow() {
              FROM absence_categories WHERE slug='vacation'",
         )
         .bind(emp_id)
-        .bind(chrono::NaiveDate::parse_from_str(&monday, "%Y-%m-%d").unwrap())
+        .bind(Date::strptime("%Y-%m-%d", &monday).unwrap().to_sql())
         .execute(&app.state.pool)
         .await
         .unwrap();
@@ -1431,7 +1440,7 @@ async fn reports_full_workflow() {
              FROM absence_categories WHERE slug='vacation'",
         )
         .bind(emp_id)
-        .bind(chrono::NaiveDate::parse_from_str(&monday, "%Y-%m-%d").unwrap())
+        .bind(Date::strptime("%Y-%m-%d", &monday).unwrap().to_sql())
         .execute(&app.state.pool)
         .await
         .unwrap();
@@ -1471,15 +1480,15 @@ async fn reports_full_workflow() {
             bootstrap_team_with_suffix(&app, &admin, false, "4").await;
         let lead = login_change_pw(&app, "lead-4@example.com", &lead_pw).await;
         let emp = login_change_pw(&app, "emp-4@example.com", &emp_pw).await;
-        let legacy_date = chrono::NaiveDate::from_ymd_opt(2023, 12, 29).unwrap();
-        let legacy_date_iso = legacy_date.format("%Y-%m-%d").to_string();
+        let legacy_date = ymd(2023, 12, 29).unwrap();
+        let legacy_date_iso = legacy_date.strftime("%Y-%m-%d").to_string();
 
         sqlx::query(
             "INSERT INTO time_entries(user_id, entry_date, start_time, end_time, category_id, status, reviewed_by, reviewed_at) \
              VALUES ($1,$2,$3,$4,$5,'approved',$6,CURRENT_TIMESTAMP)",
         )
         .bind(emp_id)
-        .bind(legacy_date)
+        .bind(legacy_date.to_sql())
         .bind("08:00")
         .bind("12:00")
         .bind(cat_id)
@@ -1599,10 +1608,9 @@ async fn reports_full_workflow() {
             bootstrap_team_with_suffix(&app, &admin, false, "6").await;
         let lead = login_change_pw(&app, "lead-6@example.com", &lead_pw).await;
         let emp = login_change_pw(&app, "emp-6@example.com", &emp_pw).await;
-        let tuesday = (chrono::NaiveDate::parse_from_str(&monday, "%Y-%m-%d").unwrap()
-            + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
+        let tuesday = (Date::strptime("%Y-%m-%d", &monday).unwrap() + Days::new(1))
+            .strftime("%Y-%m-%d")
+            .to_string();
 
         let (st, body) = emp
             .post(
@@ -2207,20 +2215,19 @@ async fn combined_timesheet_pdf_orders_sections_by_role_then_name() {
 async fn book_and_decide_week(
     emp: &TestClient,
     lead: &TestClient,
-    monday: NaiveDate,
+    monday: Date,
     cat_id: i64,
     minutes: i64,
     approve: bool,
 ) {
-    let end_time = (chrono::NaiveTime::from_hms_opt(8, 0, 0).unwrap()
-        + chrono::Duration::minutes(minutes))
-    .format("%H:%M")
-    .to_string();
+    let end_time = (hms(8, 0, 0).unwrap() + jiff::SignedDuration::from_mins(minutes))
+        .strftime("%H:%M")
+        .to_string();
 
     let mut entry_ids = Vec::new();
     for offset in 0..5i64 {
-        let day = (monday + chrono::Duration::days(offset))
-            .format("%Y-%m-%d")
+        let day = (monday + Days::new(offset))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, body) = emp
             .post(
@@ -2290,7 +2297,7 @@ async fn a_rejected_week_behind_the_cutoff_does_not_pull_the_balance_down() {
     let week_b = next_monday(-42);
     let week_c = next_monday(-35);
     sqlx::query("UPDATE users SET start_date=$1 WHERE id=$2")
-        .bind(week_a)
+        .bind(week_a.to_sql())
         .bind(emp_id)
         .execute(&app.state.pool)
         .await
@@ -2308,9 +2315,7 @@ async fn a_rejected_week_behind_the_cutoff_does_not_pull_the_balance_down() {
     // becomes the balance cutoff.
     book_and_decide_week(&emp, &lead, week_c, cat_id, per_day_target, true).await;
 
-    let cutoff_iso = (week_c + chrono::Duration::days(6))
-        .format("%Y-%m-%d")
-        .to_string();
+    let cutoff_iso = (week_c + Days::new(6)).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .get(&format!(
             "/api/v1/reports/flextime?from={cutoff_iso}&to={cutoff_iso}"
@@ -2344,9 +2349,9 @@ async fn report_counts_submitted_weeks_of_the_shown_period() {
 
     create_and_submit_entry(&emp, &monday, cat_id).await;
 
-    let monday_date = NaiveDate::parse_from_str(&monday, "%Y-%m-%d").expect("monday");
-    let wednesday = (monday_date + Duration::days(2))
-        .format("%Y-%m-%d")
+    let monday_date = Date::strptime("%Y-%m-%d", &monday).expect("monday");
+    let wednesday = (monday_date + Days::new(2))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     // A range that starts on the Wednesday of the booked week: one week, in.
@@ -2366,11 +2371,11 @@ async fn report_counts_submitted_weeks_of_the_shown_period() {
     );
 
     // The following week has nothing booked at all, so it is still owed.
-    let next_week_monday = (monday_date + Duration::days(7))
-        .format("%Y-%m-%d")
+    let next_week_monday = (monday_date + Days::new(7))
+        .strftime("%Y-%m-%d")
         .to_string();
-    let next_week_tuesday = (monday_date + Duration::days(8))
-        .format("%Y-%m-%d")
+    let next_week_tuesday = (monday_date + Days::new(8))
+        .strftime("%Y-%m-%d")
         .to_string();
     let (st, report) = emp
         .get(&format!(
@@ -2403,10 +2408,10 @@ async fn the_month_report_asks_for_the_week_being_worked_from_its_friday() {
 
     let today = reference_date();
     assert!(
-        today.weekday().num_days_from_monday() < 4,
+        today.weekday().to_monday_zero_offset() < 4,
         "the reference date must fall before the Friday of its week"
     );
-    let month = today.format("%Y-%m").to_string();
+    let month = today.strftime("%Y-%m").to_string();
     // Starting today leaves exactly one week of this month: the one being worked.
     let (status, body) = admin
         .post(
@@ -2417,7 +2422,7 @@ async fn the_month_report_asks_for_the_week_being_worked_from_its_friday() {
                 "last_name": "Running",
                 "role": "employee",
                 "weekly_hours": 39,
-                "start_date": today.format("%Y-%m-%d").to_string(),
+                "start_date": today.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [lead_id],
             }),
         )
@@ -2446,7 +2451,7 @@ async fn the_month_report_asks_for_the_week_being_worked_from_its_friday() {
     );
 
     let entry_id =
-        create_and_submit_entry(&employee, &today.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&employee, &today.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -2486,13 +2491,11 @@ async fn a_finished_month_is_settled_by_its_own_days() {
 
     let today = reference_date();
     // The month that has just ended, and the week carrying its last day.
-    let this_month_start =
-        NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("first of this month");
-    let last_month_end = this_month_start - Duration::days(1);
-    let last_month = last_month_end.format("%Y-%m").to_string();
+    let this_month_start = ymd(today.year(), today.month(), 1).expect("first of this month");
+    let last_month_end = this_month_start - Days::new(1);
+    let last_month = last_month_end.strftime("%Y-%m").to_string();
     let last_month_start =
-        NaiveDate::from_ymd_opt(last_month_end.year(), last_month_end.month(), 1)
-            .expect("first of last month");
+        ymd(last_month_end.year(), last_month_end.month(), 1).expect("first of last month");
     let final_week_monday = zerf::time_calc::week_monday(last_month_end);
     // Start the employee in the last month's closing week so the earlier weeks
     // are trivially covered and only that week has to be handed in.
@@ -2507,7 +2510,7 @@ async fn a_finished_month_is_settled_by_its_own_days() {
                 "last_name": "Monthedge",
                 "role": "employee",
                 "weekly_hours": 39,
-                "start_date": start_date.format("%Y-%m-%d").to_string(),
+                "start_date": start_date.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [lead_id],
             }),
         )
@@ -2518,7 +2521,7 @@ async fn a_finished_month_is_settled_by_its_own_days() {
     // Hand in and approve the month's last day — that settles its week.
     let entry_id = create_and_submit_entry(
         &employee,
-        &last_month_end.format("%Y-%m-%d").to_string(),
+        &last_month_end.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -2556,7 +2559,7 @@ async fn a_finished_month_is_settled_by_its_own_days() {
         .post(
             "/api/v1/time-entries",
             &json!({
-                "entry_date": this_month_start.format("%Y-%m-%d").to_string(),
+                "entry_date": this_month_start.strftime("%Y-%m-%d").to_string(),
                 "start_time": "08:00", "end_time": "12:00",
                 "category_id": cat_id, "comment": "new month draft"
             }),
@@ -2569,8 +2572,8 @@ async fn a_finished_month_is_settled_by_its_own_days() {
     );
     create_and_submit_entry(
         &employee,
-        &(this_month_start + Duration::days(1))
-            .format("%Y-%m-%d")
+        &(this_month_start + Days::new(1))
+            .strftime("%Y-%m-%d")
             .to_string(),
         cat_id,
     )
@@ -2611,7 +2614,7 @@ async fn a_finished_month_is_settled_by_its_own_days() {
 async fn the_target_follows_the_weekdays_the_contract_works() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
-    let start = reference_date() - Duration::days(400);
+    let start = reference_date() - Days::new(400);
 
     let (st, body) = admin
         .post(
@@ -2621,7 +2624,7 @@ async fn the_target_follows_the_weekdays_the_contract_works() {
                 "first_name": "Tilo", "last_name": "Dienstag",
                 "role": "employee", "weekly_hours": 32.0,
                 "workdays_per_week": 4,
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )
@@ -2639,18 +2642,18 @@ async fn the_target_follows_the_weekdays_the_contract_works() {
 
     // Three quiet weeks in mid-February, well clear of any public holiday.
     // reference_date() is a Monday, so adding whole weeks keeps that.
-    let week_a = reference_date() + Duration::days(35);
-    let week_b = week_a + Duration::days(7);
-    let week_c = week_b + Duration::days(7);
+    let week_a = reference_date() + Days::new(35);
+    let week_b = week_a + Days::new(7);
+    let week_c = week_b + Days::new(7);
 
-    let week_target = |monday: NaiveDate| {
+    let week_target = |monday: Date| {
         let admin = &admin;
         async move {
             let (st, body) = admin
                 .get(&format!(
                     "/api/v1/reports/range?user_id={user_id}&from={}&to={}",
                     monday,
-                    monday + Duration::days(6)
+                    monday + Days::new(6)
                 ))
                 .await;
             assert_eq!(st, StatusCode::OK, "range report: {body}");
@@ -2679,7 +2682,7 @@ async fn the_target_follows_the_weekdays_the_contract_works() {
     );
 
     // A public holiday on a Tuesday, which this contract does work.
-    let tuesday_c = week_c + Duration::days(1);
+    let tuesday_c = week_c + Days::new(1);
     let (st, body) = admin
         .post(
             "/api/v1/holidays",
@@ -2708,7 +2711,7 @@ async fn the_target_follows_the_weekdays_the_contract_works() {
 async fn a_leave_day_costs_one_of_the_contracts_own_working_days() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
-    let start = reference_date() - Duration::days(400);
+    let start = reference_date() - Days::new(400);
 
     let (st, body) = admin
         .post(
@@ -2718,7 +2721,7 @@ async fn a_leave_day_costs_one_of_the_contracts_own_working_days() {
                 "first_name": "Tina", "last_name": "Dienstag",
                 "role": "employee", "weekly_hours": 32.0,
                 "workdays_per_week": 4,
-                "start_date": start.format("%Y-%m-%d").to_string(),
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
             }),
         )
@@ -2733,12 +2736,12 @@ async fn a_leave_day_costs_one_of_the_contracts_own_working_days() {
         .expect("record the real days");
 
     // A quiet week in mid-February, well clear of any public holiday.
-    let monday = reference_date() + Duration::days(35);
-    let tuesday = monday + Duration::days(1);
-    let friday = monday + Duration::days(4);
-    let sunday = monday + Duration::days(6);
+    let monday = reference_date() + Days::new(35);
+    let tuesday = monday + Days::new(1);
+    let friday = monday + Days::new(4);
+    let sunday = monday + Days::new(6);
 
-    let charged = |ranges: Vec<(NaiveDate, NaiveDate)>| {
+    let charged = |ranges: Vec<(Date, Date)>| {
         let pool = app.state.pool.clone();
         async move {
             zerf::services::absence_balance::counted_workdays_for_user(
@@ -2804,14 +2807,12 @@ async fn people_who_start_after_the_month_are_not_in_the_team_report() {
         bootstrap_team_with_suffix(&app, &admin, false, "future-hire").await;
     let lead = login_change_pw(&app, "lead-future-hire@example.com", &lead_pw).await;
 
-    let monday_date = NaiveDate::parse_from_str(&monday, "%Y-%m-%d").expect("monday");
-    let month_start = monday_date.with_day(1).expect("first of month");
-    let next_month_start = (month_start + Duration::days(31))
-        .with_day(1)
-        .expect("first of next month");
-    let month_end = next_month_start - Duration::days(1);
-    let month = month_start.format("%Y-%m").to_string();
-    let next_month = next_month_start.format("%Y-%m").to_string();
+    let monday_date = Date::strptime("%Y-%m-%d", &monday).expect("monday");
+    let month_start = monday_date.first_of_month();
+    let next_month_start = (month_start + Days::new(31)).first_of_month();
+    let month_end = next_month_start - Days::new(1);
+    let month = month_start.strftime("%Y-%m").to_string();
+    let next_month = next_month_start.strftime("%Y-%m").to_string();
 
     let (st, body) = admin
         .post(
@@ -2822,7 +2823,7 @@ async fn people_who_start_after_the_month_are_not_in_the_team_report() {
                 "last_name": "Future",
                 "role": "employee",
                 "weekly_hours": 39,
-                "start_date": next_month_start.format("%Y-%m-%d").to_string(),
+                "start_date": next_month_start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [lead_id]
             }),
         )

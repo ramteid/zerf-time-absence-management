@@ -1,10 +1,10 @@
-use chrono::Duration;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::query_scalar;
 
 use crate::common::TestApp;
 use crate::helpers::{admin_login, login_change_pw, temp_pw};
+use jiff::Timestamp;
 use zerf::repository::AppLogDb;
 
 #[tokio::test]
@@ -42,14 +42,14 @@ async fn logs_endpoint_paginates_newest_first() {
     let admin = admin_login(&app).await;
 
     let db = AppLogDb::new(app.state.pool.clone());
-    let base = chrono::Utc::now();
+    let base = Timestamp::now();
     for i in 0_i64..120_i64 {
         db.insert(
             if i % 2 == 0 { "warn" } else { "error" },
             &format!("message {i}"),
             "zerf::test",
             Some(json!({"index": i.to_string()})),
-            base + Duration::milliseconds(i),
+            base + jiff::SignedDuration::from_millis(i),
         )
         .await
         .expect("insert app log row");
@@ -89,14 +89,14 @@ async fn logs_endpoint_clamps_an_oversized_limit_to_500() {
     let admin = admin_login(&app).await;
 
     let db = AppLogDb::new(app.state.pool.clone());
-    let base = chrono::Utc::now();
+    let base = Timestamp::now();
     for i in 0_i64..510_i64 {
         db.insert(
             "warn",
             &format!("message {i}"),
             "zerf::test",
             None,
-            base + Duration::milliseconds(i),
+            base + jiff::SignedDuration::from_millis(i),
         )
         .await
         .expect("insert app log row");
@@ -124,7 +124,7 @@ async fn app_log_prune_enforces_row_cap_and_age_expiry() {
     let app = TestApp::spawn().await;
 
     let db = AppLogDb::new(app.state.pool.clone());
-    let now = chrono::Utc::now();
+    let now = Timestamp::now();
 
     // One row past the 365-day age limit, then 1010 fresh rows — 11 more than
     // the 1000-row cap allows in total.
@@ -133,7 +133,7 @@ async fn app_log_prune_enforces_row_cap_and_age_expiry() {
         "expired entry",
         "zerf::test",
         None,
-        now - Duration::days(366),
+        now - jiff::SignedDuration::from_hours(24 * 366),
     )
     .await
     .expect("insert expired row");
@@ -143,7 +143,7 @@ async fn app_log_prune_enforces_row_cap_and_age_expiry() {
             &format!("fresh {i}"),
             "zerf::test",
             None,
-            now + Duration::milliseconds(i),
+            now + jiff::SignedDuration::from_millis(i),
         )
         .await
         .expect("insert fresh row");

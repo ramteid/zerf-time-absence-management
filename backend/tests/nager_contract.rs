@@ -12,8 +12,8 @@
 //! ```sh
 //! cargo test --test nager_contract --nocapture
 //! ```
-
-use chrono::Datelike as _;
+use jiff::civil::Date;
+use jiff::Timestamp;
 
 const BASE: &str = "https://date.nager.at/api/v3";
 
@@ -90,7 +90,9 @@ async fn available_countries_required_entries_present() {
 /// Every field the application reads must be present and have the correct type.
 #[tokio::test]
 async fn public_holidays_de_field_types() {
-    let year = chrono::Utc::now().year();
+    let year = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .year();
     let body = get_json(&format!("{BASE}/PublicHolidays/{year}/DE")).await;
     let arr = body
         .as_array()
@@ -103,7 +105,7 @@ async fn public_holidays_de_field_types() {
     for item in arr {
         // date — must be a parseable YYYY-MM-DD string whose year matches the request
         let date_str = item["date"].as_str().expect("date must be a string");
-        let parsed_date = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+        let parsed_date = Date::strptime("%Y-%m-%d", date_str)
             .unwrap_or_else(|_| panic!("date is not a valid YYYY-MM-DD: {date_str}"));
         assert_eq!(
             parsed_date.year(),
@@ -184,7 +186,9 @@ async fn public_holidays_de_all_bundeslaender_codes_present() {
         "DE-RP", "DE-SH", "DE-SL", "DE-SN", "DE-ST", "DE-TH",
     ];
 
-    let year = chrono::Utc::now().year();
+    let year = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .year();
     let body = get_json(&format!("{BASE}/PublicHolidays/{year}/DE")).await;
     let arr = body.as_array().expect("array");
 
@@ -214,7 +218,9 @@ async fn public_holidays_de_all_bundeslaender_codes_present() {
 /// Well-known fixed German public holidays must appear every year.
 #[tokio::test]
 async fn public_holidays_de_fixed_holidays_present() {
-    let year = chrono::Utc::now().year();
+    let year = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .year();
     let body = get_json(&format!("{BASE}/PublicHolidays/{year}/DE")).await;
     let arr = body.as_array().expect("array");
 
@@ -239,7 +245,9 @@ async fn public_holidays_de_fixed_holidays_present() {
 /// `global`, because that is the exact field the production code reads.
 #[tokio::test]
 async fn public_holidays_de_new_years_day_has_null_counties() {
-    let year = chrono::Utc::now().year();
+    let year = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .year();
     let body = get_json(&format!("{BASE}/PublicHolidays/{year}/DE")).await;
     let arr = body.as_array().expect("array");
 
@@ -264,7 +272,9 @@ async fn public_holidays_de_new_years_day_has_null_counties() {
 #[tokio::test]
 async fn public_holidays_all_required_countries_reachable() {
     const REQUIRED: &[&str] = &["AT", "CH", "CZ", "DE", "FR", "GB", "IT", "NL", "PL", "US"];
-    let year = chrono::Utc::now().year();
+    let year = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .year();
 
     for cc in REQUIRED {
         let url = format!("{BASE}/PublicHolidays/{year}/{cc}");

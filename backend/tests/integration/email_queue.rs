@@ -836,7 +836,7 @@ async fn team_with_smtp(app: &TestApp) -> (TestClient, TestClient, TestClient, S
 /// The employee asks for one vacation day: the first Monday `offset_days` or
 /// more after the reference date. Returns the absence id.
 async fn request_vacation(emp: &TestClient, offset_days: i64) -> i64 {
-    let day = next_monday(offset_days).format("%Y-%m-%d").to_string();
+    let day = next_monday(offset_days).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -975,7 +975,7 @@ async fn timesheet_submission_and_decisions_are_answered_by_whoever_acted() {
     assert_eq!(rejected[0].reply_to_name, "Lara Lead");
 
     // Hand in another week and approve it.
-    let other_monday = next_monday(-21).format("%Y-%m-%d").to_string();
+    let other_monday = next_monday(-21).strftime("%Y-%m-%d").to_string();
     let approved_entry = create_and_submit_entry(&emp, &other_monday, cat_id).await;
     let (st, _) = lead
         .post(
@@ -1000,7 +1000,7 @@ async fn reopen_request_and_decisions_are_answered_by_whoever_acted() {
     let (admin, lead, emp, monday_iso, cat_id) = team_with_smtp(&app).await;
 
     // Two approved weeks, one reopen request for each.
-    let other_monday = next_monday(-21).format("%Y-%m-%d").to_string();
+    let other_monday = next_monday(-21).strftime("%Y-%m-%d").to_string();
     let first_entry = create_and_submit_entry(&emp, &monday_iso, cat_id).await;
     let second_entry = create_and_submit_entry(&emp, &other_monday, cat_id).await;
     let (st, _) = lead

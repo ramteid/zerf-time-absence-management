@@ -1,12 +1,13 @@
 use crate::db::DatabasePool;
 use crate::error::AppResult;
-use chrono::{DateTime, Utc};
+use crate::repository::{from_sql, ToSql};
+use jiff::Timestamp;
 
 /// Minimal session info returned by `get_session_info`.
 pub struct SessionInfo {
     pub user_id: i64,
-    pub created_at: DateTime<Utc>,
-    pub last_active_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub last_active_at: Timestamp,
     pub csrf_token: String,
 }
 
@@ -22,13 +23,13 @@ impl SessionDb {
 
     // ── Login rate-limiting ────────────────────────────────────────────────
 
-    pub async fn count_recent_failures(&self, email: &str, since: DateTime<Utc>) -> AppResult<i64> {
+    pub async fn count_recent_failures(&self, email: &str, since: Timestamp) -> AppResult<i64> {
         Ok(sqlx::query_scalar(
             "SELECT COUNT(*) FROM login_attempts \
              WHERE email = $1 AND success = FALSE AND attempted_at > $2",
         )
         .bind(email)
-        .bind(since)
+        .bind(since.to_sql())
         .fetch_one(&self.pool)
         .await?)
     }
@@ -103,13 +104,15 @@ impl SessionDb {
     }
 
     pub async fn get_session_info(&self, token_hash: &str) -> AppResult<Option<SessionInfo>> {
-        let row: Option<(i64, DateTime<Utc>, DateTime<Utc>, String)> = sqlx::query_as(
-            "SELECT user_id, created_at, last_active_at, csrf_token \
+        let row: Option<(i64, Timestamp, Timestamp, String)> = from_sql(
+            sqlx::query_as(
+                "SELECT user_id, created_at, last_active_at, csrf_token \
              FROM sessions WHERE token = $1",
-        )
-        .bind(token_hash)
-        .fetch_optional(&self.pool)
-        .await?;
+            )
+            .bind(token_hash)
+            .fetch_optional(&self.pool)
+            .await?,
+        );
         Ok(row.map(
             |(user_id, created_at, last_active_at, csrf_token)| SessionInfo {
                 user_id,
@@ -199,13 +202,13 @@ impl SessionDb {
 
     // ── Password reset ─────────────────────────────────────────────────────
 
-    pub async fn count_reset_attempts(&self, rate_limit_key: &str, since: DateTime<Utc>) -> i64 {
+    pub async fn count_reset_attempts(&self, rate_limit_key: &str, since: Timestamp) -> i64 {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM login_attempts \
              WHERE email = $1 AND success = FALSE AND attempted_at > $2",
         )
         .bind(rate_limit_key)
-        .bind(since)
+        .bind(since.to_sql())
         .fetch_one(&self.pool)
         .await
         .unwrap_or(0)
@@ -239,7 +242,7 @@ impl SessionDb {
         &self,
         token_hash: &str,
         user_id: i64,
-        expires_at: DateTime<Utc>,
+        expires_at: Timestamp,
     ) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO password_reset_tokens(token_hash, user_id, expires_at) \
@@ -247,7 +250,7 @@ impl SessionDb {
         )
         .bind(token_hash)
         .bind(user_id)
-        .bind(expires_at)
+        .bind(expires_at.to_sql())
         .execute(&self.pool)
         .await?;
         Ok(())

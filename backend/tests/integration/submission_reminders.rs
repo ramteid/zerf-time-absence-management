@@ -1,12 +1,15 @@
 //! End-to-end submission reminder tests running in a single container for efficiency.
 //! All test cases run sequentially within the same app instance.
 
-use chrono::{Datelike, TimeZone};
 use reqwest::StatusCode;
 use serde_json::json;
 
 use crate::common::TestApp;
 use crate::helpers::*;
+use jiff::civil::Date;
+use jiff::ZonedDateTime;
+use zerf::time_calc::ymd;
+use zerf::time_calc::Days;
 
 /// Helper: create a time entry for a past date (draft status by default).
 async fn create_draft_entry(client: &crate::common::TestClient, date: &str, cat_id: i64) -> i64 {
@@ -62,8 +65,8 @@ async fn submission_reminders_full_workflow() {
     {
         let ref_date = reference_date();
         let last_week_monday =
-            ref_date - chrono::Duration::days(ref_date.weekday().num_days_from_monday() as i64 + 7);
-        let start_date = last_week_monday.format("%Y-%m-%d").to_string();
+            ref_date - Days::new(ref_date.weekday().to_monday_zero_offset() as i64 + 7);
+        let start_date = last_week_monday.strftime("%Y-%m-%d").to_string();
 
         let (_, body) = admin.get("/api/v1/categories").await;
         let cat_id = body.as_array().unwrap()[0]["id"].as_i64().unwrap();
@@ -90,8 +93,8 @@ async fn submission_reminders_full_workflow() {
         // Submit entries for all 5 workdays (Mon-Fri) of last week.
         let mut entry_ids = Vec::new();
         for day_offset in 0..5 {
-            let day = (last_week_monday + chrono::Duration::days(day_offset))
-                .format("%Y-%m-%d")
+            let day = (last_week_monday + Days::new(day_offset))
+                .strftime("%Y-%m-%d")
                 .to_string();
             let eid = create_draft_entry(&emp, &day, cat_id).await;
             entry_ids.push(eid);
@@ -224,11 +227,11 @@ async fn submission_reminders_full_workflow() {
     {
         let ref_date = reference_date();
         let last_month_start = if ref_date.month() == 1 {
-            chrono::NaiveDate::from_ymd_opt(ref_date.year() - 1, 12, 1).unwrap()
+            ymd(ref_date.year() - 1, 12, 1).unwrap()
         } else {
-            chrono::NaiveDate::from_ymd_opt(ref_date.year(), ref_date.month() - 1, 1).unwrap()
+            ymd(ref_date.year(), ref_date.month() - 1, 1).unwrap()
         };
-        let start_date = last_month_start.format("%Y-%m-%d").to_string();
+        let start_date = last_month_start.strftime("%Y-%m-%d").to_string();
 
         let (st, body) = admin
             .post(
@@ -269,11 +272,11 @@ async fn submission_reminders_full_workflow() {
     {
         let ref_date = reference_date();
         let last_month_start = if ref_date.month() == 1 {
-            chrono::NaiveDate::from_ymd_opt(ref_date.year() - 1, 12, 1).unwrap()
+            ymd(ref_date.year() - 1, 12, 1).unwrap()
         } else {
-            chrono::NaiveDate::from_ymd_opt(ref_date.year(), ref_date.month() - 1, 1).unwrap()
+            ymd(ref_date.year(), ref_date.month() - 1, 1).unwrap()
         };
-        let start_date = last_month_start.format("%Y-%m-%d").to_string();
+        let start_date = last_month_start.strftime("%Y-%m-%d").to_string();
 
         let (_, categories_body) = admin.get("/api/v1/categories").await;
         let flextime_category_id = category_id_by_name(&categories_body, "Flextime Reduction")
@@ -298,7 +301,7 @@ async fn submission_reminders_full_workflow() {
 
         let emp = login_change_pw(&app, "flextime-reminder@example.com", &emp_pw).await;
 
-        let entry_date = last_month_start.format("%Y-%m-%d").to_string();
+        let entry_date = last_month_start.strftime("%Y-%m-%d").to_string();
         let eid = create_draft_entry(&emp, &entry_date, flextime_category_id).await;
 
         let (st, _) = emp
@@ -490,10 +493,10 @@ async fn submission_reminders_treat_approved_absence_as_covered_week() {
 
     let ref_date = reference_date();
     let last_week_monday =
-        ref_date - chrono::Duration::days(ref_date.weekday().num_days_from_monday() as i64 + 7);
-    let week_start = last_week_monday.format("%Y-%m-%d").to_string();
-    let week_end = (last_week_monday + chrono::Duration::days(4))
-        .format("%Y-%m-%d")
+        ref_date - Days::new(ref_date.weekday().to_monday_zero_offset() as i64 + 7);
+    let week_start = last_week_monday.strftime("%Y-%m-%d").to_string();
+    let week_end = (last_week_monday + Days::new(4))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (st, body) = admin
@@ -561,10 +564,10 @@ async fn submission_reminders_treat_requested_absence_as_covered_week() {
 
     let ref_date = reference_date();
     let last_week_monday =
-        ref_date - chrono::Duration::days(ref_date.weekday().num_days_from_monday() as i64 + 7);
-    let week_start = last_week_monday.format("%Y-%m-%d").to_string();
-    let week_end = (last_week_monday + chrono::Duration::days(4))
-        .format("%Y-%m-%d")
+        ref_date - Days::new(ref_date.weekday().to_monday_zero_offset() as i64 + 7);
+    let week_start = last_week_monday.strftime("%Y-%m-%d").to_string();
+    let week_end = (last_week_monday + Days::new(4))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (st, body) = admin
@@ -624,10 +627,10 @@ async fn submission_reminders_treat_cancellation_pending_absence_as_covered_week
 
     let ref_date = reference_date();
     let last_week_monday =
-        ref_date - chrono::Duration::days(ref_date.weekday().num_days_from_monday() as i64 + 7);
-    let week_start = last_week_monday.format("%Y-%m-%d").to_string();
-    let week_end = (last_week_monday + chrono::Duration::days(4))
-        .format("%Y-%m-%d")
+        ref_date - Days::new(ref_date.weekday().to_monday_zero_offset() as i64 + 7);
+    let week_start = last_week_monday.strftime("%Y-%m-%d").to_string();
+    let week_end = (last_week_monday + Days::new(4))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (st, body) = admin
@@ -744,11 +747,13 @@ async fn month_end_reminders_split_assistants_from_contract_employees() {
 
     // A day in the middle of the finished month, left as a draft by both.
     let ref_date = reference_date();
-    let first_of_month = ref_date.with_day(1).expect("first of month");
-    let in_previous_month = (first_of_month - chrono::Duration::days(1))
-        .with_day(15)
+    let first_of_month = ref_date.first_of_month();
+    let in_previous_month = (first_of_month - Days::new(1))
+        .with()
+        .day(15)
+        .build()
         .expect("15th of the previous month")
-        .format("%Y-%m-%d")
+        .strftime("%Y-%m-%d")
         .to_string();
     for client in [&emp, &assistant] {
         let (status, _) = client
@@ -767,12 +772,9 @@ async fn month_end_reminders_split_assistants_from_contract_employees() {
         assert_eq!(status, StatusCode::OK);
     }
 
-    let first_of_month = chrono_tz::Europe::Berlin
-        .with_ymd_and_hms(ref_date.year(), ref_date.month(), 1, 8, 0, 0)
-        .single()
-        .expect("local time");
-    zerf::background::submission_reminders::run_month_end_check(&app.state, first_of_month).await;
-    zerf::background::submission_reminders::run_month_weeks_reminder(&app.state, first_of_month)
+    let first_of_month = berlin_at(ref_date.first_of_month(), 8);
+    zerf::background::submission_reminders::run_month_end_check(&app.state, &first_of_month).await;
+    zerf::background::submission_reminders::run_month_weeks_reminder(&app.state, &first_of_month)
         .await;
 
     let kinds_of = |body: &serde_json::Value| -> Vec<String> {
@@ -818,8 +820,8 @@ async fn month_end_reminders_split_assistants_from_contract_employees() {
 
     // A second pass on the same day must not nag again — somebody working
     // through their backlog would otherwise be reminded on every wake-up.
-    zerf::background::submission_reminders::run_month_end_check(&app.state, first_of_month).await;
-    zerf::background::submission_reminders::run_month_weeks_reminder(&app.state, first_of_month)
+    zerf::background::submission_reminders::run_month_end_check(&app.state, &first_of_month).await;
+    zerf::background::submission_reminders::run_month_weeks_reminder(&app.state, &first_of_month)
         .await;
     let (status, body) = assistant.get("/api/v1/notifications").await;
     assert_eq!(status, StatusCode::OK);
@@ -847,14 +849,11 @@ async fn the_straddling_week_is_only_asked_for_from_its_friday() {
         bootstrap_team_with_suffix(&app, &admin, false, "straddle").await;
     let emp = login_change_pw(&app, "emp-straddle@example.com", &emp_pw).await;
 
-    let december = (
-        chrono::NaiveDate::from_ymd_opt(2029, 12, 1).unwrap(),
-        chrono::NaiveDate::from_ymd_opt(2029, 12, 31).unwrap(),
-    );
-    let straddling_monday = chrono::NaiveDate::from_ymd_opt(2029, 12, 31).unwrap();
-    let start_date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let december = (ymd(2029, 12, 1).unwrap(), ymd(2029, 12, 31).unwrap());
+    let straddling_monday = ymd(2029, 12, 31).unwrap();
+    let start_date = ymd(2024, 1, 1).unwrap();
     let pool = app.state.pool.clone();
-    let missing_on = move |today: chrono::NaiveDate| {
+    let missing_on = move |today: Date| {
         let pool = pool.clone();
         async move {
             zerf::services::reports::unsubmitted_weeks_in_month(
@@ -865,7 +864,7 @@ async fn the_straddling_week_is_only_asked_for_from_its_friday() {
         }
     };
 
-    let on_the_first = missing_on(chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap()).await;
+    let on_the_first = missing_on(ymd(2030, 1, 1).unwrap()).await;
     assert!(
         !on_the_first.is_empty(),
         "December's own weeks are missing and must be named"
@@ -875,7 +874,7 @@ async fn the_straddling_week_is_only_asked_for_from_its_friday() {
         "the week the employee is still working must not be asked for yet: {on_the_first:?}"
     );
 
-    let on_friday = missing_on(chrono::NaiveDate::from_ymd_opt(2030, 1, 4).unwrap()).await;
+    let on_friday = missing_on(ymd(2030, 1, 4).unwrap()).await;
     assert!(
         on_friday.contains(&straddling_monday),
         "from its Friday the straddling week is due: {on_friday:?}"
@@ -910,7 +909,7 @@ async fn the_straddling_week_is_only_asked_for_from_its_friday() {
         .await;
     assert_eq!(status, StatusCode::OK, "submit it");
 
-    let after_submitting = missing_on(chrono::NaiveDate::from_ymd_opt(2030, 1, 4).unwrap()).await;
+    let after_submitting = missing_on(ymd(2030, 1, 4).unwrap()).await;
     assert!(
         !after_submitting.contains(&straddling_monday),
         "the December part is handed in, so the week is settled: {after_submitting:?}"
@@ -930,8 +929,6 @@ async fn the_straddling_week_is_only_asked_for_from_its_friday() {
 ///    approved it yet — that is no longer the employee's move.
 #[tokio::test]
 async fn reminders_only_chase_what_is_genuinely_missing() {
-    use chrono::TimeZone;
-
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let (lead_id, lead_pw, _emp_id, _emp_pw, _monday, cat_id) =
@@ -998,12 +995,7 @@ async fn reminders_only_chase_what_is_genuinely_missing() {
         assert_eq!(status, StatusCode::OK);
     }
 
-    let at = |day: u32| {
-        chrono_tz::Europe::Berlin
-            .with_ymd_and_hms(2030, 1, day, 8, 0, 0)
-            .single()
-            .expect("local time")
-    };
+    let at = |day: u32| berlin_at(ymd(2030, 1, day).unwrap(), 8);
     let kinds = |body: &serde_json::Value| -> Vec<String> {
         body.as_array()
             .expect("notifications array")
@@ -1012,11 +1004,11 @@ async fn reminders_only_chase_what_is_genuinely_missing() {
             .collect()
     };
     let state = app.state.clone();
-    let run = move |now: chrono::DateTime<chrono_tz::Tz>| {
+    let run = move |now: ZonedDateTime| {
         let state = state.clone();
         async move {
-            zerf::background::submission_reminders::run_month_end_check(&state, now).await;
-            zerf::background::submission_reminders::run_month_weeks_reminder(&state, now).await;
+            zerf::background::submission_reminders::run_month_end_check(&state, &now).await;
+            zerf::background::submission_reminders::run_month_weeks_reminder(&state, &now).await;
         }
     };
 
@@ -1054,10 +1046,8 @@ async fn reminders_only_chase_what_is_genuinely_missing() {
         .iter()
         .find(|item| item["kind"] == "month_weeks_reminder")
         .unwrap_or_else(|| panic!("no week reminder on the Friday: {body}"));
-    let deadline = zerf::i18n::format_date(
-        &zerf::i18n::Language::default(),
-        chrono::NaiveDate::from_ymd_opt(2030, 1, 10).unwrap(),
-    );
+    let deadline =
+        zerf::i18n::format_date(&zerf::i18n::Language::default(), ymd(2030, 1, 10).unwrap());
     assert!(
         reminder["body"]
             .as_str()
@@ -1138,16 +1128,13 @@ async fn deadline_reminder_names_old_bookings_an_assistant_never_handed_in() {
     // pass would never look at any of them. One day per week is enough: a
     // week is handed in and decided as a whole.
     let ref_date = reference_date();
-    let this_monday =
-        ref_date - chrono::Duration::days(ref_date.weekday().num_days_from_monday() as i64);
-    let draft_week = this_monday - chrono::Duration::weeks(12);
-    let rejected_week = this_monday - chrono::Duration::weeks(10);
-    let pending_week = this_monday - chrono::Duration::weeks(8);
+    let this_monday = ref_date - Days::new(ref_date.weekday().to_monday_zero_offset() as i64);
+    let draft_week = this_monday - Days::new(7 * 12);
+    let rejected_week = this_monday - Days::new(7 * 10);
+    let pending_week = this_monday - Days::new(7 * 8);
     let mut booking_ids = Vec::new();
     for week in [draft_week, rejected_week, pending_week] {
-        let tuesday = (week + chrono::Duration::days(1))
-            .format("%Y-%m-%d")
-            .to_string();
+        let tuesday = (week + Days::new(1)).strftime("%Y-%m-%d").to_string();
         let (status, body) = assistant
             .post(
                 "/api/v1/time-entries",
@@ -1217,4 +1204,12 @@ async fn deadline_reminder_names_old_bookings_an_assistant_never_handed_in() {
     );
 
     app.cleanup().await;
+}
+
+/// `hour`:00 on `day`, Europe/Berlin wall-clock time.
+fn berlin_at(day: Date, hour: i8) -> ZonedDateTime {
+    zerf::time_calc::berlin()
+        .to_ambiguous_zoned_datetime(day.at(hour, 0, 0, 0))
+        .unambiguous()
+        .expect("the time occurs exactly once in Europe/Berlin")
 }

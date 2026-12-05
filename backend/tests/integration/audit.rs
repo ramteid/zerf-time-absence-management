@@ -1,10 +1,12 @@
-use chrono::Datelike;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::query;
 
 use crate::common::TestApp;
 use crate::helpers::{admin_login, id, login_change_pw, next_monday, reference_date, temp_pw};
+use jiff::Timestamp;
+use zerf::repository::ToSql;
+use zerf::time_calc::Days;
 
 #[tokio::test]
 async fn audit_log_is_forbidden_for_non_admin_users() {
@@ -123,7 +125,7 @@ async fn audit_log_supports_user_id_filter() {
         .and_then(|row| row["id"].as_i64())
         .expect("at least one category id");
 
-    let monday = next_monday(-14).format("%Y-%m-%d").to_string();
+    let monday = next_monday(-14).strftime("%Y-%m-%d").to_string();
     let (st, _) = employee
         .post(
             "/api/v1/time-entries",
@@ -198,7 +200,7 @@ async fn audit_log_combines_all_filters_with_and_semantics() {
         .and_then(|row| row["id"].as_i64())
         .expect("at least one category id");
 
-    let monday = next_monday(-14).format("%Y-%m-%d").to_string();
+    let monday = next_monday(-14).strftime("%Y-%m-%d").to_string();
     let (st, body) = employee
         .post(
             "/api/v1/time-entries",
@@ -458,8 +460,8 @@ async fn audit_log_records_one_row_per_submitted_and_approved_week() {
     let week_monday = next_monday(-14);
     let mut entry_ids = Vec::new();
     for day_offset in 0..3 {
-        let entry_date = (week_monday + chrono::Duration::days(day_offset))
-            .format("%Y-%m-%d")
+        let entry_date = (week_monday + Days::new(day_offset))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, body) = employee
             .post(
@@ -506,7 +508,7 @@ async fn audit_log_records_one_row_per_submitted_and_approved_week() {
         "one row for the submitted week and one for the approved week"
     );
 
-    let expected_week = week_monday.format("%Y-%m-%d").to_string();
+    let expected_week = week_monday.strftime("%Y-%m-%d").to_string();
     for row in rows {
         assert_eq!(
             row["after_data"]["week_start_date"].as_str(),
@@ -552,8 +554,8 @@ async fn audit_log_records_one_row_per_submitted_and_approved_week() {
         "all three day entries stay individually traceable in the payload"
     );
     for (day_offset, detail) in approved_entry_details.iter().enumerate() {
-        let expected_date = (week_monday + chrono::Duration::days(day_offset as i64))
-            .format("%Y-%m-%d")
+        let expected_date = (week_monday + Days::new(day_offset as i64))
+            .strftime("%Y-%m-%d")
             .to_string();
         assert_eq!(
             detail["entry_date"].as_str(),
@@ -597,7 +599,7 @@ async fn audit_log_is_sorted_desc_and_paginated() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
 
-    let base = chrono::Utc::now();
+    let base = Timestamp::now();
     for i in 0_i64..120_i64 {
         query(
             "INSERT INTO audit_log(user_id, action, table_name, record_id, before_data, after_data, occurred_at) \
@@ -609,7 +611,7 @@ async fn audit_log_is_sorted_desc_and_paginated() {
         .bind(i)
         .bind(Option::<serde_json::Value>::None)
         .bind(Option::<serde_json::Value>::None)
-        .bind(base + chrono::Duration::milliseconds(i))
+        .bind((base + jiff::SignedDuration::from_millis(i)).to_sql())
         .execute(&app.state.pool)
         .await
         .expect("insert audit row");

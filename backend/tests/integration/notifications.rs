@@ -1,9 +1,10 @@
 //! End-to-end notification workflow tests running in a single container for efficiency.
 //! All test cases run sequentially within the same app instance.
 
-use chrono::{Duration, NaiveDate};
+use jiff::civil::Date;
 use reqwest::StatusCode;
 use serde_json::json;
+use zerf::time_calc::Days;
 
 use crate::common::TestApp;
 use crate::helpers::*;
@@ -77,7 +78,7 @@ async fn notifications_full_workflow() {
     {
         let (_lead_id, lead_pw, _emp_id, emp_pw, _monday_iso, _cat_id) =
             bootstrap_team_with_suffix(&app, &admin, false, "2").await;
-        let future_monday_iso = next_monday(21).format("%Y-%m-%d").to_string();
+        let future_monday_iso = next_monday(21).strftime("%Y-%m-%d").to_string();
         let emp = login_change_pw(&app, "emp-2@example.com", &emp_pw).await;
         let lead = login_change_pw(&app, "lead-2@example.com", &lead_pw).await;
 
@@ -110,7 +111,7 @@ async fn notifications_full_workflow() {
     {
         let (lead_one_id, lead_one_pw, emp_id, emp_pw, monday_iso, cat_id) =
             bootstrap_team_with_suffix(&app, &admin, false, "multi").await;
-        let future_monday_iso = next_monday(21).format("%Y-%m-%d").to_string();
+        let future_monday_iso = next_monday(21).strftime("%Y-%m-%d").to_string();
 
         let (st, body) = admin
             .post(
@@ -223,7 +224,7 @@ async fn notifications_full_workflow() {
     {
         let (_lead_id, _lead_pw, emp_id, emp_pw, monday_iso, cat_id) =
             bootstrap_team_with_suffix(&app, &admin, false, "admin-approver").await;
-        let future_monday_iso = next_monday(21).format("%Y-%m-%d").to_string();
+        let future_monday_iso = next_monday(21).strftime("%Y-%m-%d").to_string();
 
         let (st, body) = admin
             .post(
@@ -366,7 +367,7 @@ async fn notifications_full_workflow() {
 
         let (_lead_id, lead_pw, _emp_id, emp_pw, _monday_iso, _cat_id) =
             bootstrap_team_with_suffix(&app2, &admin2, false, "3").await;
-        let future_monday_iso = next_monday(21).format("%Y-%m-%d").to_string();
+        let future_monday_iso = next_monday(21).strftime("%Y-%m-%d").to_string();
         let emp = login_change_pw(&app2, "emp-3@example.com", &emp_pw).await;
         let lead = login_change_pw(&app2, "lead-3@example.com", &lead_pw).await;
 
@@ -413,8 +414,8 @@ async fn notifications_full_workflow() {
         let emp = login_change_pw(&app, "emp-4@example.com", &emp_pw).await;
         let lead = login_change_pw(&app, "lead-4@example.com", &lead_pw).await;
 
-        let monday = NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").expect("valid monday date");
-        let tuesday_iso = (monday + Duration::days(1)).format("%Y-%m-%d").to_string();
+        let monday = Date::strptime("%Y-%m-%d", &monday_iso).expect("valid monday date");
+        let tuesday_iso = (monday + Days::new(1)).strftime("%Y-%m-%d").to_string();
 
         let slots = [
             (&monday_iso, "08:00", "09:00"),
@@ -489,7 +490,7 @@ async fn notifications_full_workflow() {
             "in-app text must come from the central backend template: {body:?}"
         );
         assert!(
-            body.contains(&monday.format("%m/%d/%Y").to_string()),
+            body.contains(&monday.strftime("%m/%d/%Y").to_string()),
             "notification must identify the one affected week: {body:?}"
         );
         assert!(
@@ -577,7 +578,7 @@ async fn withdrawing_absence_clears_pending_notification_for_approver() {
     let emp = login_change_pw(&app, "emp-withdraw-notif@example.com", &emp_pw).await;
     let lead = login_change_pw(&app, "lead-withdraw-notif@example.com", &lead_pw).await;
 
-    let future_monday_iso = next_monday(21).format("%Y-%m-%d").to_string();
+    let future_monday_iso = next_monday(21).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -634,7 +635,7 @@ async fn sick_edit_into_auto_approval_clears_pending_notification_for_approver()
     let emp = login_change_pw(&app, "emp-sick-edit-notif@example.com", &emp_pw).await;
     let lead = login_change_pw(&app, "lead-sick-edit-notif@example.com", &lead_pw).await;
 
-    let future_start = next_monday(14).format("%Y-%m-%d").to_string();
+    let future_start = next_monday(14).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -659,7 +660,7 @@ async fn sick_edit_into_auto_approval_clears_pending_notification_for_approver()
     );
     let notification_id = pending["id"].as_i64().expect("notification has an id");
 
-    let today_iso = reference_date().format("%Y-%m-%d").to_string();
+    let today_iso = reference_date().strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .put(
             &format!("/api/v1/absences/{sick_id}"),

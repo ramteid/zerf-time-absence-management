@@ -7,8 +7,10 @@
 
 use crate::db::DatabasePool;
 use crate::error::{AppError, AppResult};
+use crate::repository::ToSql;
 use crate::time_calc::{WeeklyHoursHistory, WorkSchedule, WorkScheduleHistory};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::FromRow;
 
@@ -18,17 +20,20 @@ pub struct WorkWeekdays {
     pub id: i64,
     pub user_id: i64,
     /// First day this pattern applies to.
-    pub valid_from: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub valid_from: Date,
     /// ISO weekday numbers, Monday is 1 through Friday is 5.
     pub weekdays: Vec<i16>,
-    pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created_at: Timestamp,
     pub created_by: Option<i64>,
 }
 
 /// One dated statement of a person's weekly contract hours.
 #[derive(Clone, Debug, FromRow, Serialize)]
 pub struct WeeklyHoursRow {
-    pub valid_from: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub valid_from: Date,
     /// `None` from a date on which the contract had no work target at all
     /// (migration 056).
     pub weekly_hours: Option<f64>,
@@ -51,7 +56,8 @@ pub struct ContractShape {
     pub tracks_time: bool,
     pub workdays_per_week: i16,
     pub weekly_hours: f64,
-    pub start_date: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub start_date: Date,
 }
 
 impl WorkScheduleDb {
@@ -155,7 +161,7 @@ impl WorkScheduleDb {
     pub async fn set_for_user(
         &self,
         user_id: i64,
-        valid_from: NaiveDate,
+        valid_from: Date,
         weekdays: &[i16],
         created_by: Option<i64>,
     ) -> AppResult<WorkWeekdays> {
@@ -168,7 +174,7 @@ impl WorkScheduleDb {
              RETURNING id, user_id, valid_from, weekdays, created_at, created_by",
         )
         .bind(user_id)
-        .bind(valid_from)
+        .bind(valid_from.to_sql())
         .bind(&normalised)
         .bind(created_by)
         .fetch_one(&self.pool)
@@ -183,7 +189,7 @@ impl WorkScheduleDb {
     pub async fn set_for_user_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        valid_from: NaiveDate,
+        valid_from: Date,
         weekdays: &[i16],
         created_by: Option<i64>,
     ) -> AppResult<()> {
@@ -195,7 +201,7 @@ impl WorkScheduleDb {
                SET weekdays = EXCLUDED.weekdays, created_by = EXCLUDED.created_by",
         )
         .bind(user_id)
-        .bind(valid_from)
+        .bind(valid_from.to_sql())
         .bind(&normalised)
         .bind(created_by)
         .execute(&mut *tx)
@@ -213,7 +219,7 @@ impl WorkScheduleDb {
     pub async fn ensure_for_user_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        valid_from: NaiveDate,
+        valid_from: Date,
         weekdays: &[i16],
         created_by: Option<i64>,
     ) -> AppResult<bool> {
@@ -224,7 +230,7 @@ impl WorkScheduleDb {
              WHERE NOT EXISTS (SELECT 1 FROM user_work_weekdays WHERE user_id = $1)",
         )
         .bind(user_id)
-        .bind(valid_from)
+        .bind(valid_from.to_sql())
         .bind(&normalised)
         .bind(created_by)
         .execute(&mut *tx)
@@ -244,7 +250,7 @@ impl WorkScheduleDb {
     pub async fn extend_earliest_to_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        new_start: NaiveDate,
+        new_start: Date,
     ) -> AppResult<u64> {
         Ok(sqlx::query(
             "UPDATE user_work_weekdays SET valid_from = $2 \
@@ -254,7 +260,7 @@ impl WorkScheduleDb {
              ) AND valid_from > $2",
         )
         .bind(user_id)
-        .bind(new_start)
+        .bind(new_start.to_sql())
         .execute(&mut *tx)
         .await?
         .rows_affected())
@@ -284,7 +290,7 @@ impl WorkScheduleDb {
     pub async fn weekdays_in_force_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        date: NaiveDate,
+        date: Date,
     ) -> AppResult<Option<Vec<i16>>> {
         Ok(sqlx::query_scalar(
             "SELECT weekdays FROM user_work_weekdays \
@@ -292,7 +298,7 @@ impl WorkScheduleDb {
              ORDER BY valid_from DESC, id DESC LIMIT 1",
         )
         .bind(user_id)
-        .bind(date)
+        .bind(date.to_sql())
         .fetch_optional(&mut *tx)
         .await?)
     }
@@ -312,14 +318,14 @@ impl WorkScheduleDb {
     pub async fn record_weekdays_change_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        valid_from: NaiveDate,
+        valid_from: Date,
         weekdays: &[i16],
         created_by: Option<i64>,
     ) -> AppResult<()> {
         let normalised = Self::normalised_weekdays(weekdays)?;
         sqlx::query("DELETE FROM user_work_weekdays WHERE user_id = $1 AND valid_from > $2")
             .bind(user_id)
-            .bind(valid_from)
+            .bind(valid_from.to_sql())
             .execute(&mut *tx)
             .await?;
         Self::set_for_user_tx(tx, user_id, valid_from, &normalised, created_by).await?;
@@ -352,7 +358,7 @@ impl WorkScheduleDb {
     ///
     /// Returns how many rows went, so a caller can tell a withdrawn change from
     /// an attempt on the starting pattern.
-    pub async fn delete_change(&self, user_id: i64, valid_from: NaiveDate) -> AppResult<u64> {
+    pub async fn delete_change(&self, user_id: i64, valid_from: Date) -> AppResult<u64> {
         Ok(sqlx::query(
             "DELETE FROM user_work_weekdays \
              WHERE user_id = $1 AND valid_from = $2 \
@@ -361,7 +367,7 @@ impl WorkScheduleDb {
                )",
         )
         .bind(user_id)
-        .bind(valid_from)
+        .bind(valid_from.to_sql())
         .execute(&self.pool)
         .await?
         .rows_affected())
@@ -420,9 +426,9 @@ impl WorkScheduleDb {
     pub async fn record_hours_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        contract_start: NaiveDate,
+        contract_start: Date,
         previous_hours: Option<f64>,
-        valid_from: NaiveDate,
+        valid_from: Date,
         new_hours: Option<f64>,
         created_by: Option<i64>,
     ) -> AppResult<()> {
@@ -435,14 +441,14 @@ impl WorkScheduleDb {
              WHERE NOT EXISTS (SELECT 1 FROM user_weekly_hours WHERE user_id = $1)",
         )
         .bind(user_id)
-        .bind(contract_start.min(valid_from))
+        .bind(contract_start.min(valid_from).to_sql())
         .bind(previous_hours)
         .bind(created_by)
         .execute(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM user_weekly_hours WHERE user_id = $1 AND valid_from > $2")
             .bind(user_id)
-            .bind(valid_from)
+            .bind(valid_from.to_sql())
             .execute(&mut *tx)
             .await?;
         sqlx::query(
@@ -452,7 +458,7 @@ impl WorkScheduleDb {
                SET weekly_hours = EXCLUDED.weekly_hours, created_by = EXCLUDED.created_by",
         )
         .bind(user_id)
-        .bind(valid_from)
+        .bind(valid_from.to_sql())
         .bind(new_hours)
         .bind(created_by)
         .execute(&mut *tx)
@@ -494,7 +500,7 @@ impl WorkScheduleDb {
     pub async fn extend_earliest_hours_to_tx(
         tx: &mut sqlx::PgConnection,
         user_id: i64,
-        new_start: NaiveDate,
+        new_start: Date,
     ) -> AppResult<u64> {
         Ok(sqlx::query(
             "UPDATE user_weekly_hours SET valid_from = $2 \
@@ -506,7 +512,7 @@ impl WorkScheduleDb {
                  SELECT 1 FROM user_weekly_hours WHERE user_id = $1 AND valid_from = $2)",
         )
         .bind(user_id)
-        .bind(new_start)
+        .bind(new_start.to_sql())
         .execute(&mut *tx)
         .await?
         .rows_affected())

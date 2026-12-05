@@ -38,8 +38,9 @@ use crate::report_pdf::{
 use crate::repository::{PayrollEntrySnapshot, PayrollReportedContentRow, User};
 use crate::services::payroll_report::{self, PayrollReportConfig};
 use crate::services::settings;
+use crate::time_calc::CalendarNumbers;
 use crate::AppState;
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use std::time::Duration;
 
 /// How much a single send waits for, and what it does to the queue afterwards.
@@ -216,7 +217,7 @@ pub async fn run_now(state: &AppState) -> AppResult<RunSummary> {
 }
 
 /// Queue every month from the last recorded one through the previous month.
-async fn queue_previous_month(state: &AppState, today: NaiveDate) -> AppResult<()> {
+async fn queue_previous_month(state: &AppState, today: Date) -> AppResult<()> {
     // Establish the baseline before the first queue entry. Existing approved
     // history is kept out of the first report; later bookings remain unmarked.
     let first_run =
@@ -325,7 +326,9 @@ async fn notify_admins_of_hold(
     }
 
     let month_label = match schedule::period_bounds(period) {
-        Ok((from, _)) => crate::i18n::format_month(language, from.year(), from.month()),
+        Ok((from, _)) => {
+            crate::i18n::format_month(language, from.year_number(), from.month_number())
+        }
         Err(_) => period.to_string(),
     };
     let names = pending
@@ -678,7 +681,7 @@ async fn process_period(
             // can legitimately be sent more than once — an interim snapshot
             // and later the final report — and the recipient must not have two
             // identically named attachments whose contents differ.
-            filename: format!("{period}_payroll_report_{}.pdf", today.format("%Y-%m-%d")),
+            filename: format!("{period}_payroll_report_{}.pdf", today.strftime("%Y-%m-%d")),
             content_type: "application/pdf".to_string(),
             bytes,
         },
@@ -768,8 +771,8 @@ struct ReportedScope<'a> {
 async fn mark_reported_entries(
     state: &AppState,
     period: &str,
-    period_start: NaiveDate,
-    period_end: NaiveDate,
+    period_start: Date,
+    period_end: Date,
     carried: Option<&payroll_report::CarriedDays>,
     scope: ReportedScope<'_>,
 ) -> AppResult<()> {
@@ -781,11 +784,11 @@ async fn mark_reported_entries(
         carried_absence_snapshots,
         content_rows,
     } = scope;
-    let declarations: Vec<(i64, NaiveDate, i64)> = declared_work_days
+    let declarations: Vec<(i64, Date, i64)> = declared_work_days
         .iter()
         .map(|day| (day.user_id, day.date, day.minutes))
         .collect();
-    let carried_days: Vec<(i64, NaiveDate)> = carried_work_days
+    let carried_days: Vec<(i64, Date)> = carried_work_days
         .iter()
         .map(|day| (day.user_id, day.date))
         .collect();

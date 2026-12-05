@@ -3,7 +3,10 @@ use crate::error::{AppError, AppResult};
 use crate::repository::time_entries::{
     validate_entries_after_reopen, REOPENABLE_TIME_ENTRY_CONDITION,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::repository::{from_sql, ToSql};
+use crate::time_calc::Days;
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::{Postgres, QueryBuilder};
 
@@ -11,14 +14,17 @@ use sqlx::{Postgres, QueryBuilder};
 pub struct ReopenRequest {
     pub id: i64,
     pub user_id: i64,
-    pub week_start: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub week_start: Date,
     /// Set once the request is approved or rejected (NULL while pending).
     pub reviewed_by: Option<i64>,
     pub status: String,
-    pub reviewed_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Timestamp>")]
+    pub reviewed_at: Option<Timestamp>,
     pub rejection_reason: Option<String>,
     pub reason: Option<String>,
-    pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created_at: Timestamp,
 }
 
 const RR_SELECT: &str = "SELECT id, user_id, week_start, reviewed_by, status, \
@@ -131,8 +137,8 @@ impl ReopenRequestDb {
     pub async fn count_reopenable_entries(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
-        week_end: NaiveDate,
+        week_start: Date,
+        week_end: Date,
     ) -> AppResult<i64> {
         let sql = format!(
             "SELECT COUNT(*) FROM time_entries te \
@@ -142,8 +148,8 @@ impl ReopenRequestDb {
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(user_id)
-            .bind(week_start)
-            .bind(week_end)
+            .bind(week_start.to_sql())
+            .bind(week_end.to_sql())
             .fetch_one(&self.pool)
             .await?)
     }
@@ -151,8 +157,8 @@ impl ReopenRequestDb {
     pub async fn count_submitted_entries(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
-        week_end: NaiveDate,
+        week_start: Date,
+        week_end: Date,
     ) -> AppResult<i64> {
         Ok(sqlx::query_scalar(
             "SELECT COUNT(*) FROM time_entries \
@@ -160,8 +166,8 @@ impl ReopenRequestDb {
              AND status = 'submitted'",
         )
         .bind(user_id)
-        .bind(week_start)
-        .bind(week_end)
+        .bind(week_start.to_sql())
+        .bind(week_end.to_sql())
         .fetch_one(&self.pool)
         .await?)
     }
@@ -172,12 +178,12 @@ impl ReopenRequestDb {
     pub async fn insert_auto_approved_if_all_reopenable_are_submitted(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
+        week_start: Date,
         actor_id: i64,
         reason: &str,
     ) -> AppResult<Option<(i64, Vec<(i64, String)>)>> {
         let mut tx = self.pool.begin().await?;
-        let week_end = week_start + chrono::Duration::days(6);
+        let week_end = week_start + Days::new(6);
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(user_id)
             .execute(&mut *tx)
@@ -191,8 +197,8 @@ impl ReopenRequestDb {
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
         let statuses: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(user_id)
-            .bind(week_start)
-            .bind(week_end)
+            .bind(week_start.to_sql())
+            .bind(week_end.to_sql())
             .fetch_all(&mut *tx)
             .await?;
         if statuses.is_empty() {
@@ -211,7 +217,7 @@ impl ReopenRequestDb {
              RETURNING id",
         )
         .bind(user_id)
-        .bind(week_start)
+        .bind(week_start.to_sql())
         .bind(actor_id)
         .bind(reason)
         .fetch_one(&mut *tx)
@@ -227,14 +233,14 @@ impl ReopenRequestDb {
     pub async fn find_pending_request_id(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
+        week_start: Date,
     ) -> AppResult<Option<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT id FROM reopen_requests \
              WHERE user_id=$1 AND week_start=$2 AND status='pending'",
         )
         .bind(user_id)
-        .bind(week_start)
+        .bind(week_start.to_sql())
         .fetch_optional(&self.pool)
         .await?)
     }
@@ -255,18 +261,19 @@ impl ReopenRequestDb {
     pub async fn insert_pending(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
+        week_start: Date,
         reason: &str,
-    ) -> AppResult<(i64, DateTime<Utc>)> {
-        sqlx::query_as::<_, (i64, DateTime<Utc>)>(
+    ) -> AppResult<(i64, Timestamp)> {
+        sqlx::query_as::<_, (i64, jiff_sqlx::Timestamp)>(
             "INSERT INTO reopen_requests(user_id, week_start, status, reason) \
              VALUES ($1,$2,'pending',$3) RETURNING id, created_at",
         )
         .bind(user_id)
-        .bind(week_start)
+        .bind(week_start.to_sql())
         .bind(reason)
         .fetch_one(&self.pool)
         .await
+        .map(from_sql)
         .map_err(|e| map_reopen_insert_error("insert_pending", e))
     }
 
@@ -276,7 +283,7 @@ impl ReopenRequestDb {
     pub async fn insert_auto_approved(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
+        week_start: Date,
         actor_id: i64,
         reason: &str,
     ) -> AppResult<(i64, Vec<(i64, String)>)> {
@@ -287,7 +294,7 @@ impl ReopenRequestDb {
              RETURNING id",
         )
         .bind(user_id)
-        .bind(week_start)
+        .bind(week_start.to_sql())
         .bind(actor_id)
         .bind(reason)
         .fetch_one(&mut *tx)
@@ -415,9 +422,9 @@ impl ReopenRequestDb {
     pub async fn perform_reopen(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         subject_id: i64,
-        week_start: NaiveDate,
+        week_start: Date,
     ) -> AppResult<Vec<(i64, String)>> {
-        let week_end = week_start + chrono::Duration::days(6);
+        let week_end = week_start + Days::new(6);
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(subject_id)
             .execute(&mut **tx)
@@ -431,8 +438,8 @@ impl ReopenRequestDb {
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
         let affected: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(subject_id)
-            .bind(week_start)
-            .bind(week_end)
+            .bind(week_start.to_sql())
+            .bind(week_end.to_sql())
             .fetch_all(&mut **tx)
             .await?;
         if affected.is_empty() {
@@ -468,7 +475,7 @@ impl ReopenRequestDb {
     pub async fn reject_pending_for_week(
         &self,
         user_id: i64,
-        week_start: NaiveDate,
+        week_start: Date,
         reason: &str,
     ) -> AppResult<Option<i64>> {
         // Use user_id as the nominal reviewer so the audit trail is self-contained.
@@ -483,7 +490,7 @@ impl ReopenRequestDb {
         )
         .bind(user_id)
         .bind(reason)
-        .bind(week_start)
+        .bind(week_start.to_sql())
         .fetch_optional(&self.pool)
         .await?;
         Ok(id)
@@ -515,13 +522,13 @@ impl ReopenRequestDb {
     /// Prune resolved reopen requests older than `retention_days` days.
     /// Pending requests are never deleted — they are still actionable.
     pub async fn cleanup_old(&self, retention_days: i64) {
-        let cutoff = chrono::Utc::now() - chrono::Duration::days(retention_days);
+        let cutoff = Timestamp::now() - jiff::SignedDuration::from_hours(24 * retention_days);
         let _ = sqlx::query(
             "DELETE FROM reopen_requests \
              WHERE status IN ('approved', 'rejected', 'auto_approved') \
              AND created_at < $1",
         )
-        .bind(cutoff)
+        .bind(cutoff.to_sql())
         .execute(&self.pool)
         .await;
     }

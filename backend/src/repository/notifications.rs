@@ -1,6 +1,6 @@
 use crate::db::DatabasePool;
 use crate::error::AppResult;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::FromRow;
 use tokio::sync::broadcast;
@@ -28,7 +28,8 @@ pub struct Notification {
     pub reference_id: Option<i64>,
     pub is_read: bool,
     pub pinned: bool,
-    pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created_at: Timestamp,
 }
 
 #[derive(Clone)]

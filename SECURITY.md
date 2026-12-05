@@ -123,7 +123,7 @@ server-forced approver.
 * All SQL is parameterised (sqlx `bind`). No string interpolation.
 * JSON body limit: **1 MiB**, enforced before deserialization.
 * Per-request **30 s timeout** at the tower layer.
-* Date / time / numeric fields are parsed by `chrono` / `serde`; invalid input
+* Date / time / numeric fields are parsed by `jiff` / `serde`; invalid input
   produces a `400 Bad Request`. Time-entry validation enforces overlap-free,
   ≤ 14 h/day, end > start, no future dates.
 * Email is lowercased and length-bounded (≤ 254) on **every** auth

@@ -1,34 +1,36 @@
 //! Monthly payroll report: settings endpoint, report content, and the
 //! readiness gate that decides when a month may be mailed out.
 
-use chrono::{Datelike, Duration, NaiveDate};
+use jiff::civil::Date;
 use reqwest::StatusCode;
 use serde_json::json;
+use zerf::time_calc::Days;
 
 use crate::common::{TestApp, TestClient};
 use crate::helpers::*;
+use jiff::civil::Weekday;
+use zerf::repository::ToSql;
 use zerf::services::payroll_report::{self, PayrollReportConfig};
+use zerf::time_calc::ymd;
+use zerf::time_calc::CalendarNumbers;
 
 /// Monday a few weeks back whose Monday-to-Wednesday block stays inside a
 /// single calendar month, so the period under test is unambiguous and every
 /// date is safely in the past.
-fn anchor_monday() -> NaiveDate {
+fn anchor_monday() -> Date {
     for weeks_back in [3, 4, 2] {
         let monday = next_monday(-7 * weeks_back);
-        if (monday + Duration::days(2)).month() == monday.month() {
+        if (monday + Days::new(2)).month() == monday.month() {
             return monday;
         }
     }
     panic!("no anchor monday with a Mon-Wed block inside one month");
 }
 
-fn month_bounds(date: NaiveDate) -> (NaiveDate, NaiveDate) {
-    let from = NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap();
-    let last_day = zerf::time_calc::last_day_of_month(date.year(), date.month());
-    (
-        from,
-        NaiveDate::from_ymd_opt(date.year(), date.month(), last_day).unwrap(),
-    )
+fn month_bounds(date: Date) -> (Date, Date) {
+    let from = ymd(date.year(), date.month(), 1).unwrap();
+    let last_day = zerf::time_calc::last_day_of_month(date.year_number(), date.month_number());
+    (from, ymd(date.year(), date.month(), last_day).unwrap())
 }
 
 fn config(assistant_hours: bool, employee_hours: bool) -> PayrollReportConfig {
@@ -315,7 +317,7 @@ async fn payroll_report_lists_absence_days_and_assistant_hours() {
     let assistant = login_change_pw(&app, "aushilfe-data@example.com", &assistant_pw).await;
 
     let monday = anchor_monday();
-    let wednesday = monday + Duration::days(2);
+    let wednesday = monday + Days::new(2);
     let (from, to) = month_bounds(monday);
 
     // Employee: a three-day sick absence inside the reported month.
@@ -330,7 +332,7 @@ async fn payroll_report_lists_absence_days_and_assistant_hours() {
     // Employee: a weekend-only unpaid absence, which has no payroll effect and
     // must therefore not produce a row.
     let unpaid = absence_cat(&app.state.pool, "unpaid").await;
-    let saturday = monday + Duration::days(5);
+    let saturday = monday + Days::new(5);
     app.state
         .db
         .absences
@@ -339,7 +341,7 @@ async fn payroll_report_lists_absence_days_and_assistant_hours() {
             unpaid.id,
             false,
             saturday,
-            saturday + Duration::days(1),
+            saturday + Days::new(1),
             None,
             "approved",
         )
@@ -349,8 +351,8 @@ async fn payroll_report_lists_absence_days_and_assistant_hours() {
     // Assistant: two approved half-days (4 h each) inside the same month.
     let mut entry_ids = Vec::new();
     for offset in [0, 1] {
-        let day = (monday + Duration::days(offset))
-            .format("%Y-%m-%d")
+        let day = (monday + Days::new(offset))
+            .strftime("%Y-%m-%d")
             .to_string();
         entry_ids.push(create_and_submit_entry(&assistant, &day, cat_id).await);
     }
@@ -501,8 +503,8 @@ async fn payroll_report_absence_rows_are_grouped_by_category_then_name_then_date
             emp_b_id,
             high_cat.id,
             true,
-            monday + Duration::days(1),
-            monday + Duration::days(1),
+            monday + Days::new(1),
+            monday + Days::new(1),
             None,
             "approved",
         )
@@ -519,8 +521,8 @@ async fn payroll_report_absence_rows_are_grouped_by_category_then_name_then_date
             emp_z_id,
             low_cat.id,
             true,
-            monday + Duration::days(2),
-            monday + Duration::days(2),
+            monday + Days::new(2),
+            monday + Days::new(2),
             None,
             "approved",
         )
@@ -575,7 +577,7 @@ async fn payroll_report_absence_rows_are_grouped_by_category_then_name_then_date
 
     assert_eq!(rows[1].category, de_label(low_slug));
     assert!(rows[1].employee.contains("grp-z"), "{}", rows[1].employee);
-    assert_eq!(rows[1].from, monday + Duration::days(2));
+    assert_eq!(rows[1].from, monday + Days::new(2));
 
     assert_eq!(rows[2].category, de_label(high_slug));
     assert!(rows[2].employee.contains("grp-b"), "{}", rows[2].employee);
@@ -615,7 +617,7 @@ async fn payroll_report_never_reports_missing_submissions_as_a_technical_error()
     // the report, so the month is not payroll-final yet even though assistants
     // are exempt from the weekly submission gate.
     let monday = anchor_monday();
-    let day = monday.format("%Y-%m-%d").to_string();
+    let day = monday.strftime("%Y-%m-%d").to_string();
     let entry_id = create_and_submit_entry(&assistant, &day, cat_id).await;
 
     let (from, to) = month_bounds(monday);
@@ -744,7 +746,7 @@ async fn payroll_status_tracks_only_assistants_with_month_activity() {
     assert_eq!(status, StatusCode::OK, "enable payroll report");
 
     let monday = anchor_monday();
-    let day = monday.format("%Y-%m-%d").to_string();
+    let day = monday.strftime("%Y-%m-%d").to_string();
     let entry_id = create_and_submit_entry(&active_assistant, &day, cat_id).await;
 
     let (status, card) = admin.get("/api/v1/reports/submission-status").await;
@@ -801,7 +803,7 @@ async fn payroll_members_drops_inactive_assistants_and_excluded_people() {
 
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let day = monday.format("%Y-%m-%d").to_string();
+    let day = monday.strftime("%Y-%m-%d").to_string();
     let (status, body) = assistant
         .post(
             "/api/v1/time-entries",
@@ -1512,7 +1514,7 @@ async fn payroll_status_requires_approval_even_when_hours_are_not_in_the_report(
     assert_eq!(status, StatusCode::OK, "enable payroll report");
 
     let monday = anchor_monday();
-    let day = monday.format("%Y-%m-%d").to_string();
+    let day = monday.strftime("%Y-%m-%d").to_string();
     create_and_submit_entry(&employee, &day, cat_id).await;
 
     let (status, card) = admin.get("/api/v1/reports/submission-status").await;
@@ -1537,15 +1539,14 @@ async fn payroll_status_requires_approval_even_when_hours_are_not_in_the_report(
 /// stable whichever day the suite runs on. `None` only when the month has not
 /// reached a weekday yet (the 1st falling on a weekend), where a snapshot has
 /// nothing to cover by definition.
-fn current_month_workday_up_to_today(today: NaiveDate) -> Option<NaiveDate> {
-    use chrono::Datelike;
-    let first = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)?;
+fn current_month_workday_up_to_today(today: Date) -> Option<Date> {
+    let first = ymd(today.year(), today.month(), 1)?;
     let mut day = today;
     while day >= first {
-        if day.weekday().num_days_from_monday() < 5 {
+        if day.weekday().to_monday_zero_offset() < 5 {
             return Some(day);
         }
-        day = day.pred_opt()?;
+        day = day.yesterday().ok()?;
     }
     None
 }
@@ -1624,7 +1625,7 @@ async fn payroll_snapshot_of_the_running_month_is_never_sent_empty() {
         app.cleanup().await;
         return;
     };
-    let day = workday.format("%Y-%m-%d").to_string();
+    let day = workday.strftime("%Y-%m-%d").to_string();
 
     // Booked but NOT approved: the member set is now non-empty while every
     // table stays empty. This is the case the guard exists for — before it,
@@ -1805,7 +1806,7 @@ async fn payroll_snapshot_with_employee_hours_never_reports_empty_rows() {
         app.cleanup().await;
         return;
     };
-    let day = workday.format("%Y-%m-%d").to_string();
+    let day = workday.strftime("%Y-%m-%d").to_string();
 
     // Booked but unapproved: with employees' hours on, this produces a
     // "0 days, 0:00" row. It is not content, so nothing may be sent.
@@ -2034,7 +2035,7 @@ async fn payroll_report_merges_back_to_back_sick_notes_into_one_row() {
             sick.id,
             true,
             monday,
-            monday + Duration::days(1),
+            monday + Days::new(1),
             None,
             "approved",
         )
@@ -2047,8 +2048,8 @@ async fn payroll_report_merges_back_to_back_sick_notes_into_one_row() {
             emp_id,
             sick.id,
             true,
-            monday + Duration::days(2),
-            monday + Duration::days(3),
+            monday + Days::new(2),
+            monday + Days::new(3),
             None,
             "approved",
         )
@@ -2090,11 +2091,7 @@ async fn payroll_report_merges_back_to_back_sick_notes_into_one_row() {
             .collect::<Vec<_>>()
     );
     assert_eq!(rows[0].from, monday, "the row starts where the illness did");
-    assert_eq!(
-        rows[0].to,
-        monday + Duration::days(3),
-        "and ends where it did"
-    );
+    assert_eq!(rows[0].to, monday + Days::new(3), "and ends where it did");
     assert_eq!(
         rows[0].days, 4.0,
         "days are the whole period, not one filing"
@@ -2108,7 +2105,7 @@ async fn payroll_report_merges_back_to_back_sick_notes_into_one_row() {
     // A separate illness later the same month stays its own row and, being
     // short, keeps its own verdict — merging must not swallow unrelated
     // absences just because they share a person and a category.
-    let later = monday + Duration::days(14);
+    let later = monday + Days::new(14);
     app.state
         .db
         .absences
@@ -2206,8 +2203,8 @@ async fn a_held_back_scheduled_report_tells_the_admins_once() {
             emp_id,
             sick.id,
             true,
-            from + Duration::days(7),
-            from + Duration::days(8),
+            from + Days::new(7),
+            from + Days::new(8),
             None,
             "requested",
         )
@@ -2301,7 +2298,7 @@ async fn the_payroll_card_lists_what_the_report_will_print() {
     let (from, _to) = zerf::background::schedule::period_bounds(&previous).expect("bounds");
 
     // The assistant works a day in the reported month, and it gets approved.
-    let day = (from + Duration::days(9)).format("%Y-%m-%d").to_string();
+    let day = (from + Days::new(9)).strftime("%Y-%m-%d").to_string();
     let entry_id = create_and_submit_entry(&assistant, &day, cat_id).await;
     let (status, _) = lead
         .post(
@@ -2322,8 +2319,8 @@ async fn the_payroll_card_lists_what_the_report_will_print() {
             true,
             // Tuesday and Wednesday: a weekend sick note would carry no
             // workdays and say nothing.
-            from + Duration::days(10),
-            from + Duration::days(11),
+            from + Days::new(10),
+            from + Days::new(11),
             None,
             "approved",
         )
@@ -2417,7 +2414,7 @@ async fn only_provable_gaps_hold_the_payroll_report_back() {
     );
 
     // The assistant worked and handed the day in; nobody has decided it yet.
-    let day = (from + Duration::days(9)).format("%Y-%m-%d").to_string();
+    let day = (from + Days::new(9)).strftime("%Y-%m-%d").to_string();
     let entry_id = create_and_submit_entry(&assistant, &day, cat_id).await;
     assert!(
         !readiness_of(
@@ -2456,8 +2453,8 @@ async fn only_provable_gaps_hold_the_payroll_report_back() {
             emp_id,
             vacation.id,
             true,
-            from + Duration::days(10),
-            from + Duration::days(11),
+            from + Days::new(10),
+            from + Days::new(11),
             None,
             "requested",
         )
@@ -2482,8 +2479,8 @@ async fn only_provable_gaps_hold_the_payroll_report_back() {
             emp_id,
             sick.id,
             true,
-            from + Duration::days(17),
-            from + Duration::days(18),
+            from + Days::new(17),
+            from + Days::new(18),
             None,
             "requested",
         )
@@ -2508,8 +2505,8 @@ async fn only_provable_gaps_hold_the_payroll_report_back() {
             assistant_id,
             sick.id,
             true,
-            from + Duration::days(17),
-            from + Duration::days(18),
+            from + Days::new(17),
+            from + Days::new(18),
             None,
             "requested",
         )
@@ -2630,11 +2627,11 @@ async fn hours_booked_after_a_month_was_reported_reach_the_next_report() {
 
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     // A day the month's own report carried.
     let on_time =
-        create_and_submit_entry(&assistant, &monday.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &monday.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -2662,9 +2659,13 @@ async fn hours_booked_after_a_month_was_reported_reach_the_next_report() {
         .expect("record the queued period");
 
     // Only afterwards does the assistant remember a second day of that month.
-    let late_day = monday + Duration::days(1);
-    let late =
-        create_and_submit_entry(&assistant, &late_day.format("%Y-%m-%d").to_string(), cat_id).await;
+    let late_day = monday + Days::new(1);
+    let late = create_and_submit_entry(
+        &assistant,
+        &late_day.strftime("%Y-%m-%d").to_string(),
+        cat_id,
+    )
+    .await;
     let (status, _) = lead
         .post("/api/v1/time-entries/batch-approve", &json!({"ids":[late]}))
         .await;
@@ -2677,8 +2678,8 @@ async fn hours_booked_after_a_month_was_reported_reach_the_next_report() {
         .await;
     assert_eq!(status, StatusCode::OK, "archive the assistant: {body}");
 
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
-    let next_period = next_from.format("%Y-%m").to_string();
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
+    let next_period = next_from.strftime("%Y-%m").to_string();
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry-over boundary");
@@ -2813,10 +2814,10 @@ async fn a_month_still_awaiting_its_own_report_is_not_carried_into_the_next() {
 
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     let entry =
-        create_and_submit_entry(&assistant, &monday.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &monday.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -2842,7 +2843,7 @@ async fn a_month_still_awaiting_its_own_report_is_not_carried_into_the_next() {
         .await
         .expect("record the queued period");
 
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry-over boundary");
@@ -2909,11 +2910,11 @@ async fn a_day_no_report_printed_is_not_recorded_as_reported() {
 
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     // A day the employee booked while their month was still open.
     let on_time =
-        create_and_submit_entry(&employee, &monday.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&employee, &monday.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -2941,16 +2942,20 @@ async fn a_day_no_report_printed_is_not_recorded_as_reported() {
         .expect("record the queued period");
 
     // Only afterwards does the employee book a second day of that month.
-    let late_day = monday + Duration::days(1);
-    let late =
-        create_and_submit_entry(&employee, &late_day.format("%Y-%m-%d").to_string(), cat_id).await;
+    let late_day = monday + Days::new(1);
+    let late = create_and_submit_entry(
+        &employee,
+        &late_day.strftime("%Y-%m-%d").to_string(),
+        cat_id,
+    )
+    .await;
     let (status, _) = lead
         .post("/api/v1/time-entries/batch-approve", &json!({"ids":[late]}))
         .await;
     assert_eq!(status, StatusCode::OK, "approve the late day");
 
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
-    let next_period = next_from.format("%Y-%m").to_string();
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
+    let next_period = next_from.strftime("%Y-%m").to_string();
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry-over boundary");
@@ -3036,12 +3041,7 @@ async fn a_day_no_report_printed_is_not_recorded_as_reported() {
         .state
         .db
         .reports
-        .carried_time_entries_before(
-            None,
-            NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
-            next_from,
-            &[],
-        )
+        .carried_time_entries_before(None, ymd(2000, 1, 1).unwrap(), next_from, &[])
         .await
         .expect("outstanding days");
     assert!(
@@ -3092,13 +3092,13 @@ async fn a_sent_month_shows_the_days_it_carried_and_not_the_ones_since() {
     let today = zerf::services::settings::app_today(&app.state.pool).await;
     let period = zerf::background::schedule::previous_period(today);
     let (from, to) = zerf::background::schedule::period_bounds(&period).expect("bounds");
-    let (earlier_from, _earlier_to) = month_bounds(from - Duration::days(1));
+    let (earlier_from, _earlier_to) = month_bounds(from - Days::new(1));
 
     // A day from the earlier month that this month's report carried.
-    let carried_day = earlier_from + Duration::days(9);
+    let carried_day = earlier_from + Days::new(9);
     let carried_id = create_and_submit_entry(
         &assistant,
-        &carried_day.format("%Y-%m-%d").to_string(),
+        &carried_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -3139,10 +3139,10 @@ async fn a_sent_month_shows_the_days_it_carried_and_not_the_ones_since() {
         .expect("record the queued period");
 
     // Afterwards the assistant remembers one more day of that earlier month.
-    let since_day = earlier_from + Duration::days(10);
+    let since_day = earlier_from + Days::new(10);
     let since_id = create_and_submit_entry(
         &assistant,
-        &since_day.format("%Y-%m-%d").to_string(),
+        &since_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -3166,7 +3166,7 @@ async fn a_sent_month_shows_the_days_it_carried_and_not_the_ones_since() {
         .collect();
     assert_eq!(
         carried_dates,
-        vec![carried_day.format("%Y-%m-%d").to_string()],
+        vec![carried_day.strftime("%Y-%m-%d").to_string()],
         "the sent report's own carried day, and not the one booked since"
     );
 
@@ -3208,9 +3208,9 @@ async fn a_sent_months_hours_do_not_grow_after_the_fact() {
     let (from, to) = zerf::background::schedule::period_bounds(&period).expect("bounds");
 
     // One approved day, present when the month is (simulated as) sent.
-    let day1 = from + Duration::days(2);
+    let day1 = from + Days::new(2);
     let id1 =
-        create_and_submit_entry(&assistant, &day1.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &day1.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post("/api/v1/time-entries/batch-approve", &json!({"ids":[id1]}))
         .await;
@@ -3242,9 +3242,9 @@ async fn a_sent_months_hours_do_not_grow_after_the_fact() {
 
     // A second day, approved only after the send — for a date inside the
     // SAME already-reported month.
-    let day2 = from + Duration::days(3);
+    let day2 = from + Days::new(3);
     let id2 =
-        create_and_submit_entry(&assistant, &day2.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &day2.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post("/api/v1/time-entries/batch-approve", &json!({"ids":[id2]}))
         .await;
@@ -3316,9 +3316,9 @@ async fn a_sent_months_employee_zero_row_survives_the_marker_based_read() {
 
     // The assistant books something so the month covers somebody; the
     // employee books nothing at all.
-    let day1 = from + Duration::days(2);
+    let day1 = from + Days::new(2);
     let id1 =
-        create_and_submit_entry(&assistant, &day1.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &day1.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post("/api/v1/time-entries/batch-approve", &json!({"ids":[id1]}))
         .await;
@@ -3393,15 +3393,15 @@ async fn the_first_report_ever_sent_does_not_sweep_up_the_back_catalogue() {
     let (from, _to) = zerf::background::schedule::period_bounds(&period).expect("bounds");
     // Two months before the first reported month: history from before payroll
     // reporting was ever enabled.
-    let (older_from, _older_to) = month_bounds(from - Duration::days(1));
-    let (oldest_from, _oldest_to) = month_bounds(older_from - Duration::days(1));
+    let (older_from, _older_to) = month_bounds(from - Days::new(1));
+    let (oldest_from, _oldest_to) = month_bounds(older_from - Days::new(1));
 
     // Approved work in that back-catalogue. Nothing has ever marked it,
     // because the payroll report has never run.
-    let ancient_day = oldest_from + Duration::days(9);
+    let ancient_day = oldest_from + Days::new(9);
     let ancient = create_and_submit_entry(
         &assistant,
-        &ancient_day.format("%Y-%m-%d").to_string(),
+        &ancient_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -3474,7 +3474,7 @@ async fn the_first_report_ever_sent_does_not_sweep_up_the_back_catalogue() {
     let members = payroll_report::payroll_members(
         &app.state,
         from,
-        from + Duration::days(27),
+        from + Days::new(27),
         &[],
         false,
         Some(&carried),
@@ -3491,9 +3491,9 @@ async fn the_first_report_ever_sent_does_not_sweep_up_the_back_catalogue() {
         &app.state,
         payroll_report::ReportWindow {
             from,
-            to: from + Duration::days(27),
+            to: from + Days::new(27),
             interim: false,
-            created_on: from + Duration::days(27),
+            created_on: from + Days::new(27),
             carried: Some(carried),
         },
         &members,
@@ -3528,10 +3528,10 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
     let today = zerf::services::settings::app_today(&app.state.pool).await;
     let first_period = zerf::background::schedule::previous_period(today);
     let (first_from, first_to) = zerf::background::schedule::period_bounds(&first_period).unwrap();
-    let (older_from, _) = month_bounds(first_from - Duration::days(1));
-    let mut monday = older_from + Duration::days(7);
-    while monday.weekday() != chrono::Weekday::Mon {
-        monday += Duration::days(1);
+    let (older_from, _) = month_bounds(first_from - Days::new(1));
+    let mut monday = older_from + Days::new(7);
+    while monday.weekday() != Weekday::Monday {
+        monday += Days::new(1);
     }
     let sick = absence_cat(&app.state.pool, "sick").await;
     let unpaid = absence_cat(&app.state.pool, "unpaid").await;
@@ -3550,15 +3550,15 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
             emp_id,
             unpaid.id,
             false,
-            monday + Duration::days(1),
-            monday + Duration::days(1),
+            monday + Days::new(1),
+            monday + Days::new(1),
             None,
             "requested",
         )
         .await
         .expect("old absence awaiting approval");
     let historical =
-        create_and_submit_entry(&assistant, &monday.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &monday.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, body) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -3568,7 +3568,7 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
     assert_eq!(status, StatusCode::OK, "approve historical entry: {body}");
     let pending_entry = create_and_submit_entry(
         &assistant,
-        &(monday + Duration::days(1)).format("%Y-%m-%d").to_string(),
+        &(monday + Days::new(1)).strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -3659,7 +3659,7 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
         StatusCode::OK,
         "approve old entry after send: {body}"
     );
-    let late_day = monday + Duration::days(2);
+    let late_day = monday + Days::new(2);
     let late_absence = app
         .state
         .db
@@ -3667,8 +3667,12 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
         .create(emp_id, sick.id, true, late_day, late_day, None, "approved")
         .await
         .expect("absence created after send");
-    let late_entry =
-        create_and_submit_entry(&assistant, &late_day.format("%Y-%m-%d").to_string(), cat_id).await;
+    let late_entry = create_and_submit_entry(
+        &assistant,
+        &late_day.strftime("%Y-%m-%d").to_string(),
+        cat_id,
+    )
+    .await;
     let (status, body) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -3677,7 +3681,7 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
         .await;
     assert_eq!(status, StatusCode::OK, "approve new old entry: {body}");
 
-    let (next_from, next_to) = month_bounds(first_to + Duration::days(1));
+    let (next_from, next_to) = month_bounds(first_to + Days::new(1));
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry boundary")
@@ -3723,7 +3727,7 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
         .filter(|row| row.user_id == assistant_id)
         .map(|row| row.date)
         .collect();
-    assert_eq!(carried_days, vec![monday + Duration::days(1), late_day]);
+    assert_eq!(carried_days, vec![monday + Days::new(1), late_day]);
     let declared: Vec<_> = data
         .declared_work_days
         .iter()
@@ -3735,7 +3739,7 @@ async fn bookings_and_approvals_older_than_the_first_report_are_carried_after_se
         .map(|day| (day.user_id, day.date))
         .collect();
     let content = payroll_report::reported_content_rows(&data);
-    let next_period = next_from.format("%Y-%m").to_string();
+    let next_period = next_from.strftime("%Y-%m").to_string();
     let recorded = app
         .state
         .db
@@ -3858,10 +3862,7 @@ async fn an_absence_reaching_into_the_first_reported_month_keeps_its_earlier_day
     // Filed after reporting began: a sick note for the week before the first
     // month that runs into its first week.
     let sick = absence_cat(&app.state.pool, "sick").await;
-    let (start, end) = (
-        first_from - Duration::days(7),
-        first_from + Duration::days(6),
-    );
+    let (start, end) = (first_from - Days::new(7), first_from + Days::new(6));
     let absence = app
         .state
         .db
@@ -3916,7 +3917,7 @@ async fn an_absence_reaching_into_the_first_reported_month_keeps_its_earlier_day
         .collect();
     assert_eq!(
         late,
-        vec![(start, first_from - Duration::days(1))],
+        vec![(start, first_from - Days::new(1))],
         "the days before the first month are reported too"
     );
     assert!(
@@ -3950,16 +3951,16 @@ async fn a_stuck_month_does_not_freeze_carry_over_for_the_months_after_it() {
     // and `reporting` is the one being assembled now.
     let reporting_monday = anchor_monday();
     let (reporting_from, _reporting_to) = month_bounds(reporting_monday);
-    let (delivered_from, delivered_to) = month_bounds(reporting_from - Duration::days(1));
-    let (stuck_from, _stuck_to) = month_bounds(delivered_from - Duration::days(1));
-    let stuck_period = stuck_from.format("%Y-%m").to_string();
-    let delivered_period = delivered_from.format("%Y-%m").to_string();
+    let (delivered_from, delivered_to) = month_bounds(reporting_from - Days::new(1));
+    let (stuck_from, _stuck_to) = month_bounds(delivered_from - Days::new(1));
+    let stuck_period = stuck_from.strftime("%Y-%m").to_string();
+    let delivered_period = delivered_from.strftime("%Y-%m").to_string();
 
     // A day in the stuck month, whose own report is still owed.
-    let stuck_day = stuck_from + Duration::days(9);
+    let stuck_day = stuck_from + Days::new(9);
     let stuck_entry = create_and_submit_entry(
         &assistant,
-        &stuck_day.format("%Y-%m-%d").to_string(),
+        &stuck_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -3987,9 +3988,13 @@ async fn a_stuck_month_does_not_freeze_carry_over_for_the_months_after_it() {
 
     // Only afterwards is a day of that month booked and approved — a genuine
     // catch-up, owed to whichever report comes next.
-    let late_day = delivered_from + Duration::days(9);
-    let late =
-        create_and_submit_entry(&assistant, &late_day.format("%Y-%m-%d").to_string(), cat_id).await;
+    let late_day = delivered_from + Days::new(9);
+    let late = create_and_submit_entry(
+        &assistant,
+        &late_day.strftime("%Y-%m-%d").to_string(),
+        cat_id,
+    )
+    .await;
     let (status, _) = lead
         .post("/api/v1/time-entries/batch-approve", &json!({"ids":[late]}))
         .await;
@@ -4020,7 +4025,7 @@ async fn a_stuck_month_does_not_freeze_carry_over_for_the_months_after_it() {
     let members = payroll_report::payroll_members(
         &app.state,
         reporting_from,
-        reporting_from + Duration::days(27),
+        reporting_from + Days::new(27),
         &[],
         false,
         Some(&carried),
@@ -4036,9 +4041,9 @@ async fn a_stuck_month_does_not_freeze_carry_over_for_the_months_after_it() {
         &app.state,
         payroll_report::ReportWindow {
             from: reporting_from,
-            to: reporting_from + Duration::days(27),
+            to: reporting_from + Days::new(27),
             interim: false,
-            created_on: reporting_from + Duration::days(27),
+            created_on: reporting_from + Days::new(27),
             carried: Some(carried),
         },
         &members,
@@ -4049,7 +4054,7 @@ async fn a_stuck_month_does_not_freeze_carry_over_for_the_months_after_it() {
     .await
     .expect("build the report");
 
-    let carried_dates: Vec<NaiveDate> = data.late_entry_rows.iter().map(|row| row.date).collect();
+    let carried_dates: Vec<Date> = data.late_entry_rows.iter().map(|row| row.date).collect();
     assert_eq!(
         carried_dates,
         vec![late_day],
@@ -4076,10 +4081,10 @@ async fn moving_a_reported_day_to_another_month_makes_it_catchable_again() {
 
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     let entry_id =
-        create_and_submit_entry(&assistant, &monday.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &monday.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, _) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -4108,13 +4113,13 @@ async fn moving_a_reported_day_to_another_month_makes_it_catchable_again() {
     );
 
     // An admin corrects the date into the previous month.
-    let (earlier_from, _earlier_to) = month_bounds(from - Duration::days(1));
-    let corrected_day = earlier_from + Duration::days(9);
+    let (earlier_from, _earlier_to) = month_bounds(from - Days::new(1));
+    let corrected_day = earlier_from + Days::new(9);
     let (status, body) = admin
         .put(
             &format!("/api/v1/time-entries/{entry_id}"),
             &json!({
-                "entry_date": corrected_day.format("%Y-%m-%d").to_string(),
+                "entry_date": corrected_day.strftime("%Y-%m-%d").to_string(),
                 "start_time": "08:00",
                 "end_time": "12:00",
                 "category_id": cat_id,
@@ -4141,12 +4146,7 @@ async fn moving_a_reported_day_to_another_month_makes_it_catchable_again() {
         .state
         .db
         .reports
-        .carried_time_entries_before(
-            None,
-            NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
-            from,
-            &[],
-        )
+        .carried_time_entries_before(None, ymd(2000, 1, 1).unwrap(), from, &[])
         .await
         .expect("outstanding days");
     assert!(
@@ -4219,8 +4219,8 @@ async fn a_sent_months_figures_match_what_the_live_path_produced() {
 
     // A long day that crosses the break threshold, plus a split day whose two
     // blocks together cross it — the case the deduction has to merge.
-    let long_day = from + Duration::days(1);
-    let split_day = from + Duration::days(2);
+    let long_day = from + Days::new(1);
+    let split_day = from + Days::new(2);
     let mut ids = Vec::new();
     for (day, start, end) in [
         (long_day, "08:00", "17:00"),
@@ -4231,7 +4231,7 @@ async fn a_sent_months_figures_match_what_the_live_path_produced() {
             .post(
                 "/api/v1/time-entries",
                 &json!({
-                    "entry_date": day.format("%Y-%m-%d").to_string(),
+                    "entry_date": day.strftime("%Y-%m-%d").to_string(),
                     "start_time": start,
                     "end_time": end,
                     "category_id": cat_id,
@@ -4337,7 +4337,7 @@ async fn a_sick_note_filed_after_its_month_was_reported_reaches_the_next_report(
 
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
 
     // A sick note that was there when the month's report went out.
@@ -4368,8 +4368,8 @@ async fn a_sick_note_filed_after_its_month_was_reported_reaches_the_next_report(
     // Only afterwards is a second sick note filed for that same, closed month.
     // A payroll-relevant category auto-approves a past absence, so this never
     // had a chance to hold the month open.
-    let late_sick_from = monday + Duration::days(1);
-    let late_sick_to = monday + Duration::days(2);
+    let late_sick_from = monday + Days::new(1);
+    let late_sick_to = monday + Days::new(2);
     app.state
         .db
         .absences
@@ -4385,7 +4385,7 @@ async fn a_sick_note_filed_after_its_month_was_reported_reaches_the_next_report(
         .await
         .expect("create the late sick note");
 
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry-over boundary");
@@ -4444,7 +4444,7 @@ async fn a_sick_note_filed_after_its_month_was_reported_reaches_the_next_report(
     // carried absence ends before the reported month, so the mark has to reach
     // outside that month to find it — otherwise it would be re-reported every
     // month for ever.
-    let next_period = next_from.format("%Y-%m").to_string();
+    let next_period = next_from.strftime("%Y-%m").to_string();
     app.state
         .db
         .reports
@@ -4501,7 +4501,7 @@ async fn an_absence_changed_during_report_assembly_is_not_marked_as_declared() {
         bootstrap_team_with_suffix(&app, &admin, false, "changed-late-sick").await;
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
     app.state
         .db
@@ -4519,7 +4519,7 @@ async fn an_absence_changed_during_report_assembly_is_not_marked_as_declared() {
         .create(emp_id, sick.id, true, monday, monday, None, "approved")
         .await
         .expect("late sick note");
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry-over boundary");
@@ -4557,12 +4557,12 @@ async fn an_absence_changed_during_report_assembly_is_not_marked_as_declared() {
     );
 
     sqlx::query("UPDATE absences SET end_date=$1 WHERE id=$2")
-        .bind(monday + Duration::days(1))
+        .bind((monday + Days::new(1)).to_sql())
         .bind(absence.id)
         .execute(&app.state.pool)
         .await
         .expect("change the sick note after report assembly");
-    let next_period = next_from.format("%Y-%m").to_string();
+    let next_period = next_from.strftime("%Y-%m").to_string();
     app.state
         .db
         .payroll_queue
@@ -4632,7 +4632,7 @@ async fn a_reported_absence_cancelled_later_is_sent_for_manual_review_once() {
     let employee = login_change_pw(&app, "emp-payroll-cancellation@example.com", &emp_pw).await;
     let day = anchor_monday();
     let (from, to) = month_bounds(day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
     let absence = app
         .state
@@ -4664,8 +4664,8 @@ async fn a_reported_absence_cancelled_later_is_sent_for_manual_review_once() {
             emp_id,
             sick.id,
             true,
-            day + Duration::days(1),
-            day + Duration::days(1),
+            day + Days::new(1),
+            day + Days::new(1),
             None,
             "approved",
         )
@@ -4708,7 +4708,7 @@ async fn a_reported_absence_cancelled_later_is_sent_for_manual_review_once() {
         .post(&format!("/api/v1/users/{emp_id}/archive"), &json!({}))
         .await;
     assert_eq!(status, StatusCode::OK, "archive the employee: {body}");
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry-over boundary");
@@ -4766,7 +4766,7 @@ async fn a_reported_absence_cancelled_later_is_sent_for_manual_review_once() {
     let content = payroll_report::reported_content_rows(&data);
     assert_eq!(content[0].kind, "absence_cancellation");
 
-    let next_period = next_from.format("%Y-%m").to_string();
+    let next_period = next_from.strftime("%Y-%m").to_string();
     let recorded = app
         .state
         .db
@@ -4848,8 +4848,8 @@ async fn cancellation_migration_catches_post_marker_cancellations_once() {
             emp_id,
             sick.id,
             true,
-            day + Duration::days(1),
-            day + Duration::days(1),
+            day + Days::new(1),
+            day + Days::new(1),
             None,
             "cancelled",
         )
@@ -4913,9 +4913,9 @@ async fn only_withdrawing_an_absence_a_sent_report_contained_needs_payroll_revie
         bootstrap_team_with_suffix(&app, &admin, false, "revoke-review").await;
     let day = anchor_monday();
     let (from, to) = month_bounds(day);
-    let period = from.format("%Y-%m").to_string();
-    let (next_from, _) = month_bounds(to + Duration::days(1));
-    let next_period = next_from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
+    let (next_from, _) = month_bounds(to + Days::new(1));
+    let next_period = next_from.strftime("%Y-%m").to_string();
     // The month of `day` has been reported, the next one has not.
     app.state
         .db
@@ -4933,9 +4933,9 @@ async fn only_withdrawing_an_absence_a_sent_report_contained_needs_payroll_revie
         // A sick note the report printed.
         (sick.id, day, &period),
         // A holiday the backfill marked: never a payroll category.
-        (vacation.id, day + Duration::days(1), &period),
+        (vacation.id, day + Days::new(1), &period),
         // A sick note the backfill marked for a month not reported yet.
-        (sick.id, next_from + Duration::days(1), &next_period),
+        (sick.id, next_from + Days::new(1), &next_period),
     ] {
         let absence = app
             .state
@@ -5005,7 +5005,7 @@ async fn people_archived_before_the_report_still_get_their_last_month() {
     let (open_id, open_pw) = create_assistant(&admin, lead_id, "archived-open").await;
     let open = login_change_pw(&app, "aushilfe-archived-open@example.com", &open_pw).await;
     let day = anchor_monday();
-    let day_iso = day.format("%Y-%m-%d").to_string();
+    let day_iso = day.strftime("%Y-%m-%d").to_string();
     let (from, to) = month_bounds(day);
 
     // One assistant's last shift was approved. The other's was not, and
@@ -5138,8 +5138,8 @@ async fn a_sent_months_absences_do_not_grow_after_the_fact() {
             emp_id,
             sick.id,
             true,
-            from + Duration::days(8),
-            from + Duration::days(9),
+            from + Days::new(8),
+            from + Days::new(9),
             None,
             "approved",
         )
@@ -5179,8 +5179,8 @@ async fn a_sent_months_absences_do_not_grow_after_the_fact() {
             emp_id,
             sick.id,
             true,
-            from + Duration::days(15),
-            from + Duration::days(16),
+            from + Days::new(15),
+            from + Days::new(16),
             None,
             "approved",
         )
@@ -5211,7 +5211,7 @@ async fn a_departed_employees_late_sick_note_is_still_reported() {
 
     let monday = anchor_monday();
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
 
     // That month's report goes out — the employee had nothing in it.
@@ -5233,8 +5233,8 @@ async fn a_departed_employees_late_sick_note_is_still_reported() {
 
     // Afterwards a sick note turns up for that closed month — auto-approved,
     // because a payroll-relevant category approves past dates on the spot.
-    let sick_from = monday + Duration::days(1);
-    let sick_to = monday + Duration::days(2);
+    let sick_from = monday + Days::new(1);
+    let sick_to = monday + Days::new(2);
     app.state
         .db
         .absences
@@ -5248,7 +5248,7 @@ async fn a_departed_employees_late_sick_note_is_still_reported() {
         .await;
     assert_eq!(status, StatusCode::OK, "archive the employee: {body}");
 
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
     let carried = payroll_report::carry_over_boundary(&app.state.pool, next_from)
         .await
         .expect("carry-over boundary");
@@ -5321,8 +5321,8 @@ async fn a_sick_note_spanning_the_month_boundary_declares_its_earlier_days() {
     let reporting = zerf::background::schedule::previous_period(today);
     let (reporting_from, reporting_to) =
         zerf::background::schedule::period_bounds(&reporting).expect("bounds");
-    let (earlier_from, earlier_to) = month_bounds(reporting_from - Duration::days(1));
-    let earlier_period = earlier_from.format("%Y-%m").to_string();
+    let (earlier_from, earlier_to) = month_bounds(reporting_from - Days::new(1));
+    let earlier_period = earlier_from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
 
     // The earlier month's report goes out with nothing in it for this person.
@@ -5344,10 +5344,10 @@ async fn a_sick_note_spanning_the_month_boundary_declares_its_earlier_days() {
 
     // Only afterwards is a sick note filed that straddles the boundary: the
     // last three days of the closed month and the first two of the new one.
-    let sick_from = earlier_to - Duration::days(2);
+    let sick_from = earlier_to - Days::new(2);
     // Far enough into the new month to cover workdays: the first days of a
     // month can be a weekend, and a weekend-only stretch has no payroll days.
-    let sick_to = reporting_from + Duration::days(4);
+    let sick_to = reporting_from + Days::new(4);
     app.state
         .db
         .absences
@@ -5434,19 +5434,19 @@ async fn a_month_due_but_not_yet_queued_is_not_raided_for_catch_up_days() {
 
     let today = zerf::services::settings::app_today(&app.state.pool).await;
     let (current_from, _current_to) = month_bounds(today);
-    let (previous_from, _previous_to) = month_bounds(current_from - Duration::days(1));
-    let previous_period = previous_from.format("%Y-%m").to_string();
-    let (two_back_from, _) = month_bounds(previous_from - Duration::days(1));
-    let two_back_period = two_back_from.format("%Y-%m").to_string();
+    let (previous_from, _previous_to) = month_bounds(current_from - Days::new(1));
+    let previous_period = previous_from.strftime("%Y-%m").to_string();
+    let (two_back_from, _) = month_bounds(previous_from - Days::new(1));
+    let two_back_period = two_back_from.strftime("%Y-%m").to_string();
 
     // A Monday in the middle of the month just finished — every month has one
     // in this window, whatever day of the week it starts on.
-    let mut worked = previous_from + Duration::days(9);
-    while worked.weekday() != chrono::Weekday::Mon {
-        worked += Duration::days(1);
+    let mut worked = previous_from + Days::new(9);
+    while worked.weekday() != Weekday::Monday {
+        worked += Days::new(1);
     }
     let entry_id =
-        create_and_submit_entry(&assistant, &worked.format("%Y-%m-%d").to_string(), cat_id).await;
+        create_and_submit_entry(&assistant, &worked.strftime("%Y-%m-%d").to_string(), cat_id).await;
     let (status, body) = lead
         .post(
             "/api/v1/time-entries/batch-approve",
@@ -5553,8 +5553,8 @@ async fn an_assistants_late_sick_note_does_not_pull_them_into_the_report() {
     let reporting = zerf::background::schedule::previous_period(today);
     let (reporting_from, reporting_to) =
         zerf::background::schedule::period_bounds(&reporting).expect("bounds");
-    let (earlier_from, earlier_to) = month_bounds(reporting_from - Duration::days(1));
-    let earlier_period = earlier_from.format("%Y-%m").to_string();
+    let (earlier_from, earlier_to) = month_bounds(reporting_from - Days::new(1));
+    let earlier_period = earlier_from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
 
     app.state
@@ -5576,7 +5576,7 @@ async fn an_assistants_late_sick_note_does_not_pull_them_into_the_report() {
             assistant_id,
             sick.id,
             true,
-            earlier_to - Duration::days(3),
+            earlier_to - Days::new(3),
             earlier_to,
             None,
             "approved",
@@ -5632,9 +5632,9 @@ async fn a_sick_note_running_into_a_month_still_owed_still_declares_the_reported
     let reporting = zerf::background::schedule::previous_period(today);
     let (reporting_from, reporting_to) =
         zerf::background::schedule::period_bounds(&reporting).expect("bounds");
-    let (owed_from, _owed_to) = month_bounds(reporting_from - Duration::days(1));
-    let owed_period = owed_from.format("%Y-%m").to_string();
-    let (_delivered_from, delivered_to) = month_bounds(owed_from - Duration::days(1));
+    let (owed_from, _owed_to) = month_bounds(reporting_from - Days::new(1));
+    let owed_period = owed_from.strftime("%Y-%m").to_string();
+    let (_delivered_from, delivered_to) = month_bounds(owed_from - Days::new(1));
     let sick = absence_cat(&app.state.pool, "sick").await;
 
     // The older month has been delivered; the one after it is still queued.
@@ -5656,8 +5656,8 @@ async fn a_sick_note_running_into_a_month_still_owed_still_declares_the_reported
 
     // The sick note straddles the two: the last three days of the delivered
     // month and the first days of the one still owed.
-    let sick_from = delivered_to - Duration::days(2);
-    let sick_to = owed_from + Duration::days(4);
+    let sick_from = delivered_to - Days::new(2);
+    let sick_to = owed_from + Days::new(4);
     let absence = app
         .state
         .db
@@ -5795,8 +5795,8 @@ async fn an_absence_in_a_month_still_owed_does_not_create_a_catch_up_member() {
     let reporting = zerf::background::schedule::previous_period(today);
     let (reporting_from, reporting_to) =
         zerf::background::schedule::period_bounds(&reporting).expect("reporting bounds");
-    let (owed_from, owed_to) = month_bounds(reporting_from - Duration::days(1));
-    let owed_period = owed_from.format("%Y-%m").to_string();
+    let (owed_from, owed_to) = month_bounds(reporting_from - Days::new(1));
+    let owed_period = owed_from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
 
     app.state
@@ -5821,7 +5821,7 @@ async fn an_absence_in_a_month_still_owed_does_not_create_a_catch_up_member() {
             emp_id,
             sick.id,
             true,
-            owed_from + Duration::days(10),
+            owed_from + Days::new(10),
             owed_to,
             None,
             "approved",
@@ -5871,10 +5871,10 @@ async fn payroll_declared_days_exact_rebook_has_no_correction_or_phantom_member(
 
     let worked_day = anchor_monday();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let original = create_and_submit_entry(
         &assistant,
-        &worked_day.format("%Y-%m-%d").to_string(),
+        &worked_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -5918,7 +5918,7 @@ async fn payroll_declared_days_exact_rebook_has_no_correction_or_phantom_member(
         .post(
             "/api/v1/reopen-requests",
             &json!({
-                "week_start": worked_day.format("%Y-%m-%d").to_string(),
+                "week_start": worked_day.strftime("%Y-%m-%d").to_string(),
                 "reason": "replace the booking"
             }),
         )
@@ -5941,7 +5941,7 @@ async fn payroll_declared_days_exact_rebook_has_no_correction_or_phantom_member(
     assert_eq!(status, StatusCode::OK, "delete original draft: {body}");
     let replacement = create_and_submit_entry(
         &assistant,
-        &worked_day.format("%Y-%m-%d").to_string(),
+        &worked_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -5953,7 +5953,7 @@ async fn payroll_declared_days_exact_rebook_has_no_correction_or_phantom_member(
         .await;
     assert_eq!(status, StatusCode::OK, "approve replacement day: {body}");
 
-    let next_from = to + Duration::days(1);
+    let next_from = to + Days::new(1);
     let (_next_month_start, next_to) = month_bounds(next_from);
     let carried = payroll_report::CarriedDays {
         since: from,
@@ -6040,10 +6040,10 @@ async fn payroll_declared_days_second_shift_recomputes_the_whole_days_break() {
 
     let worked_day = anchor_monday();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let first_shift = create_and_submit_entry(
         &assistant,
-        &worked_day.format("%Y-%m-%d").to_string(),
+        &worked_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -6082,7 +6082,7 @@ async fn payroll_declared_days_second_shift_recomputes_the_whole_days_break() {
         .post(
             "/api/v1/time-entries",
             &json!({
-                "entry_date": worked_day.format("%Y-%m-%d").to_string(),
+                "entry_date": worked_day.strftime("%Y-%m-%d").to_string(),
                 "start_time": "12:00",
                 "end_time": "15:30",
                 "category_id": cat_id,
@@ -6107,7 +6107,7 @@ async fn payroll_declared_days_second_shift_recomputes_the_whole_days_break() {
         .await;
     assert_eq!(status, StatusCode::OK, "approve second shift: {body}");
 
-    let next_from = to + Duration::days(1);
+    let next_from = to + Days::new(1);
     let (_next_month_start, next_to) = month_bounds(next_from);
     let carried = payroll_report::CarriedDays {
         since: from,
@@ -6178,10 +6178,10 @@ async fn payroll_declared_days_cross_month_move_is_signed_and_history_stays_fixe
 
     let original_day = anchor_monday();
     let (from, to) = month_bounds(original_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let entry_id = create_and_submit_entry(
         &assistant,
-        &original_day.format("%Y-%m-%d").to_string(),
+        &original_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -6216,8 +6216,8 @@ async fn payroll_declared_days_cross_month_move_is_signed_and_history_stays_fixe
         .await
         .expect("record the original report");
 
-    let (earlier_from, earlier_to) = month_bounds(from - Duration::days(1));
-    let earlier_period = earlier_from.format("%Y-%m").to_string();
+    let (earlier_from, earlier_to) = month_bounds(from - Days::new(1));
+    let earlier_period = earlier_from.strftime("%Y-%m").to_string();
     app.state
         .db
         .reports
@@ -6234,12 +6234,12 @@ async fn payroll_declared_days_cross_month_move_is_signed_and_history_stays_fixe
         )
         .await
         .expect("record the target month's known zero baseline");
-    let corrected_day = earlier_from + Duration::days(9);
+    let corrected_day = earlier_from + Days::new(9);
     let (status, body) = admin
         .put(
             &format!("/api/v1/time-entries/{entry_id}"),
             &json!({
-                "entry_date": corrected_day.format("%Y-%m-%d").to_string(),
+                "entry_date": corrected_day.strftime("%Y-%m-%d").to_string(),
                 "start_time": "08:00",
                 "end_time": "12:00",
                 "category_id": cat_id,
@@ -6249,9 +6249,9 @@ async fn payroll_declared_days_cross_month_move_is_signed_and_history_stays_fixe
         .await;
     assert_eq!(status, StatusCode::OK, "move the approved entry: {body}");
 
-    let reporting_from = to + Duration::days(1);
+    let reporting_from = to + Days::new(1);
     let (_reporting_month_start, reporting_to) = month_bounds(reporting_from);
-    let reporting_period = reporting_from.format("%Y-%m").to_string();
+    let reporting_period = reporting_from.strftime("%Y-%m").to_string();
     let carried = payroll_report::CarriedDays {
         since: earlier_from,
         before: reporting_from,
@@ -6352,12 +6352,12 @@ async fn payroll_declared_days_cross_month_move_is_signed_and_history_stays_fixe
     );
     assert!(historical.late_entry_rows.is_empty());
 
-    let declarations: Vec<(i64, NaiveDate, i64)> = data
+    let declarations: Vec<(i64, Date, i64)> = data
         .declared_work_days
         .iter()
         .map(|day| (day.user_id, day.date, day.minutes))
         .collect();
-    let carried_days: Vec<(i64, NaiveDate)> = data
+    let carried_days: Vec<(i64, Date)> = data
         .carried_work_days
         .iter()
         .map(|day| (day.user_id, day.date))
@@ -6427,7 +6427,7 @@ async fn payroll_declared_days_multi_array_write_groups_and_sums_by_period() {
     let (lead_id, _lead_pw, employee_id, _employee_pw, _monday, _cat_id) =
         bootstrap_team_with_suffix(&app, &admin, false, "ledger-arrays").await;
     let day_one = anchor_monday();
-    let day_two = day_one + Duration::days(1);
+    let day_two = day_one + Days::new(1);
 
     let inserted = app
         .state
@@ -6521,12 +6521,12 @@ async fn payroll_declared_days_delivery_marks_only_the_assembled_entry_snapshot(
         login_change_pw(&app, "aushilfe-ledger-snapshot@example.com", &assistant_pw).await;
 
     let first_day = anchor_monday();
-    let second_day = first_day + Duration::days(1);
+    let second_day = first_day + Days::new(1);
     let (from, to) = month_bounds(first_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let first_id = create_and_submit_entry(
         &assistant,
-        &first_day.format("%Y-%m-%d").to_string(),
+        &first_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -6572,7 +6572,7 @@ async fn payroll_declared_days_delivery_marks_only_the_assembled_entry_snapshot(
 
     let second_id = create_and_submit_entry(
         &assistant,
-        &second_day.format("%Y-%m-%d").to_string(),
+        &second_day.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -6702,10 +6702,10 @@ async fn payroll_delivery_accounting_is_atomic() {
 
     let worked_day = anchor_monday();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let entry_id = create_and_submit_entry(
         &assistant,
-        &worked_day.format("%Y-%m-%d").to_string(),
+        &worked_day.strftime("%Y-%m-%d").to_string(),
         category_id,
     )
     .await;
@@ -6830,14 +6830,14 @@ async fn payroll_declared_days_partial_deletion_waits_for_the_reopen_to_settle()
 
     let worked_day = anchor_monday();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let mut entry_ids = Vec::new();
     for (start, end) in [("08:00", "10:00"), ("10:00", "12:00")] {
         let (status, body) = assistant
             .post(
                 "/api/v1/time-entries",
                 &json!({
-                    "entry_date": worked_day.format("%Y-%m-%d").to_string(),
+                    "entry_date": worked_day.strftime("%Y-%m-%d").to_string(),
                     "start_time": start,
                     "end_time": end,
                     "category_id": cat_id,
@@ -6887,7 +6887,7 @@ async fn payroll_declared_days_partial_deletion_waits_for_the_reopen_to_settle()
         .post(
             "/api/v1/reopen-requests",
             &json!({
-                "week_start": worked_day.format("%Y-%m-%d").to_string(),
+                "week_start": worked_day.strftime("%Y-%m-%d").to_string(),
                 "reason": "remove duplicate shift"
             }),
         )
@@ -6907,7 +6907,7 @@ async fn payroll_declared_days_partial_deletion_waits_for_the_reopen_to_settle()
         .await;
     assert_eq!(status, StatusCode::OK, "delete duplicate shift: {body}");
 
-    let next_from = to + Duration::days(1);
+    let next_from = to + Days::new(1);
     let (_next_start, next_to) = month_bounds(next_from);
     let carried = payroll_report::CarriedDays {
         since: from,
@@ -6996,10 +6996,10 @@ async fn payroll_no_ledger_fallback_edit_does_not_repeat_a_carried_shift() {
 
     let worked_day = anchor_monday();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let original = create_and_submit_entry(
         &assistant,
-        &worked_day.format("%Y-%m-%d").to_string(),
+        &worked_day.strftime("%Y-%m-%d").to_string(),
         category_id,
     )
     .await;
@@ -7039,7 +7039,7 @@ async fn payroll_no_ledger_fallback_edit_does_not_repeat_a_carried_shift() {
         .post(
             "/api/v1/time-entries",
             &json!({
-                "entry_date": worked_day.format("%Y-%m-%d").to_string(),
+                "entry_date": worked_day.strftime("%Y-%m-%d").to_string(),
                 "start_time": "12:00",
                 "end_time": "14:00",
                 "category_id": category_id,
@@ -7064,9 +7064,9 @@ async fn payroll_no_ledger_fallback_edit_does_not_repeat_a_carried_shift() {
         .await;
     assert_eq!(status, StatusCode::OK, "approve fallback shift: {body}");
 
-    let reporting_from = to + Duration::days(1);
+    let reporting_from = to + Days::new(1);
     let (_, reporting_to) = month_bounds(reporting_from);
-    let reporting_period = reporting_from.format("%Y-%m").to_string();
+    let reporting_period = reporting_from.strftime("%Y-%m").to_string();
     let carried = payroll_report::CarriedDays {
         since: from,
         before: reporting_from,
@@ -7110,7 +7110,7 @@ async fn payroll_no_ledger_fallback_edit_does_not_repeat_a_carried_shift() {
         "an unknowable historical baseline must not be converted into a partial ledger baseline"
     );
 
-    let carried_days: Vec<(i64, NaiveDate)> = data
+    let carried_days: Vec<(i64, Date)> = data
         .carried_work_days
         .iter()
         .map(|day| (day.user_id, day.date))
@@ -7141,7 +7141,7 @@ async fn payroll_no_ledger_fallback_edit_does_not_repeat_a_carried_shift() {
         .put(
             &format!("/api/v1/time-entries/{fallback_entry}"),
             &json!({
-                "entry_date": worked_day.format("%Y-%m-%d").to_string(),
+                "entry_date": worked_day.strftime("%Y-%m-%d").to_string(),
                 "start_time": "12:00",
                 "end_time": "15:00",
                 "category_id": category_id,
@@ -7167,7 +7167,7 @@ async fn payroll_no_ledger_fallback_edit_does_not_repeat_a_carried_shift() {
         "a same-month edit cannot clear a no-ledger fallback marker"
     );
 
-    let next_from = reporting_to + Duration::days(1);
+    let next_from = reporting_to + Days::new(1);
     let (_, next_to) = month_bounds(next_from);
     let after_edit = payroll_report::build_report_data(
         &app.state,
@@ -7208,9 +7208,9 @@ async fn payroll_delivery_marks_only_the_absences_in_the_assembled_document() {
         bootstrap_team_with_suffix(&app, &admin, false, "ledger-absence-snapshot").await;
 
     let first_day = anchor_monday();
-    let second_day = first_day + Duration::days(1);
+    let second_day = first_day + Days::new(1);
     let (from, to) = month_bounds(first_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
     let assembled = app
         .state
@@ -7317,7 +7317,7 @@ async fn submissions_tile_requires_the_straddling_weeks_in_month_day_too() {
     );
     let entry_id = create_and_submit_entry(
         &employee,
-        &prior_week_monday.format("%Y-%m-%d").to_string(),
+        &prior_week_monday.strftime("%Y-%m-%d").to_string(),
         cat_id,
     )
     .await;
@@ -7376,7 +7376,7 @@ async fn submissions_card_does_not_count_the_running_week_as_missing() {
 
     let today = zerf::services::settings::app_today(&app.state.pool).await;
     let running_monday = zerf::time_calc::week_monday(today);
-    let month_start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap();
+    let month_start = ymd(today.year(), today.month(), 1).unwrap();
     // A day of the week being worked that belongs to the running month.
     let booked_day = running_monday.max(month_start);
 
@@ -7390,7 +7390,7 @@ async fn submissions_card_does_not_count_the_running_week_as_missing() {
                 "last_name": "Fresh",
                 "role": "employee",
                 "weekly_hours": 39,
-                "start_date": running_monday.format("%Y-%m-%d").to_string(),
+                "start_date": running_monday.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [lead_id],
             }),
         )
@@ -7403,7 +7403,7 @@ async fn submissions_card_does_not_count_the_running_week_as_missing() {
         .post(
             "/api/v1/time-entries",
             &json!({
-                "entry_date": booked_day.format("%Y-%m-%d").to_string(),
+                "entry_date": booked_day.strftime("%Y-%m-%d").to_string(),
                 "start_time": "08:00",
                 "end_time": "12:00",
                 "category_id": cat_id,
@@ -7449,16 +7449,16 @@ async fn submissions_card_counts_every_pending_decision() {
 
     let today = zerf::services::settings::app_today(&app.state.pool).await;
     let running_monday = zerf::time_calc::week_monday(today);
-    let month_start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap();
+    let month_start = ymd(today.year(), today.month(), 1).unwrap();
     let booked_day = running_monday.max(month_start);
-    let vacation_day = booked_day + Duration::days(1);
+    let vacation_day = booked_day + Days::new(1);
     assert!(
         vacation_day.month() == today.month()
-            && vacation_day.weekday().num_days_from_monday() < 5
+            && vacation_day.weekday().to_monday_zero_offset() < 5
             && zerf::time_calc::week_monday(vacation_day) == running_monday,
         "the reference date must leave a second weekday in the running week"
     );
-    let iso = |day: NaiveDate| day.format("%Y-%m-%d").to_string();
+    let iso = |day: Date| day.strftime("%Y-%m-%d").to_string();
 
     // Starting this very week leaves nothing earlier that could be missing, so
     // only the pending decisions below can colour this person.
@@ -7578,13 +7578,13 @@ async fn submissions_card_counts_a_request_for_a_later_week_of_the_running_month
 
     let today = zerf::services::settings::app_today(&app.state.pool).await;
     let running_monday = zerf::time_calc::week_monday(today);
-    let later_day = running_monday + Duration::days(14);
+    let later_day = running_monday + Days::new(14);
     assert_eq!(
         later_day.month(),
         today.month(),
         "the reference date must leave a later week in the running month"
     );
-    let iso = |day: NaiveDate| day.format("%Y-%m-%d").to_string();
+    let iso = |day: Date| day.strftime("%Y-%m-%d").to_string();
 
     let (status, body) = admin
         .post(
@@ -7669,7 +7669,12 @@ async fn submissions_card_ignores_rows_before_the_start_date() {
     let person = login_change_pw(&app, "zero-hours-pre-start@example.com", &temp_pw(&body)).await;
 
     let booked_day = anchor_monday();
-    create_and_submit_entry(&person, &booked_day.format("%Y-%m-%d").to_string(), cat_id).await;
+    create_and_submit_entry(
+        &person,
+        &booked_day.strftime("%Y-%m-%d").to_string(),
+        cat_id,
+    )
+    .await;
     let previous_month = "/api/v1/reports/submission-status";
     assert_eq!(
         submissions_card_status(&admin, previous_month, person_id).await,
@@ -7678,9 +7683,7 @@ async fn submissions_card_ignores_rows_before_the_start_date() {
     );
 
     // The start date moves past the entry: it is now hidden everywhere.
-    let new_start = (booked_day + Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
+    let new_start = (booked_day + Days::new(1)).strftime("%Y-%m-%d").to_string();
     let (status, body) = admin
         .put(
             &format!("/api/v1/users/{person_id}"),
@@ -7709,7 +7712,7 @@ async fn submissions_card_leaves_out_people_who_have_left() {
     let employee = login_change_pw(&app, "emp-left-out@example.com", &emp_pw).await;
 
     // One handed-in day of the previous month, then they leave.
-    let day = anchor_monday().format("%Y-%m-%d").to_string();
+    let day = anchor_monday().strftime("%Y-%m-%d").to_string();
     create_and_submit_entry(&employee, &day, cat_id).await;
     let (status, body) = admin
         .post(&format!("/api/v1/users/{emp_id}/archive"), &json!({}))
@@ -7749,9 +7752,9 @@ async fn payroll_declared_days_successive_corrections_accumulate_the_baseline() 
     let language = zerf::i18n::Language::from_setting("en");
 
     let worked_day = anchor_monday();
-    let worked_iso = worked_day.format("%Y-%m-%d").to_string();
+    let worked_iso = worked_day.strftime("%Y-%m-%d").to_string();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     // The day as its own month's report declared it: 08:00-12:00.
     let first_shift = create_and_submit_entry(&assistant, &worked_iso, cat_id).await;
@@ -7821,7 +7824,7 @@ async fn payroll_declared_days_successive_corrections_accumulate_the_baseline() 
 
     // Each correcting report covers the month after the one before it, so the
     // two declarations land under different periods and must be summed.
-    let correct = |report_from: NaiveDate, report_to: NaiveDate| {
+    let correct = |report_from: Date, report_to: Date| {
         let app = &app;
         let language = &language;
         async move {
@@ -7857,17 +7860,17 @@ async fn payroll_declared_days_successive_corrections_accumulate_the_baseline() 
             )
             .await
             .expect("build the correcting report");
-            let declared: Vec<(i64, NaiveDate, i64)> = data
+            let declared: Vec<(i64, Date, i64)> = data
                 .declared_work_days
                 .iter()
                 .map(|day| (day.user_id, day.date, day.minutes))
                 .collect();
-            let carried_days: Vec<(i64, NaiveDate)> = data
+            let carried_days: Vec<(i64, Date)> = data
                 .carried_work_days
                 .iter()
                 .map(|day| (day.user_id, day.date))
                 .collect();
-            let report_period = report_from.format("%Y-%m").to_string();
+            let report_period = report_from.strftime("%Y-%m").to_string();
             app.state
                 .db
                 .reports
@@ -7898,7 +7901,7 @@ async fn payroll_declared_days_successive_corrections_accumulate_the_baseline() 
 
     // First correction: a 13:00-15:00 shift adds two hours to a 240-minute day.
     add_shift("13:00", "15:00").await;
-    let first_from = to + Duration::days(1);
+    let first_from = to + Days::new(1);
     let (_, first_to) = month_bounds(first_from);
     assert_eq!(
         correct(first_from, first_to).await,
@@ -7909,7 +7912,7 @@ async fn payroll_declared_days_successive_corrections_accumulate_the_baseline() 
     // Second correction: another hour on the same day. The baseline is now
     // 240 + 120, so only the new hour may be declared.
     add_shift("16:00", "17:00").await;
-    let second_from = first_to + Duration::days(1);
+    let second_from = first_to + Days::new(1);
     let (_, second_to) = month_bounds(second_from);
     assert_eq!(
         correct(second_from, second_to).await,
@@ -7952,9 +7955,9 @@ async fn payroll_declared_days_correction_survives_the_person_being_archived() {
         login_change_pw(&app, "aushilfe-ledger-archived@example.com", &assistant_pw).await;
 
     let worked_day = anchor_monday();
-    let worked_iso = worked_day.format("%Y-%m-%d").to_string();
+    let worked_iso = worked_day.strftime("%Y-%m-%d").to_string();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     let first_shift = create_and_submit_entry(&assistant, &worked_iso, cat_id).await;
     let (status, body) = lead
@@ -8024,7 +8027,7 @@ async fn payroll_declared_days_correction_survives_the_person_being_archived() {
         .await;
     assert_eq!(status, StatusCode::OK, "archive the assistant: {body}");
 
-    let next_from = to + Duration::days(1);
+    let next_from = to + Days::new(1);
     let (_, next_to) = month_bounds(next_from);
     let carried = payroll_report::CarriedDays {
         since: from,
@@ -8088,9 +8091,9 @@ async fn payroll_declared_days_unrelated_stray_draft_does_not_block_a_different_
     let assistant = login_change_pw(&app, "aushilfe-ledger-stray@example.com", &assistant_pw).await;
 
     let worked_day = anchor_monday();
-    let worked_iso = worked_day.format("%Y-%m-%d").to_string();
+    let worked_iso = worked_day.strftime("%Y-%m-%d").to_string();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     // The day whose correction we actually want to observe.
     let first_shift = create_and_submit_entry(&assistant, &worked_iso, cat_id).await;
@@ -8162,12 +8165,12 @@ async fn payroll_declared_days_unrelated_stray_draft_does_not_block_a_different_
     // An entirely unrelated draft, on a *different* already-reported day, that
     // nobody ever resubmits. Its own month is a different month than the one
     // being corrected above.
-    let stray_day = worked_day - Duration::days(21);
+    let stray_day = worked_day - Days::new(21);
     let (status, body) = assistant
         .post(
             "/api/v1/time-entries",
             &json!({
-                "entry_date": stray_day.format("%Y-%m-%d").to_string(),
+                "entry_date": stray_day.strftime("%Y-%m-%d").to_string(),
                 "start_time": "08:00",
                 "end_time": "09:00",
                 "category_id": cat_id,
@@ -8177,11 +8180,11 @@ async fn payroll_declared_days_unrelated_stray_draft_does_not_block_a_different_
         .await;
     assert_eq!(status, StatusCode::OK, "create the stray draft: {body}");
 
-    let next_from = to + Duration::days(1);
+    let next_from = to + Days::new(1);
     let (_, next_to) = month_bounds(next_from);
     // Wide enough to cover both the stray draft's month and the reported day.
     let carried = payroll_report::CarriedDays {
-        since: stray_day - Duration::days(31),
+        since: stray_day - Days::new(31),
         before: next_from,
         owed_periods: Vec::new(),
         reported_as: None,
@@ -8221,7 +8224,7 @@ async fn payroll_declared_days_unrelated_stray_draft_does_not_block_a_different_
     let stray_entries: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM time_entries WHERE user_id=$1 AND entry_date=$2")
             .bind(assistant_id)
-            .bind(stray_day)
+            .bind(stray_day.to_sql())
             .fetch_all(&app.state.pool)
             .await
             .expect("find the stray entry");
@@ -8260,7 +8263,7 @@ async fn payroll_declared_days_unrelated_stray_draft_does_not_block_a_different_
     )
     .await
     .expect("build after the stray draft settles");
-    let mut rows: Vec<(NaiveDate, i64)> = data
+    let mut rows: Vec<(Date, i64)> = data
         .late_entry_rows
         .iter()
         .map(|row| (row.date, row.minutes))
@@ -8329,9 +8332,9 @@ async fn payroll_no_ledger_fallback_computes_the_break_over_the_whole_day() {
     }
 
     let worked_day = anchor_monday();
-    let worked_iso = worked_day.format("%Y-%m-%d").to_string();
+    let worked_iso = worked_day.strftime("%Y-%m-%d").to_string();
     let (from, to) = month_bounds(worked_day);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
 
     // The originally reported shift: 08:00-12:00, 240 minutes, under the
     // 6-hour threshold on its own.
@@ -8403,7 +8406,7 @@ async fn payroll_no_ledger_fallback_computes_the_break_over_the_whole_day() {
         .await;
     assert_eq!(status, StatusCode::OK, "approve second shift: {body}");
 
-    let reporting_from = to + Duration::days(1);
+    let reporting_from = to + Days::new(1);
     let (_, reporting_to) = month_bounds(reporting_from);
     let carried = payroll_report::CarriedDays {
         since: from,
@@ -8466,7 +8469,7 @@ async fn payroll_absence_days_never_exceed_the_week_they_share() {
     let monday = [3i64, 4, 2, 5]
         .into_iter()
         .map(|weeks_back| next_monday(-7 * weeks_back))
-        .find(|monday| (*monday + Duration::days(4)).month() == monday.month())
+        .find(|monday| (*monday + Days::new(4)).month() == monday.month())
         .expect("a Monday whose Mon-Fri week stays inside one month");
     let (from, to) = month_bounds(monday);
 
@@ -8497,7 +8500,7 @@ async fn payroll_absence_days_never_exceed_the_week_they_share() {
             sick.id,
             true,
             monday,
-            monday + Duration::days(1),
+            monday + Days::new(1),
             None,
             "approved",
         )
@@ -8511,8 +8514,8 @@ async fn payroll_absence_days_never_exceed_the_week_they_share() {
             user_id,
             unpaid.id,
             false,
-            monday + Duration::days(2),
-            monday + Duration::days(3),
+            monday + Days::new(2),
+            monday + Days::new(3),
             None,
             "approved",
         )
@@ -8545,7 +8548,7 @@ async fn payroll_absence_days_never_exceed_the_week_they_share() {
     .expect("build report data");
 
     let rows = data.absence_rows.as_ref().expect("absence section enabled");
-    let printed: Vec<(String, NaiveDate, NaiveDate, f64)> = rows
+    let printed: Vec<(String, Date, Date, f64)> = rows
         .iter()
         .filter(|row| row.user_id == user_id)
         .map(|row| (row.category.clone(), row.from, row.to, row.days))
@@ -8560,11 +8563,11 @@ async fn payroll_absence_days_never_exceed_the_week_they_share() {
         &app.state.pool,
         user_id,
         &[
-            (monday, monday + Duration::days(1)),
-            (monday + Duration::days(2), monday + Duration::days(3)),
+            (monday, monday + Days::new(1)),
+            (monday + Days::new(2), monday + Days::new(3)),
         ],
         monday,
-        monday + Duration::days(6),
+        monday + Days::new(6),
     )
     .await
     .expect("the week's leave days")
@@ -8605,9 +8608,9 @@ async fn payroll_late_and_regular_absences_share_the_weekly_quota() {
         .await
         .expect("use the count-based schedule");
 
-    let previous_day = NaiveDate::from_ymd_opt(2029, 12, 31).unwrap();
-    let from = NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-    let to = NaiveDate::from_ymd_opt(2030, 1, 31).unwrap();
+    let previous_day = ymd(2029, 12, 31).unwrap();
+    let from = ymd(2030, 1, 1).unwrap();
+    let to = ymd(2030, 1, 31).unwrap();
     let sick = absence_cat(&app.state.pool, "sick").await;
     let unpaid = absence_cat(&app.state.pool, "unpaid").await;
     app.state
@@ -8632,7 +8635,7 @@ async fn payroll_late_and_regular_absences_share_the_weekly_quota() {
             unpaid.id,
             false,
             from,
-            from + Duration::days(3),
+            from + Days::new(3),
             None,
             "approved",
         )
@@ -8653,7 +8656,7 @@ async fn payroll_late_and_regular_absences_share_the_weekly_quota() {
             interim: false,
             created_on: to,
             carried: Some(payroll_report::CarriedDays {
-                since: NaiveDate::from_ymd_opt(2029, 12, 1).unwrap(),
+                since: ymd(2029, 12, 1).unwrap(),
                 before: from,
                 owed_periods: Vec::new(),
                 reported_as: None,
@@ -8706,10 +8709,10 @@ async fn a_late_absence_sharing_a_previously_reported_quota_requires_review() {
     let monday = [3i64, 4, 2, 5]
         .into_iter()
         .map(|weeks| next_monday(-7 * weeks))
-        .find(|day| (*day + Duration::days(4)).month() == day.month())
+        .find(|day| (*day + Days::new(4)).month() == day.month())
         .expect("week inside one month");
     let (from, to) = month_bounds(monday);
-    let period = from.format("%Y-%m").to_string();
+    let period = from.strftime("%Y-%m").to_string();
     let sick = absence_cat(&app.state.pool, "sick").await;
     app.state
         .db
@@ -8719,7 +8722,7 @@ async fn a_late_absence_sharing_a_previously_reported_quota_requires_review() {
             sick.id,
             true,
             monday,
-            monday + Duration::days(2),
+            monday + Days::new(2),
             None,
             "approved",
         )
@@ -8739,14 +8742,14 @@ async fn a_late_absence_sharing_a_previously_reported_quota_requires_review() {
             user_id,
             sick.id,
             true,
-            monday + Duration::days(3),
-            monday + Duration::days(4),
+            monday + Days::new(3),
+            monday + Days::new(4),
             None,
             "approved",
         )
         .await
         .expect("create late absence");
-    let (next_from, next_to) = month_bounds(to + Duration::days(1));
+    let (next_from, next_to) = month_bounds(to + Days::new(1));
     let members = app
         .state
         .db
@@ -8785,7 +8788,7 @@ async fn a_late_absence_sharing_a_previously_reported_quota_requires_review() {
             data.absence_review_rows[0].from,
             data.absence_review_rows[0].to
         ),
-        (monday + Duration::days(3), monday + Duration::days(4)),
+        (monday + Days::new(3), monday + Days::new(4)),
     );
     assert!(data
         .late_absence_snapshots
@@ -8802,7 +8805,7 @@ async fn a_late_absence_sharing_a_previously_reported_quota_requires_review() {
     );
     assert!(String::from_utf8_lossy(&pdf).contains("Absences - review days"));
     let content = payroll_report::reported_content_rows(&data);
-    let next_period = next_from.format("%Y-%m").to_string();
+    let next_period = next_from.strftime("%Y-%m").to_string();
     let recorded = app
         .state
         .db
@@ -8851,7 +8854,7 @@ async fn an_absence_absorbed_by_its_week_is_still_marked_as_reported() {
     let monday = [3i64, 4, 2, 5]
         .into_iter()
         .map(|weeks_back| next_monday(-7 * weeks_back))
-        .find(|monday| (*monday + Duration::days(4)).month() == monday.month())
+        .find(|monday| (*monday + Days::new(4)).month() == monday.month())
         .expect("a Monday whose Mon-Fri week stays inside one month");
     let (from, to) = month_bounds(monday);
 
@@ -8882,7 +8885,7 @@ async fn an_absence_absorbed_by_its_week_is_still_marked_as_reported() {
             sick.id,
             true,
             monday,
-            monday + Duration::days(2),
+            monday + Days::new(2),
             None,
             "approved",
         )
@@ -8898,8 +8901,8 @@ async fn an_absence_absorbed_by_its_week_is_still_marked_as_reported() {
             user_id,
             unpaid.id,
             false,
-            monday + Duration::days(3),
-            monday + Duration::days(4),
+            monday + Days::new(3),
+            monday + Days::new(4),
             None,
             "approved",
         )

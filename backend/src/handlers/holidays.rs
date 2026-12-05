@@ -7,13 +7,13 @@ use axum::{
     extract::{Path, Query, State},
     Json,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 pub struct Holiday {
     pub id: i64,
-    pub holiday_date: NaiveDate,
+    pub holiday_date: Date,
     pub name: String,
     pub local_name: Option<String>,
     pub year: i32,
@@ -66,7 +66,7 @@ pub async fn list(
 
 #[derive(Deserialize)]
 pub struct NewHoliday {
-    pub holiday_date: NaiveDate,
+    pub holiday_date: Date,
     pub name: String,
     #[serde(default)]
     pub recurring: bool,

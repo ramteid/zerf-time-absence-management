@@ -9,6 +9,7 @@ use crate::roles::{
     is_admin_role, is_assistant_role, is_team_lead_role, normalize_role, ROLE_ASSISTANT,
 };
 use crate::AppState;
+use jiff::civil::Date;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -95,8 +96,8 @@ pub struct NewUser {
     /// pattern; `workdays_per_week` is derived from how many there are.
     pub work_weekdays: Option<Vec<i16>>,
     pub leave_accounts: Option<Vec<LeaveAccountInput>>,
-    pub start_date: chrono::NaiveDate,
-    pub hire_date: Option<chrono::NaiveDate>,
+    pub start_date: Date,
+    pub hire_date: Option<Date>,
     /// Carry-in flextime minutes, booked once as an `opening_balance`
     /// adjustment dated on `start_date`. `None`/`Some(0)` books nothing.
     pub flextime_opening_balance_min: Option<i64>,
@@ -547,7 +548,7 @@ pub async fn close_pending_for_user_tx(
     tx: &mut crate::db::PgConnection,
     user_id: i64,
     reviewer_id: i64,
-) -> AppResult<Vec<chrono::NaiveDate>> {
+) -> AppResult<Vec<Date>> {
     let submitted_weeks = TimeEntryDb::revert_submitted_to_draft_tx(tx, user_id).await?;
     AbsenceDb::reject_pending_for_user_tx(tx, user_id, reviewer_id, "Time tracking disabled.")
         .await?;
@@ -571,8 +572,8 @@ pub async fn update_basic_tx(
     role: Option<String>,
     weekly_hours: Option<f64>,
     workdays_per_week: Option<i16>,
-    start_date: Option<chrono::NaiveDate>,
-    hire_date: Option<Option<chrono::NaiveDate>>,
+    start_date: Option<Date>,
+    hire_date: Option<Option<Date>>,
     allow_reopen_without_approval: Option<bool>,
     allow_submission_without_approval: Option<bool>,
     tracks_time: Option<bool>,
@@ -1048,7 +1049,7 @@ pub struct ArchiveRequest {
 /// Restore request payload passed from handler to service.
 pub struct RestoreRequest {
     /// Optional new start date for the restored user (avoids flextime gap).
-    pub new_start_date: Option<chrono::NaiveDate>,
+    pub new_start_date: Option<Date>,
     /// New approver IDs for the restored user (required for non-admin).
     pub approver_ids: Vec<i64>,
 }
@@ -1411,7 +1412,7 @@ pub async fn restore_assistant(
     app_state: &AppState,
     requester: &User,
     target_id: i64,
-    new_start_date: Option<chrono::NaiveDate>,
+    new_start_date: Option<Date>,
 ) -> AppResult<User> {
     // Use assert_team_lead_can_manage_assistant — it also fetches by id without an
     // active filter so archived assistants are reachable.
@@ -1491,7 +1492,8 @@ pub async fn restore_assistant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use crate::time_calc::ymd;
+    use jiff::Timestamp;
 
     // Helper: construct a repository User with minimal fields.
     fn repo_user(id: i64, email: &str, role: &str) -> crate::repository::User {
@@ -1504,11 +1506,11 @@ mod tests {
             role: role.to_string(),
             weekly_hours: 39.0,
             workdays_per_week: 5,
-            start_date: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            start_date: ymd(2026, 1, 1).unwrap(),
             hire_date: None,
             active: true,
             must_change_password: false,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             allow_reopen_without_approval: false,
             allow_submission_without_approval: false,
             dark_mode: false,
@@ -1539,14 +1541,14 @@ mod tests {
     #[test]
     fn repo_user_to_auth_user_respects_flag_fields() {
         let mut src = repo_user(7, "bob@example.com", "employee");
-        src.hire_date = chrono::NaiveDate::from_ymd_opt(2020, 3, 1);
+        src.hire_date = ymd(2020, 3, 1);
         src.must_change_password = true;
         src.allow_reopen_without_approval = true;
         src.allow_submission_without_approval = true;
         src.dark_mode = true;
         src.tracks_time = false;
         let auth = repo_user_to_auth_user(src);
-        assert_eq!(auth.hire_date, chrono::NaiveDate::from_ymd_opt(2020, 3, 1));
+        assert_eq!(auth.hire_date, ymd(2020, 3, 1));
         assert!(auth.must_change_password);
         assert!(auth.allow_reopen_without_approval);
         assert!(auth.allow_submission_without_approval);

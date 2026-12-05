@@ -1,8 +1,10 @@
-use chrono::Datelike;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use crate::common::{TestApp, TestClient};
+use jiff::civil::Date;
+use zerf::time_calc::CalendarNumbers;
+use zerf::time_calc::Days;
 
 /// Look up an absence category by slug and return the full record.
 pub async fn absence_cat(
@@ -23,12 +25,11 @@ pub async fn absence_cat(
 /// Without it the helpers fall back to today so local ad-hoc runs still work.
 ///
 /// CI sets `TEST_REFERENCE_DATE=2030-01-07` (a Monday).
-pub fn reference_date() -> chrono::NaiveDate {
+pub fn reference_date() -> Date {
     if let Ok(s) = std::env::var("TEST_REFERENCE_DATE") {
-        chrono::NaiveDate::parse_from_str(&s, "%Y-%m-%d")
-            .expect("TEST_REFERENCE_DATE must be YYYY-MM-DD")
+        Date::strptime("%Y-%m-%d", &s).expect("TEST_REFERENCE_DATE must be YYYY-MM-DD")
     } else {
-        chrono::Local::now().date_naive()
+        jiff::ZonedDateTime::now().date()
     }
 }
 
@@ -73,28 +74,28 @@ pub fn category_id_by_name(body: &Value, name: &str) -> Option<i64> {
 }
 
 /// Next Monday ≥ offset days from the reference date.
-pub fn next_monday(offset_days: i64) -> chrono::NaiveDate {
-    let start = reference_date() + chrono::Duration::days(offset_days);
-    let weekday = start.weekday().num_days_from_monday(); // 0=Mon
+pub fn next_monday(offset_days: i64) -> Date {
+    let start = reference_date() + Days::new(offset_days);
+    let weekday = start.weekday().to_monday_zero_offset(); // 0=Mon
     if weekday == 0 {
         start
     } else {
-        start + chrono::Duration::days((7 - weekday) as i64)
+        start + Days::new((7 - weekday) as i64)
     }
 }
 
 pub fn today() -> String {
-    reference_date().format("%Y-%m-%d").to_string()
+    reference_date().strftime("%Y-%m-%d").to_string()
 }
 
 pub fn date_offset(days: i64) -> String {
-    (reference_date() + chrono::Duration::days(days))
-        .format("%Y-%m-%d")
+    (reference_date() + Days::new(days))
+        .strftime("%Y-%m-%d")
         .to_string()
 }
 
 pub fn year() -> i32 {
-    reference_date().year()
+    reference_date().year_number()
 }
 
 /// Bootstrap admin (id 1, AdminPass!234), one lead, one employee.
@@ -142,7 +143,7 @@ pub async fn bootstrap_team(
     }
 
     let last_mon = next_monday(-14);
-    let monday_iso = last_mon.format("%Y-%m-%d").to_string();
+    let monday_iso = last_mon.strftime("%Y-%m-%d").to_string();
 
     (lead_id, lead_pw, emp_id, emp_pw, monday_iso, cat_id)
 }
@@ -200,7 +201,7 @@ pub async fn bootstrap_team_with_suffix(
     }
 
     let last_mon = next_monday(-14);
-    let monday_iso = last_mon.format("%Y-%m-%d").to_string();
+    let monday_iso = last_mon.strftime("%Y-%m-%d").to_string();
 
     (lead_id, lead_pw, emp_id, emp_pw, monday_iso, cat_id)
 }

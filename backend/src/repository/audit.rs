@@ -1,6 +1,6 @@
 use crate::db::DatabasePool;
 use crate::error::AppResult;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use sqlx::{FromRow, Postgres, QueryBuilder};
 
@@ -14,7 +14,8 @@ pub struct LogEntry {
     pub record_id: i64,
     pub before_data: Option<serde_json::Value>,
     pub after_data: Option<serde_json::Value>,
-    pub occurred_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub occurred_at: Timestamp,
 }
 
 #[derive(Clone)]

@@ -17,11 +17,12 @@
 use crate::error::{AppError, AppResult};
 use crate::services::settings;
 use crate::AppState;
-use chrono::{Datelike, NaiveDate, Weekday};
+use jiff::civil::Date;
+use jiff::civil::Weekday;
 use std::collections::{HashMap, HashSet};
 
 /// One absence's identity within a chain: its id and date range.
-type Range = (i64, NaiveDate, NaiveDate);
+type Range = (i64, Date, Date);
 
 pub async fn load_threshold_days(pool: &crate::db::DatabasePool) -> AppResult<i64> {
     let raw = settings::load_setting(
@@ -38,8 +39,8 @@ pub async fn load_threshold_days(pool: &crate::db::DatabasePool) -> AppResult<i6
 
 /// True for a calendar day that does not interrupt an illness period even
 /// without a covering absence: weekends and public holidays.
-pub(crate) fn is_bridgeable_day(date: NaiveDate, holidays: &HashSet<NaiveDate>) -> bool {
-    matches!(date.weekday(), Weekday::Sat | Weekday::Sun) || holidays.contains(&date)
+pub(crate) fn is_bridgeable_day(date: Date, holidays: &HashSet<Date>) -> bool {
+    matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) || holidays.contains(&date)
 }
 
 /// True when every calendar day strictly between two absence ranges is
@@ -50,16 +51,12 @@ pub(crate) fn is_bridgeable_day(date: NaiveDate, holidays: &HashSet<NaiveDate>) 
 /// row: the row a certificate verdict is printed on must be the same period
 /// the verdict was computed over, or the document contradicts itself (a two-day
 /// row marked "certificate required" under a four-day threshold).
-pub(crate) fn bridges(
-    previous_end: NaiveDate,
-    next_start: NaiveDate,
-    holidays: &HashSet<NaiveDate>,
-) -> bool {
+pub(crate) fn bridges(previous_end: Date, next_start: Date, holidays: &HashSet<Date>) -> bool {
     if next_start <= previous_end {
         return true; // adjacent/overlapping
     }
     let mut day = previous_end;
-    while let Some(next_day) = day.succ_opt() {
+    while let Ok(next_day) = day.tomorrow() {
         if next_day >= next_start {
             break;
         }
@@ -81,11 +78,11 @@ pub(crate) fn bridges(
 /// briefly contain an unvalidated, overlapping hypothetical range — e.g. one
 /// range's span fully containing a later-starting one. Using the true running
 /// maximum keeps the chain from being incorrectly split in that case.
-fn build_chains(ranges: &[Range], holidays: &HashSet<NaiveDate>) -> Vec<Vec<Range>> {
+fn build_chains(ranges: &[Range], holidays: &HashSet<Date>) -> Vec<Vec<Range>> {
     let mut sorted = ranges.to_vec();
     sorted.sort_by_key(|(_, start, _)| *start);
     let mut chains: Vec<Vec<Range>> = Vec::new();
-    let mut chain_max_end: Option<NaiveDate> = None;
+    let mut chain_max_end: Option<Date> = None;
     for range in sorted {
         let continues_last_chain =
             chain_max_end.is_some_and(|max_end| bridges(max_end, range.1, holidays));
@@ -113,7 +110,7 @@ fn chain_span_days(chain: &[Range]) -> i64 {
         .map(|(_, _, e)| *e)
         .max()
         .expect("non-empty chain");
-    (end - start).num_days() + 1
+    i64::from((end - start).get_days()) + 1
 }
 
 /// For one user, decide per medical-certificate-relevant absence whether the
@@ -176,8 +173,8 @@ pub async fn preview_for_range(
     app_state: &AppState,
     user_id: i64,
     category_id: i64,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    start_date: Date,
+    end_date: Date,
     exclude_absence_id: Option<i64>,
 ) -> AppResult<MedicalCertificatePreview> {
     if end_date < start_date {
@@ -232,12 +229,13 @@ pub async fn preview_for_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_calc::ymd;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    fn date(year: i32, month: u32, day: u32) -> Date {
+        ymd(year, month, day).unwrap()
     }
 
-    fn no_holidays() -> HashSet<NaiveDate> {
+    fn no_holidays() -> HashSet<Date> {
         HashSet::new()
     }
 

@@ -14,7 +14,8 @@
 
 use super::{format_minutes, format_signed_minutes, Align, Column, Renderer};
 use crate::i18n::{self, Language};
-use chrono::{Datelike, NaiveDate};
+use crate::time_calc::CalendarNumbers;
+use jiff::civil::Date;
 use std::collections::BTreeMap;
 
 /// Absence table: one row per absence period, clamped to the reported month.
@@ -198,8 +199,8 @@ fn sum_late_entries_per_month(rows: &[PayrollLateEntryRow]) -> Vec<LateEntryMont
         let key = (
             row.employee.as_str(),
             row.user_id,
-            row.date.year(),
-            row.date.month(),
+            row.date.year_number(),
+            row.date.month_number(),
         );
         totals.entry(key).or_insert((0, row.month_total_minutes)).0 += row.minutes;
     }
@@ -227,9 +228,9 @@ pub struct PayrollAbsenceRow {
     /// Display name of the absence category (localized by the caller).
     pub category: String,
     /// Absence start, clamped to the reported month.
-    pub from: NaiveDate,
+    pub from: Date,
     /// Absence end, clamped to the reported month.
-    pub to: NaiveDate,
+    pub to: Date,
     /// Contract workdays covered by the clamped range (holidays excluded).
     pub days: f64,
     /// Whether a medical certificate (AU) is required for this absence, per
@@ -263,7 +264,7 @@ pub struct PayrollLateEntryRow {
     pub user_id: i64,
     pub employee: String,
     /// The day actually worked — always before the reported month.
-    pub date: NaiveDate,
+    pub date: Date,
     pub minutes: i64,
     /// The person's approved net total for the month of `date`, with this
     /// correction included. Every row of one person and month carries the same
@@ -279,7 +280,7 @@ pub struct PayrollLateEntryRow {
 /// accepted the message.
 pub struct PayrollDeclaredWorkDay {
     pub user_id: i64,
-    pub date: NaiveDate,
+    pub date: Date,
     pub minutes: i64,
 }
 
@@ -290,7 +291,7 @@ pub struct PayrollDeclaredWorkDay {
 /// has to be marked so it does not repeat.
 pub struct PayrollCarriedWorkDay {
     pub user_id: i64,
-    pub date: NaiveDate,
+    pub date: Date,
 }
 
 /// One person the report had to leave out, with the reason in the report
@@ -362,7 +363,7 @@ pub struct PayrollReportData {
     /// the attachment's filename: the same month can be sent more than once
     /// (an interim snapshot, then the final report), so the recipient needs to
     /// tell the copies apart and know how current the figures are.
-    pub created_on: NaiveDate,
+    pub created_on: Date,
     /// `Some` whenever the report is not a complete month: a manually
     /// triggered partial send, or an interim snapshot of the running month
     /// (`in_progress`). A complete report carries no notice.
@@ -710,14 +711,15 @@ fn format_days(days: f64, language: &Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_calc::ymd;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    fn date(year: i32, month: u32, day: u32) -> Date {
+        ymd(year, month, day).unwrap()
     }
 
     fn late_row(
         user_id: i64,
-        day: NaiveDate,
+        day: Date,
         minutes: i64,
         month_total_minutes: i64,
     ) -> PayrollLateEntryRow {
@@ -853,7 +855,7 @@ mod tests {
                 days: 0.0,
                 medical_certificate_required: Some(true),
             }],
-            created_on: NaiveDate::from_ymd_opt(2026, 9, 2).unwrap(),
+            created_on: ymd(2026, 9, 2).unwrap(),
             provisional: None,
         };
         let bytes = render_payroll_report_pdf(&data, &language);
@@ -899,7 +901,7 @@ mod tests {
                     days: 0.0,
                     medical_certificate_required: None,
                 }],
-                created_on: NaiveDate::from_ymd_opt(2026, 9, 2).unwrap(),
+                created_on: ymd(2026, 9, 2).unwrap(),
                 provisional: Some(ProvisionalNotice {
                     included: 8,
                     total: 12,
@@ -934,7 +936,7 @@ mod tests {
                 late_absence_snapshots: Vec::new(),
                 cancelled_absence_rows: Vec::new(),
                 absence_review_rows: Vec::new(),
-                created_on: NaiveDate::from_ymd_opt(2026, 9, 2).unwrap(),
+                created_on: ymd(2026, 9, 2).unwrap(),
                 provisional: Some(ProvisionalNotice {
                     included: 5,
                     total: 5,
@@ -966,7 +968,7 @@ mod tests {
             late_absence_snapshots: Vec::new(),
             cancelled_absence_rows: Vec::new(),
             absence_review_rows: Vec::new(),
-            created_on: NaiveDate::from_ymd_opt(2026, 9, 2).unwrap(),
+            created_on: ymd(2026, 9, 2).unwrap(),
             provisional: None,
         };
         let bytes = render_payroll_report_pdf(&data, &language);

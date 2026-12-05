@@ -18,7 +18,7 @@ use crate::repository::{
     FlextimeAdjustment, FlextimeAdjustmentDb, KIND_CORRECTION, MAX_ADJUSTMENT_MIN,
 };
 use crate::AppState;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 /// Longest note accepted with a booking.
@@ -36,18 +36,18 @@ pub struct FlextimeAccount {
     pub has_flextime_account: bool,
     /// The employee's contract start date — the earliest effective date a
     /// booking may carry, and the date the ledger begins at.
-    pub start_date: NaiveDate,
+    pub start_date: Date,
     /// Current balance, or `None` when the user has no flextime account.
     pub balance_min: Option<i64>,
     /// Date the balance is stated as of (end of the last fully approved week).
-    pub balance_as_of: Option<NaiveDate>,
+    pub balance_as_of: Option<Date>,
     pub adjustments: Vec<FlextimeAdjustment>,
 }
 
 /// Payload for booking one adjustment.
 #[derive(Deserialize)]
 pub struct NewAdjustment {
-    pub effective_date: NaiveDate,
+    pub effective_date: Date,
     pub minutes: i64,
     #[serde(default)]
     pub reason: Option<String>,

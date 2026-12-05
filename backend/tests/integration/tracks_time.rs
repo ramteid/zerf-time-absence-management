@@ -2,7 +2,6 @@
 //! Covers: creation guards, endpoint blocking, data preservation on disable,
 //! auto-restore on demotion, admin approval functions unaffected, reports guards.
 
-use chrono::Datelike;
 use reqwest::StatusCode;
 use serde_json::json;
 
@@ -185,7 +184,7 @@ async fn tracks_time_full_workflow() {
 
     // -- Pure-admin cannot manage own reopen requests --
     {
-        let monday = next_monday(-14).format("%Y-%m-%d").to_string();
+        let monday = next_monday(-14).strftime("%Y-%m-%d").to_string();
 
         let (st, _) = pure_admin
             .post(

@@ -16,7 +16,7 @@ async fn admin_full_workflow() {
     {
         let (_, body) = admin.get("/api/v1/categories").await;
         let cat_id = body.as_array().unwrap()[0]["id"].as_i64().unwrap();
-        let monday = next_monday(-14).format("%Y-%m-%d").to_string();
+        let monday = next_monday(-14).strftime("%Y-%m-%d").to_string();
         // Admin is seeded with start_date=today; move it back so past entries work.
         let (st, _) = admin
             .put("/api/v1/users/1", &json!({"start_date": "2024-01-01"}))
@@ -97,7 +97,7 @@ async fn admin_full_workflow() {
     {
         let (_, body) = admin.get("/api/v1/categories").await;
         let cat_id = body.as_array().unwrap()[0]["id"].as_i64().unwrap();
-        let monday = next_monday(-14).format("%Y-%m-%d").to_string();
+        let monday = next_monday(-14).strftime("%Y-%m-%d").to_string();
 
         let (st, body) = admin
             .post(

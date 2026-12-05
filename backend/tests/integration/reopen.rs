@@ -6,6 +6,8 @@ use serde_json::json;
 
 use crate::common::TestApp;
 use crate::helpers::*;
+use jiff::civil::Date;
+use zerf::time_calc::Days;
 
 #[tokio::test]
 async fn submitting_correction_auto_rejects_zombie_reopen_request() {
@@ -144,7 +146,7 @@ async fn approved_correction_only_supersedes_overlapping_rejected_entries() {
         bootstrap_team_with_suffix(&app, &admin, false, "overlap-rejected").await;
     let lead = login_change_pw(&app, "lead-overlap-rejected@example.com", &lead_pw).await;
     let emp = login_change_pw(&app, "emp-overlap-rejected@example.com", &emp_pw).await;
-    let monday = chrono::NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
+    let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
 
     let (status, body) = emp
         .post(
@@ -247,7 +249,7 @@ async fn submitted_correction_resolves_rejected_entry_only_after_approval() {
         bootstrap_team_with_suffix(&app, &admin, false, "partial-rejected").await;
     let lead = login_change_pw(&app, "lead-partial-rejected@example.com", &lead_pw).await;
     let emp = login_change_pw(&app, "emp-partial-rejected@example.com", &emp_pw).await;
-    let monday = chrono::NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
+    let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
 
     let (status, body) = emp
         .post(
@@ -382,7 +384,7 @@ async fn submitted_correction_resolves_rejected_entry_only_after_approval() {
         .expect("load time incomplete dates after approval");
     assert_eq!(
         time_incomplete_dates,
-        Vec::<chrono::NaiveDate>::new(),
+        Vec::<Date>::new(),
         "approved correction closes the overlapping rejected rows"
     );
 
@@ -637,7 +639,7 @@ async fn reopen_full_workflow() {
             bootstrap_team_with_suffix(&app, &admin, false, "2c").await;
         let emp = login_change_pw(&app, "emp-2c@example.com", &emp_pw).await;
         let lead = login_change_pw(&app, "lead-2c@example.com", &lead_pw).await;
-        let monday = chrono::NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
+        let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
 
         let rejected_entry_id = create_and_submit_entry(&emp, &monday_iso, cat_id).await;
         let (st, _) = lead
@@ -690,7 +692,7 @@ async fn reopen_full_workflow() {
             bootstrap_team_with_suffix(&app, &admin, false, "2d").await;
         let emp = login_change_pw(&app, "emp-2d@example.com", &emp_pw).await;
         let lead = login_change_pw(&app, "lead-2d@example.com", &lead_pw).await;
-        let monday = chrono::NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap();
+        let monday = Date::strptime("%Y-%m-%d", &monday_iso).unwrap();
 
         let rejected_entry_id = create_and_submit_entry(&emp, &monday_iso, cat_id).await;
         let (st, _) = lead
@@ -765,10 +767,9 @@ async fn reopen_full_workflow() {
             bootstrap_team_with_suffix(&app, &admin, false, "2b").await;
         let emp = login_change_pw(&app, "emp-2b@example.com", &emp_pw).await;
         let lead = login_change_pw(&app, "lead-2b@example.com", &lead_pw).await;
-        let tuesday_iso = (chrono::NaiveDate::parse_from_str(&monday_iso, "%Y-%m-%d").unwrap()
-            + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
+        let tuesday_iso = (Date::strptime("%Y-%m-%d", &monday_iso).unwrap() + Days::new(1))
+            .strftime("%Y-%m-%d")
+            .to_string();
 
         let monday_entry_id = create_and_submit_entry(&emp, &monday_iso, cat_id).await;
         let (st, body) = emp
@@ -918,8 +919,8 @@ async fn reopen_full_workflow() {
             bootstrap_team_with_suffix(&app, &admin, true, "5").await;
         let emp = login_change_pw(&app, "emp-5@example.com", &emp_pw).await;
 
-        let tuesday = (next_monday(-14) + chrono::Duration::days(1))
-            .format("%Y-%m-%d")
+        let tuesday = (next_monday(-14) + Days::new(1))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, _) = emp
             .post("/api/v1/reopen-requests", &json!({"week_start": tuesday}))
@@ -953,7 +954,7 @@ async fn reopen_full_workflow() {
         let (_, body) = admin.get("/api/v1/categories").await;
         let cat_id = body.as_array().unwrap()[0]["id"].as_i64().unwrap();
 
-        let monday_iso = next_monday(-14).format("%Y-%m-%d").to_string();
+        let monday_iso = next_monday(-14).strftime("%Y-%m-%d").to_string();
         let _ = create_and_submit_entry(&lead, &monday_iso, cat_id).await;
 
         let (st, body) = lead
@@ -1006,7 +1007,7 @@ async fn reopen_full_workflow() {
             .post(
                 "/api/v1/reopen-requests",
                 &json!({
-                    "week_start": next_monday(-14).format("%Y-%m-%d").to_string(),
+                    "week_start": next_monday(-14).strftime("%Y-%m-%d").to_string(),
                     "reason": "n/a"
                 }),
             )

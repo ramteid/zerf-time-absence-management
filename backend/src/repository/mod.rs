@@ -14,6 +14,7 @@ pub mod reopen_requests;
 pub mod reports;
 pub mod sessions;
 pub mod settings;
+pub mod sql_time;
 pub mod system_metadata;
 pub mod time_entries;
 pub mod timesheet_export_queue;
@@ -44,6 +45,7 @@ pub use reopen_requests::{ReopenRequest, ReopenRequestDb};
 pub use reports::{PayrollReportedContentRow, ReportDb};
 pub use sessions::SessionDb;
 pub use settings::SettingsDb;
+pub use sql_time::{from_sql, FromSql, Nullable, ToSql};
 pub use system_metadata::SystemMetadataDb;
 pub use time_entries::{
     NewEntryData, PayrollCarryScope, PayrollEntrySnapshot, TimeEntry, TimeEntryDb,

@@ -3,7 +3,8 @@ use crate::error::{AppError, AppResult};
 use crate::i18n;
 use crate::middleware::auth::User;
 use crate::AppState;
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -15,21 +16,21 @@ use std::collections::{HashMap, HashSet};
 pub struct TimeEntry {
     pub id: i64,
     pub user_id: i64,
-    pub entry_date: NaiveDate,
+    pub entry_date: Date,
     pub start_time: String,
     pub end_time: String,
     pub category_id: i64,
     pub counts_as_work: Option<bool>,
     pub comment: Option<String>,
     pub status: String,
-    pub submitted_at: Option<DateTime<Utc>>,
+    pub submitted_at: Option<Timestamp>,
     pub reviewed_by: Option<i64>,
-    pub reviewed_at: Option<DateTime<Utc>>,
+    pub reviewed_at: Option<Timestamp>,
     pub rejection_reason: Option<String>,
-    pub rejection_resolved_at: Option<DateTime<Utc>>,
+    pub rejection_resolved_at: Option<Timestamp>,
     pub rejection_resolved_by: Option<i64>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 /// A team time entry includes the owner's display name for list views.
@@ -75,30 +76,30 @@ pub fn repo_entry_to_service(e: crate::repository::TimeEntry) -> TimeEntry {
 
 /// Compute the ISO week start (Monday) for a given date.
 /// Delegates to the canonical implementation in `time_calc`.
-pub fn week_start(date: NaiveDate) -> NaiveDate {
+pub fn week_start(date: Date) -> Date {
     crate::time_calc::week_monday(date)
 }
 
 const LEGACY_TIMESHEET_SUBMISSION_REFERENCE_TYPE: &str = "timesheet_submission";
 
-pub fn timesheet_submission_reference_type(week_monday: NaiveDate) -> String {
+pub fn timesheet_submission_reference_type(week_monday: Date) -> String {
     format!(
         "{}:{}",
         LEGACY_TIMESHEET_SUBMISSION_REFERENCE_TYPE,
-        week_monday.format("%Y-%m-%d")
+        week_monday.strftime("%Y-%m-%d")
     )
 }
 
 pub async fn clear_submission_pending_for_weeks(
     app_state: &AppState,
     user_id: i64,
-    week_mondays: &[NaiveDate],
+    week_mondays: &[Date],
 ) {
     if week_mondays.is_empty() {
         return;
     }
 
-    let mut unique_weeks: Vec<NaiveDate> = week_mondays.to_vec();
+    let mut unique_weeks: Vec<Date> = week_mondays.to_vec();
     unique_weeks.sort();
     unique_weeks.dedup();
     for week_monday in unique_weeks {
@@ -196,7 +197,7 @@ pub async fn notify_week_status_change(
     let language = notification_language(&app_state.pool).await;
 
     // Group entries by owner and collect distinct week-starts per owner.
-    let mut weeks_by_user: HashMap<i64, HashSet<NaiveDate>> = HashMap::new();
+    let mut weeks_by_user: HashMap<i64, HashSet<Date>> = HashMap::new();
     for entry in entries {
         weeks_by_user
             .entry(entry.user_id)
@@ -206,7 +207,7 @@ pub async fn notify_week_status_change(
 
     // Send one consolidated notification per affected user.
     for (user_id, weeks) in weeks_by_user {
-        let mut sorted_weeks: Vec<NaiveDate> = weeks.into_iter().collect();
+        let mut sorted_weeks: Vec<Date> = weeks.into_iter().collect();
         sorted_weeks.sort();
         let week_list = sorted_weeks
             .iter()
@@ -290,7 +291,7 @@ pub async fn log_week_status_audit(
         }
     }
 
-    let mut entries_by_week: HashMap<(i64, NaiveDate), Vec<&crate::repository::TimeEntry>> =
+    let mut entries_by_week: HashMap<(i64, Date), Vec<&crate::repository::TimeEntry>> =
         HashMap::new();
     for entry in entries {
         entries_by_week
@@ -391,7 +392,7 @@ async fn work_stretch_limit(
 pub async fn create(
     app_state: &AppState,
     requester: &User,
-    entry_date: NaiveDate,
+    entry_date: Date,
     start_time: String,
     end_time: String,
     category_id: i64,
@@ -446,7 +447,7 @@ pub async fn create(
 }
 
 pub struct TimeEntryInput {
-    pub entry_date: NaiveDate,
+    pub entry_date: Date,
     pub start_time: String,
     pub end_time: String,
     pub category_id: i64,
@@ -546,14 +547,15 @@ pub async fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, Utc};
+    use crate::time_calc::ymd;
+    use jiff::Timestamp;
 
     fn sample_repo_entry(id: i64, status: &str) -> crate::repository::TimeEntry {
-        let now = Utc::now();
+        let now = Timestamp::now();
         crate::repository::TimeEntry {
             id,
             user_id: 3,
-            entry_date: NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(),
+            entry_date: ymd(2026, 5, 18).unwrap(),
             start_time: "09:00".to_string(),
             end_time: "17:00".to_string(),
             category_id: 2,
@@ -579,10 +581,7 @@ mod tests {
         let svc = repo_entry_to_service(repo);
         assert_eq!(svc.id, 7);
         assert_eq!(svc.user_id, 3);
-        assert_eq!(
-            svc.entry_date,
-            NaiveDate::from_ymd_opt(2026, 5, 18).unwrap()
-        );
+        assert_eq!(svc.entry_date, ymd(2026, 5, 18).unwrap());
         assert_eq!(svc.start_time, "09:00");
         assert_eq!(svc.end_time, "17:00");
         assert_eq!(svc.category_id, 2);
@@ -611,7 +610,7 @@ mod tests {
 
     #[test]
     fn timesheet_submission_reference_type_is_week_scoped() {
-        let week_monday = NaiveDate::from_ymd_opt(2026, 5, 18).unwrap();
+        let week_monday = ymd(2026, 5, 18).unwrap();
         assert_eq!(
             timesheet_submission_reference_type(week_monday),
             "timesheet_submission:2026-05-18"
@@ -623,7 +622,7 @@ mod tests {
     #[test]
     fn require_tracks_time_delegates_to_users_service() {
         use crate::middleware::auth::User;
-        use chrono::Utc;
+        use jiff::Timestamp;
         let tracking_user = User {
             id: 1,
             email: "a@b.com".to_string(),
@@ -633,11 +632,11 @@ mod tests {
             role: "employee".to_string(),
             weekly_hours: 40.0,
             workdays_per_week: 5,
-            start_date: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            start_date: ymd(2026, 1, 1).unwrap(),
             hire_date: None,
             active: true,
             must_change_password: false,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             allow_reopen_without_approval: false,
             allow_submission_without_approval: false,
             dark_mode: false,

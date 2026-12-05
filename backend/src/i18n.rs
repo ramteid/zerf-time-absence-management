@@ -10,7 +10,10 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::db::DatabasePool;
-use chrono::Datelike;
+use crate::time_calc::Days;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 
 const DEFAULT_LANGUAGE_CODE: &str = "en";
 const NOTIFICATION_EVENTS: &[&str] = &[
@@ -547,21 +550,21 @@ pub async fn load_ui_language(pool: &DatabasePool) -> Result<Language, crate::er
 
 // -- Formatting helpers -------------------------------------------------------
 
-pub fn format_date(language: &Language, date: chrono::NaiveDate) -> String {
-    date.format(lang_def(language).date_format).to_string()
+pub fn format_date(language: &Language, date: Date) -> String {
+    date.strftime(lang_def(language).date_format).to_string()
 }
 
 pub fn format_datetime_in_timezone(
     language: &Language,
-    value: chrono::DateTime<chrono::Utc>,
+    value: Timestamp,
     timezone: &str,
 ) -> String {
-    let tz = timezone.parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC);
-    let local = value.with_timezone(&tz);
+    let tz = TimeZone::get(timezone).unwrap_or(TimeZone::UTC);
+    let local = value.to_zoned_datetime(tz);
     if language.code() == "de" {
-        local.format("%d.%m.%Y %H:%M").to_string()
+        local.strftime("%d.%m.%Y %H:%M").to_string()
     } else {
-        local.format("%m/%d/%Y %H:%M").to_string()
+        local.strftime("%m/%d/%Y %H:%M").to_string()
     }
 }
 
@@ -583,9 +586,9 @@ pub fn week_count(language: &Language, count: i64) -> String {
     }
 }
 
-pub fn format_week_label(language: &Language, week_start: chrono::NaiveDate) -> String {
-    let week_end = week_start + chrono::Duration::days(6);
-    let week = week_start.iso_week().week();
+pub fn format_week_label(language: &Language, week_start: Date) -> String {
+    let week_end = week_start + Days::new(6);
+    let week = week_start.iso_week_date().week();
     if language.code() == "de" {
         format!(
             "KW {week} ({} bis {})",
@@ -746,7 +749,7 @@ pub fn legacy_notification_text(
 }
 
 fn legacy_week_label(language: &Language, week_start: &str) -> Option<String> {
-    chrono::NaiveDate::parse_from_str(week_start, "%Y-%m-%d")
+    Date::strptime("%Y-%m-%d", week_start)
         .ok()
         .map(|date| format_week_label(language, date))
 }
@@ -993,6 +996,7 @@ fn render_template(template: &str, params: &[(&str, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_calc::ymd;
     use std::collections::{BTreeSet, HashMap, HashSet};
 
     fn placeholder_names(template: &str) -> BTreeSet<&str> {
@@ -1114,7 +1118,7 @@ mod tests {
     #[test]
     fn translates_with_parameters() {
         let language = Language::from_setting("de");
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 4, 27).unwrap();
+        let date = ymd(2026, 4, 27).unwrap();
         let week_label = format_week_label(&language, date);
 
         let plain = translate(
@@ -1335,21 +1339,21 @@ mod tests {
     #[test]
     fn format_date_english() {
         let language = Language::from_setting("en");
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 4, 27).unwrap();
+        let date = ymd(2026, 4, 27).unwrap();
         assert_eq!(format_date(&language, date), "04/27/2026");
     }
 
     #[test]
     fn format_date_german() {
         let language = Language::from_setting("de");
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 4, 27).unwrap();
+        let date = ymd(2026, 4, 27).unwrap();
         assert_eq!(format_date(&language, date), "27.04.2026");
     }
 
     #[test]
     fn defaults_unknown_backend_template_language_to_english() {
         let language = Language::from_setting("pt-BR");
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 4, 27).unwrap();
+        let date = ymd(2026, 4, 27).unwrap();
         assert_eq!(format_date(&language, date), "04/27/2026");
         assert_eq!(week_count(&language, 2), "2 weeks");
     }
@@ -1484,8 +1488,7 @@ mod tests {
     /// produce a properly formatted string.
     #[test]
     fn format_datetime_in_timezone_applies_tz_and_formats_correctly() {
-        use chrono::{TimeZone, Utc};
-        let utc_time = Utc.with_ymd_and_hms(2026, 5, 1, 10, 30, 0).unwrap();
+        let utc_time: Timestamp = "2026-05-01T10:30:00Z".parse().unwrap();
 
         // German format (Berlin = UTC+2 in summer): "01.05.2026 12:30"
         let de = Language::from_setting("de");
@@ -1502,8 +1505,7 @@ mod tests {
     /// string is unrecognised.
     #[test]
     fn format_datetime_in_timezone_falls_back_to_utc_for_unknown_tz() {
-        use chrono::{TimeZone, Utc};
-        let utc_time = Utc.with_ymd_and_hms(2026, 5, 1, 10, 30, 0).unwrap();
+        let utc_time: Timestamp = "2026-05-01T10:30:00Z".parse().unwrap();
         let en = Language::from_setting("en");
         // An invalid timezone should fall back to UTC.
         let formatted = format_datetime_in_timezone(&en, utc_time, "Mars/Olympus");
@@ -1532,7 +1534,7 @@ mod tests {
     #[test]
     fn format_week_label_includes_week_number_and_date_range() {
         // 2026-04-27 is Monday of ISO week 18.
-        let monday = chrono::NaiveDate::from_ymd_opt(2026, 4, 27).unwrap();
+        let monday = ymd(2026, 4, 27).unwrap();
 
         let en = Language::from_setting("en");
         let label_en = format_week_label(&en, monday);

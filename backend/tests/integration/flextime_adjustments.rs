@@ -5,7 +5,6 @@
 //! The invariant under test throughout: a balance only ever changes on the
 //! date a booking is dated, and only an admin can make one.
 
-use chrono::Datelike;
 use reqwest::StatusCode;
 use serde_json::json;
 
@@ -14,6 +13,9 @@ use crate::helpers::{
     admin_login, bootstrap_team, id, login_change_pw, next_monday, reference_date,
     set_flextime_opening_balance, temp_pw,
 };
+use jiff::civil::Date;
+use zerf::time_calc::ymd;
+use zerf::time_calc::Days;
 
 /// Reads the day rows of a flextime report for `[from, to]`.
 async fn flextime_days(
@@ -41,9 +43,9 @@ async fn opening_balance_is_booked_on_the_start_date() {
     let admin = admin_login(&app).await;
 
     let start_day = reference_date();
-    let day_before = start_day - chrono::Duration::days(1);
-    let start_iso = start_day.format("%Y-%m-%d").to_string();
-    let day_before_iso = day_before.format("%Y-%m-%d").to_string();
+    let day_before = start_day - Days::new(1);
+    let start_iso = start_day.strftime("%Y-%m-%d").to_string();
+    let day_before_iso = day_before.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -96,12 +98,12 @@ async fn a_correction_moves_the_balance_only_from_its_date_onwards() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
 
-    let start_day = reference_date() - chrono::Duration::days(10);
-    let correction_day = reference_date() - chrono::Duration::days(4);
-    let start_iso = start_day.format("%Y-%m-%d").to_string();
-    let correction_iso = correction_day.format("%Y-%m-%d").to_string();
-    let day_before_correction_iso = (correction_day - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
+    let start_day = reference_date() - Days::new(10);
+    let correction_day = reference_date() - Days::new(4);
+    let start_iso = start_day.strftime("%Y-%m-%d").to_string();
+    let correction_iso = correction_day.strftime("%Y-%m-%d").to_string();
+    let day_before_correction_iso = (correction_day - Days::new(1))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     // weekly_hours 0 so no daily target muddies the numbers: every balance
@@ -224,7 +226,7 @@ async fn only_admins_may_book_adjustments() {
         bootstrap_team(&app, &admin, false).await;
     let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
     let lead = login_change_pw(&app, "lead-r@example.com", &lead_pw).await;
-    let today_iso = reference_date().format("%Y-%m-%d").to_string();
+    let today_iso = reference_date().strftime("%Y-%m-%d").to_string();
     let payload = json!({"effective_date": today_iso, "minutes": 60});
 
     let (st, _) = emp
@@ -290,7 +292,7 @@ async fn adjustment_input_is_validated() {
     let (_lead_id, _lead_pw, emp_id, _emp_pw, _monday, _cat) =
         bootstrap_team(&app, &admin, false).await;
     let today = reference_date();
-    let today_iso = today.format("%Y-%m-%d").to_string();
+    let today_iso = today.strftime("%Y-%m-%d").to_string();
     let path = format!("/api/v1/users/{emp_id}/flextime-adjustments");
 
     let (st, body) = admin
@@ -308,9 +310,7 @@ async fn adjustment_input_is_validated() {
 
     // A date still ahead is accepted on purpose: an overtime payout agreed for
     // month end is recorded when it is agreed and takes effect on its day.
-    let tomorrow_iso = (today + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
+    let tomorrow_iso = (today + Days::new(1)).strftime("%Y-%m-%d").to_string();
     let (st, body) = admin
         .post(
             &path,
@@ -378,7 +378,7 @@ async fn assistants_have_no_flextime_account_to_adjust() {
     assert_eq!(account["has_flextime_account"], false);
     assert!(account["balance_min"].is_null());
 
-    let today_iso = reference_date().format("%Y-%m-%d").to_string();
+    let today_iso = reference_date().strftime("%Y-%m-%d").to_string();
     let (st, body) = admin
         .post(
             &format!("/api/v1/users/{assistant_id}/flextime-adjustments"),
@@ -400,10 +400,10 @@ async fn overtime_rows_report_adjustments_separately() {
     let today = reference_date();
     // First day of the current month, so the booking and the report share a
     // month regardless of when the suite runs.
-    let month_start = today.with_day(1).expect("first of month");
-    let month_label = month_start.format("%Y-%m").to_string();
-    let start_iso = month_start.format("%Y-%m-%d").to_string();
-    let today_iso = today.format("%Y-%m-%d").to_string();
+    let month_start = today.first_of_month();
+    let month_label = month_start.strftime("%Y-%m").to_string();
+    let start_iso = month_start.strftime("%Y-%m-%d").to_string();
+    let today_iso = today.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -431,7 +431,7 @@ async fn overtime_rows_report_adjustments_separately() {
     let (st, body) = admin
         .get(&format!(
             "/api/v1/reports/overtime?user_id={user_id}&year={}",
-            month_start.format("%Y")
+            month_start.strftime("%Y")
         ))
         .await;
     assert_eq!(st, StatusCode::OK, "overtime rows: {body}");
@@ -459,10 +459,8 @@ async fn a_booking_after_the_cutoff_counts_immediately() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let today = reference_date();
-    let start_iso = (today - chrono::Duration::days(3))
-        .format("%Y-%m-%d")
-        .to_string();
-    let today_iso = today.format("%Y-%m-%d").to_string();
+    let start_iso = (today - Days::new(3)).strftime("%Y-%m-%d").to_string();
+    let today_iso = today.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -506,7 +504,7 @@ async fn a_booking_after_the_cutoff_counts_immediately() {
 async fn a_pure_admin_gets_no_opening_balance() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
-    let start_iso = reference_date().format("%Y-%m-%d").to_string();
+    let start_iso = reference_date().strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -555,10 +553,10 @@ async fn month_rows_and_the_day_ledger_agree_across_months() {
     let today = reference_date();
     // Far enough back that the carry-in, the correction and "today" land in
     // three different months, whichever day of the year the suite runs on.
-    let start_day = today - chrono::Duration::days(70);
-    let correction_day = today - chrono::Duration::days(35);
-    let start_iso = start_day.format("%Y-%m-%d").to_string();
-    let correction_iso = correction_day.format("%Y-%m-%d").to_string();
+    let start_day = today - Days::new(70);
+    let correction_day = today - Days::new(35);
+    let start_iso = start_day.strftime("%Y-%m-%d").to_string();
+    let correction_iso = correction_day.strftime("%Y-%m-%d").to_string();
 
     // weekly_hours 0: no daily target, so every movement below comes from a
     // booking and the arithmetic is exact.
@@ -592,11 +590,11 @@ async fn month_rows_and_the_day_ledger_agree_across_months() {
     let (st, body) = admin
         .get(&format!(
             "/api/v1/reports/overtime?user_id={user_id}&year={}",
-            today.format("%Y")
+            today.strftime("%Y")
         ))
         .await;
     assert_eq!(st, StatusCode::OK, "overtime rows: {body}");
-    let current_month = today.format("%Y-%m").to_string();
+    let current_month = today.strftime("%Y-%m").to_string();
     let row = body["rows"]
         .as_array()
         .unwrap()
@@ -606,7 +604,7 @@ async fn month_rows_and_the_day_ledger_agree_across_months() {
     assert_eq!(row["cumulative_min"], 480, "600 carried in, 120 booked out");
 
     // Day ledger, seeded from months of history: same number.
-    let today_iso = today.format("%Y-%m-%d").to_string();
+    let today_iso = today.strftime("%Y-%m-%d").to_string();
     let days = flextime_days(&admin, user_id, &today_iso, &today_iso).await;
     assert_eq!(
         days[0]["cumulative_min"], 480,
@@ -614,8 +612,8 @@ async fn month_rows_and_the_day_ledger_agree_across_months() {
     );
 
     // And the step itself sits exactly on the correction's date.
-    let day_before_iso = (correction_day - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
+    let day_before_iso = (correction_day - Days::new(1))
+        .strftime("%Y-%m-%d")
         .to_string();
     let days = flextime_days(&admin, user_id, &day_before_iso, &correction_iso).await;
     assert_eq!(
@@ -636,9 +634,9 @@ async fn moving_the_start_date_forward_keeps_an_earlier_booking() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let today = reference_date();
-    let original_start = today - chrono::Duration::days(60);
-    let new_start = today - chrono::Duration::days(30);
-    let new_start_iso = new_start.format("%Y-%m-%d").to_string();
+    let original_start = today - Days::new(60);
+    let new_start = today - Days::new(30);
+    let new_start_iso = new_start.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -647,7 +645,7 @@ async fn moving_the_start_date_forward_keeps_an_earlier_booking() {
                 "email": "moved@example.com",
                 "first_name": "Mira", "last_name": "Moved",
                 "role": "employee", "weekly_hours": 0,
-                "start_date": original_start.format("%Y-%m-%d").to_string(),
+                "start_date": original_start.strftime("%Y-%m-%d").to_string(),
                 "approver_ids": [1],
                 "flextime_opening_balance_min": 300
             }),
@@ -671,15 +669,13 @@ async fn moving_the_start_date_forward_keeps_an_earlier_booking() {
     assert_eq!(st, StatusCode::OK, "flextime account: {account}");
     assert_eq!(
         account["adjustments"][0]["effective_date"],
-        original_start.format("%Y-%m-%d").to_string().as_str(),
+        original_start.strftime("%Y-%m-%d").to_string().as_str(),
         "the booking keeps the date it was made for: {account}"
     );
     assert_eq!(account["balance_min"], 300, "and still counts: {account}");
 
     // …but takes effect on the new first day of the ledger.
-    let day_before_iso = (new_start - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
+    let day_before_iso = (new_start - Days::new(1)).strftime("%Y-%m-%d").to_string();
     let days = flextime_days(&admin, user_id, &day_before_iso, &new_start_iso).await;
     assert_eq!(days[0]["cumulative_min"], 0, "nothing before the contract");
     assert_eq!(days[1]["adjustment_min"], 300);
@@ -737,13 +733,15 @@ async fn migration_043_backfills_existing_carry_in_balances() {
         .await
         .expect("replay migration 043");
 
-    let rows: Vec<(i64, chrono::NaiveDate, i64, String, Option<i64>)> = sqlx::query_as(
-        "SELECT user_id, effective_date, minutes, kind, created_by \
-         FROM flextime_adjustments ORDER BY minutes",
-    )
-    .fetch_all(&app.state.pool)
-    .await
-    .expect("read the backfilled ledger");
+    let rows: Vec<(i64, Date, i64, String, Option<i64>)> = zerf::repository::from_sql(
+        sqlx::query_as(
+            "SELECT user_id, effective_date, minutes, kind, created_by \
+             FROM flextime_adjustments ORDER BY minutes",
+        )
+        .fetch_all(&app.state.pool)
+        .await
+        .expect("read the backfilled ledger"),
+    );
 
     // Two rows, for the two users who carried a balance. The admin carries 0,
     // which holds no information, so they get no row.
@@ -759,7 +757,7 @@ async fn migration_043_backfills_existing_carry_in_balances() {
             "migrated rows are attributed to the system, not to whoever upgraded"
         );
         assert_eq!(
-            effective_date.format("%Y-%m-%d").to_string(),
+            effective_date.strftime("%Y-%m-%d").to_string(),
             "2024-01-01",
             "dated on the user's start date, where the old code injected it"
         );
@@ -793,7 +791,7 @@ async fn migration_043_backfills_existing_carry_in_balances() {
     assert_eq!(count, 2, "the migration is idempotent");
 
     // Exempting the migrated rows must not weaken the rule going forward.
-    let today_iso = reference_date().format("%Y-%m-%d").to_string();
+    let today_iso = reference_date().strftime("%Y-%m-%d").to_string();
     let (st, body) = admin
         .post(
             &format!("/api/v1/users/{emp_id}/flextime-adjustments"),
@@ -844,7 +842,7 @@ async fn a_debit_after_the_cutoff_guards_the_balance_floor() {
         .await
         .expect("seed flextime balance");
 
-    let first_monday = next_monday(7).format("%Y-%m-%d").to_string();
+    let first_monday = next_monday(7).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -859,7 +857,7 @@ async fn a_debit_after_the_cutoff_guards_the_balance_floor() {
 
     // Take almost all of it away, dated today — well after the cutoff, which
     // for this employee still sits before their start date.
-    let today_iso = reference_date().format("%Y-%m-%d").to_string();
+    let today_iso = reference_date().strftime("%Y-%m-%d").to_string();
     let (st, body) = admin
         .post(
             &format!("/api/v1/users/{emp_id}/flextime-adjustments"),
@@ -872,7 +870,7 @@ async fn a_debit_after_the_cutoff_guards_the_balance_floor() {
         .await;
     assert_eq!(st, StatusCode::OK, "book the debit: {body}");
 
-    let second_monday = next_monday(14).format("%Y-%m-%d").to_string();
+    let second_monday = next_monday(14).strftime("%Y-%m-%d").to_string();
     let (st, body) = emp
         .post(
             "/api/v1/absences",
@@ -901,12 +899,10 @@ async fn a_future_booking_only_takes_effect_on_its_own_date() {
     let app = TestApp::spawn().await;
     let admin = admin_login(&app).await;
     let today = reference_date();
-    let start_iso = (today - chrono::Duration::days(10))
-        .format("%Y-%m-%d")
-        .to_string();
-    let payout_day = today + chrono::Duration::days(20);
-    let payout_iso = payout_day.format("%Y-%m-%d").to_string();
-    let today_iso = today.format("%Y-%m-%d").to_string();
+    let start_iso = (today - Days::new(10)).strftime("%Y-%m-%d").to_string();
+    let payout_day = today + Days::new(20);
+    let payout_iso = payout_day.strftime("%Y-%m-%d").to_string();
+    let today_iso = today.strftime("%Y-%m-%d").to_string();
 
     // weekly_hours 0 keeps every movement attributable to a booking.
     let (st, body) = admin
@@ -956,9 +952,7 @@ async fn a_future_booking_only_takes_effect_on_its_own_date() {
     // any row, including the payout day's own row. It is recorded (the entry
     // exists, as asserted above), but it has not "taken effect" until today
     // actually gets there: the ledger and the account dialog must agree.
-    let range_end_past_payout_iso = (payout_day + chrono::Duration::days(5))
-        .format("%Y-%m-%d")
-        .to_string();
+    let range_end_past_payout_iso = (payout_day + Days::new(5)).strftime("%Y-%m-%d").to_string();
     let days = flextime_days(&admin, user_id, &today_iso, &range_end_past_payout_iso).await;
     let payout_row = days
         .iter()
@@ -988,11 +982,11 @@ async fn a_future_booking_only_takes_effect_on_its_own_date() {
     let (st, body) = admin
         .get(&format!(
             "/api/v1/reports/overtime?user_id={user_id}&year={}",
-            today.format("%Y")
+            today.strftime("%Y")
         ))
         .await;
     assert_eq!(st, StatusCode::OK, "overtime rows: {body}");
-    let current_month = today.format("%Y-%m").to_string();
+    let current_month = today.strftime("%Y-%m").to_string();
     let row = body["rows"]
         .as_array()
         .unwrap()
@@ -1029,12 +1023,12 @@ async fn a_booking_in_a_past_month_requeues_its_export() {
     // month (only the current one, which is deliberately excluded from
     // requeuing because it has not been archived yet).
     let today = reference_date();
-    let first_of_this_month = today.with_day(1).expect("valid date");
-    let booking_day = first_of_this_month - chrono::Duration::days(1);
-    let booking_period = booking_day.format("%Y-%m").to_string();
-    let booking_iso = booking_day.format("%Y-%m-%d").to_string();
-    let start_iso = (booking_day - chrono::Duration::days(30))
-        .format("%Y-%m-%d")
+    let first_of_this_month = today.first_of_month();
+    let booking_day = first_of_this_month - Days::new(1);
+    let booking_period = booking_day.strftime("%Y-%m").to_string();
+    let booking_iso = booking_day.strftime("%Y-%m-%d").to_string();
+    let start_iso = (booking_day - Days::new(30))
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (st, body) = admin
@@ -1135,8 +1129,8 @@ async fn a_carry_in_for_a_start_date_still_ahead_is_already_on_the_account() {
 
     // Far enough ahead that the cutoff (start_date - 1, nothing approved yet)
     // is itself in the future, which is what the balance read must survive.
-    let start_day = reference_date() + chrono::Duration::days(30);
-    let start_iso = start_day.format("%Y-%m-%d").to_string();
+    let start_day = reference_date() + Days::new(30);
+    let start_iso = start_day.strftime("%Y-%m-%d").to_string();
 
     let (st, body) = admin
         .post(
@@ -1188,7 +1182,7 @@ async fn every_path_to_the_flextime_balance_reports_the_same_number() {
     let today = reference_date();
 
     let start_day = next_monday(-35);
-    let start_iso = start_day.format("%Y-%m-%d").to_string();
+    let start_iso = start_day.strftime("%Y-%m-%d").to_string();
     let work_monday = next_monday(-21);
 
     let (st, body) = admin
@@ -1215,8 +1209,8 @@ async fn every_path_to_the_flextime_balance_reports_the_same_number() {
     // actually contributes to the balance.
     let mut entry_ids = Vec::new();
     for offset in 0..5i64 {
-        let day = (work_monday + chrono::Duration::days(offset))
-            .format("%Y-%m-%d")
+        let day = (work_monday + Days::new(offset))
+            .strftime("%Y-%m-%d")
             .to_string();
         let (st, body) = employee
             .post(
@@ -1244,12 +1238,12 @@ async fn every_path_to_the_flextime_balance_reports_the_same_number() {
 
     // One booking that has taken effect and one that has not, so the cap on
     // "effective on or before" is exercised on every path as well.
-    for (date, minutes) in [(today, -90), (today + chrono::Duration::days(5), -500)] {
+    for (date, minutes) in [(today, -90), (today + Days::new(5), -500)] {
         let (st, body) = admin
             .post(
                 &format!("/api/v1/users/{user_id}/flextime-adjustments"),
                 &json!({
-                    "effective_date": date.format("%Y-%m-%d").to_string(),
+                    "effective_date": date.strftime("%Y-%m-%d").to_string(),
                     "minutes": minutes,
                     "reason": "correction"
                 }),
@@ -1262,13 +1256,13 @@ async fn every_path_to_the_flextime_balance_reports_the_same_number() {
         .get(&format!("/api/v1/users/{user_id}/flextime-account"))
         .await;
     assert_eq!(st, StatusCode::OK, "flextime account: {account}");
-    let cutoff: chrono::NaiveDate = account["balance_as_of"]
+    let cutoff: Date = account["balance_as_of"]
         .as_str()
         .expect("balance_as_of")
         .parse()
         .expect("a cutoff date");
     assert!(
-        cutoff >= work_monday + chrono::Duration::days(6),
+        cutoff >= work_monday + Days::new(6),
         "the approved week must have moved the cutoff: {account}"
     );
     let account_balance = account["balance_min"].as_i64().expect("balance_min");
@@ -1276,14 +1270,14 @@ async fn every_path_to_the_flextime_balance_reports_the_same_number() {
     // Path 1: the ledger walked from the contract start.
     let month_end = {
         let first_of_next = if cutoff.month() == 12 {
-            chrono::NaiveDate::from_ymd_opt(cutoff.year() + 1, 1, 1)
+            ymd(cutoff.year() + 1, 1, 1)
         } else {
-            chrono::NaiveDate::from_ymd_opt(cutoff.year(), cutoff.month() + 1, 1)
+            ymd(cutoff.year(), cutoff.month() + 1, 1)
         }
         .expect("a valid month");
-        first_of_next - chrono::Duration::days(1)
+        first_of_next - Days::new(1)
     };
-    let month_end_iso = month_end.format("%Y-%m-%d").to_string();
+    let month_end_iso = month_end.strftime("%Y-%m-%d").to_string();
     let walked = flextime_days(&admin, user_id, &start_iso, &month_end_iso).await;
     let walked_balance = walked
         .last()
@@ -1320,7 +1314,7 @@ async fn every_path_to_the_flextime_balance_reports_the_same_number() {
     );
 
     // Path 4: the account dialog, against the ledger read on today.
-    let today_iso = today.format("%Y-%m-%d").to_string();
+    let today_iso = today.strftime("%Y-%m-%d").to_string();
     let ledger_today = flextime_days(&admin, user_id, &today_iso, &today_iso).await;
     assert_eq!(
         ledger_today[0]["cumulative_min"], account_balance,

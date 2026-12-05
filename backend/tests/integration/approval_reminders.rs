@@ -6,6 +6,7 @@ use crate::helpers::{
     admin_login, bootstrap_team_with_suffix, create_and_submit_entry, id, login_change_pw,
     next_monday,
 };
+use zerf::time_calc::Days;
 
 #[tokio::test]
 async fn approval_reminders_full_workflow() {
@@ -85,7 +86,7 @@ async fn approval_reminder_counts_weeks_not_time_entry_rows() {
     // Week A: two entries on the same day plus one entry on the next day —
     // three time_entries rows, all within a single ISO week.
     let week_a_monday = next_monday(-28);
-    let week_a_tuesday = week_a_monday + chrono::Duration::days(1);
+    let week_a_tuesday = week_a_monday + Days::new(1);
     let mut week_a_ids = Vec::new();
     for (day, start, end) in [
         (week_a_monday, "08:00", "12:00"),
@@ -96,7 +97,7 @@ async fn approval_reminder_counts_weeks_not_time_entry_rows() {
             .post(
                 "/api/v1/time-entries",
                 &json!({
-                    "entry_date": day.format("%Y-%m-%d").to_string(),
+                    "entry_date": day.strftime("%Y-%m-%d").to_string(),
                     "start_time": start, "end_time": end,
                     "category_id": cat_id, "comment": "work"
                 }),
@@ -111,7 +112,7 @@ async fn approval_reminder_counts_weeks_not_time_entry_rows() {
     assert_eq!(st, StatusCode::OK, "submit week A");
 
     // Week B: a single entry in a different ISO week.
-    let week_b_monday = next_monday(-14).format("%Y-%m-%d").to_string();
+    let week_b_monday = next_monday(-14).strftime("%Y-%m-%d").to_string();
     let _ = create_and_submit_entry(&emp, &week_b_monday, cat_id).await;
 
     // Four time_entries rows total across two distinct weeks — the pending

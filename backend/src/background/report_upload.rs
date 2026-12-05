@@ -38,7 +38,7 @@ use crate::services::{
     users::repo_user_to_auth_user,
 };
 use crate::AppState;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// Background loop: checks once per day (midnight in app timezone).
 pub async fn run_loop(state: AppState) {
@@ -105,7 +105,7 @@ async fn run_once(state: &AppState) -> AppResult<()> {
 /// Populate the export queue for all months from the period after the last
 /// queued period through the previous month, inclusive. Guards against
 /// re-population via the `report_upload_queue_period` setting.
-async fn populate_queue_for_prev_month(state: &AppState, today: NaiveDate) -> AppResult<()> {
+async fn populate_queue_for_prev_month(state: &AppState, today: Date) -> AppResult<()> {
     schedule::queue_periods_through_previous_month(
         state,
         settings::REPORT_UPLOAD_QUEUE_PERIOD_KEY,

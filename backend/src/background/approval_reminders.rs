@@ -5,15 +5,17 @@ use crate::db::DatabasePool;
 use crate::services::settings::{
     app_today, load_setting, APPROVAL_REMINDERS_ENABLED_KEY, DEFAULT_TIMEZONE, TIMEZONE_KEY,
 };
-use chrono::{Datelike, Timelike, Utc};
+use crate::time_calc::timezone_or_berlin;
+use crate::time_calc::CalendarNumbers;
+use jiff::{Timestamp, ZonedDateTime};
 use std::time::Duration as StdDuration;
 
 /// Returns the duration to wait until the next Monday at 07:00 in the
 /// configured application timezone.
 /// If today is Monday and it is not yet 07:00, targets today.
-pub fn duration_until_next_monday_7am(now: chrono::DateTime<chrono_tz::Tz>) -> StdDuration {
+pub fn duration_until_next_monday_7am(now: &ZonedDateTime) -> StdDuration {
     super::schedule::next_monday_at(now, 7)
-        .and_then(|target| (target - now).to_std().ok())
+        .and_then(|target| StdDuration::try_from(target.duration_since(now)).ok())
         .filter(|wait| !wait.is_zero())
         .unwrap_or(StdDuration::from_secs(60))
 }
@@ -22,8 +24,8 @@ pub fn scheduler_sleep_duration(deadline_wait: StdDuration) -> StdDuration {
     super::schedule::scheduler_sleep_duration(deadline_wait)
 }
 
-fn approval_reminder_is_due_now(now: chrono::DateTime<chrono_tz::Tz>) -> bool {
-    now.weekday().num_days_from_monday() == 0 && now.hour() >= 7
+fn approval_reminder_is_due_now(now: &ZonedDateTime) -> bool {
+    now.weekday().to_monday_zero_offset() == 0 && now.hour() >= 7
 }
 
 /// Rows returned by the pending-approvals query: (approver_id, total_pending_count)
@@ -102,7 +104,7 @@ pub async fn run_check(state: &crate::AppState) {
 
 /// Days between the month-boundary reminders: the 1st, the 4th, the 7th and so
 /// on — the same rhythm the submission side uses.
-const REMINDER_INTERVAL_DAYS: u32 = 3;
+const REMINDER_INTERVAL_DAYS: i8 = 3;
 
 /// True on every third day from the 1st, from 08:00 local time.
 ///
@@ -110,8 +112,8 @@ const REMINDER_INTERVAL_DAYS: u32 = 3;
 /// of the finished month holds the payroll report back, and a reminder that
 /// fires once would leave the report blocked by something nobody is being
 /// asked about any more.
-fn month_end_reminder_is_due_now(now: chrono::DateTime<chrono_tz::Tz>) -> bool {
-    now.hour() >= 8 && (now.date_naive().day() - 1).is_multiple_of(REMINDER_INTERVAL_DAYS)
+fn month_end_reminder_is_due_now(now: &ZonedDateTime) -> bool {
+    now.hour() >= 8 && (now.date().day() - 1) % REMINDER_INTERVAL_DAYS == 0
 }
 
 /// Ask approvers for the finished month specifically.
@@ -139,7 +141,7 @@ pub async fn run_month_end_check(state: &crate::AppState) {
     let Ok((from, to)) = crate::background::schedule::period_bounds(&period) else {
         return;
     };
-    let month_label = crate::i18n::format_month(&language, from.year(), from.month());
+    let month_label = crate::i18n::format_month(&language, from.year_number(), from.month_number());
 
     let waiting_user_ids = match state
         .db
@@ -214,11 +216,9 @@ pub async fn run_loop(state: crate::AppState) {
         let timezone = load_setting(&state.pool, TIMEZONE_KEY, DEFAULT_TIMEZONE)
             .await
             .unwrap_or_else(|_| DEFAULT_TIMEZONE.to_string());
-        let tz = timezone
-            .parse::<chrono_tz::Tz>()
-            .unwrap_or(chrono_tz::Europe::Berlin);
-        let now_local = Utc::now().with_timezone(&tz);
-        if approval_reminder_is_due_now(now_local) {
+        let tz = timezone_or_berlin(&timezone);
+        let now_local = Timestamp::now().to_zoned_datetime(tz.clone());
+        if approval_reminder_is_due_now(&now_local) {
             tracing::info!(target:"zerf::approval_reminders", "Running approval reminder check");
             run_check(&state).await;
         }
@@ -226,11 +226,11 @@ pub async fn run_loop(state: crate::AppState) {
         // capped at one minute), so it fires on its own day regardless of which
         // weekday that is. Repeats within the day are collapsed by the
         // per-period dedupe key.
-        if month_end_reminder_is_due_now(now_local) {
+        if month_end_reminder_is_due_now(&now_local) {
             tracing::info!(target:"zerf::approval_reminders", "Running month-end approval reminder check");
             run_month_end_check(&state).await;
         }
-        let wait = duration_until_next_monday_7am(Utc::now().with_timezone(&tz));
+        let wait = duration_until_next_monday_7am(&Timestamp::now().to_zoned_datetime(tz));
         let sleep_for = scheduler_sleep_duration(wait);
         tracing::info!(
             target:"zerf::approval_reminders",
@@ -244,8 +244,7 @@ pub async fn run_loop(state: crate::AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
-    use chrono_tz::Europe::Berlin;
+    use crate::time_calc::berlin_at;
 
     /// Approvers are asked on the same rhythm as the people who hand things in:
     /// every third day from the 1st, from 08:00, on whatever weekday that is.
@@ -253,38 +252,34 @@ mod tests {
     fn month_end_reminder_repeats_every_third_day() {
         for day in [1, 4, 7, 10] {
             assert!(
-                month_end_reminder_is_due_now(
-                    Berlin.with_ymd_and_hms(2026, 9, day, 8, 0, 0).unwrap()
-                ),
+                month_end_reminder_is_due_now(&berlin_at(2026, 9, day, 8, 0, 0)),
                 "expected a reminder on the {day}."
             );
         }
         for day in [2, 3, 5] {
             assert!(
-                !month_end_reminder_is_due_now(
-                    Berlin.with_ymd_and_hms(2026, 9, day, 8, 0, 0).unwrap()
-                ),
+                !month_end_reminder_is_due_now(&berlin_at(2026, 9, day, 8, 0, 0)),
                 "expected no reminder on the {day}."
             );
         }
-        assert!(!month_end_reminder_is_due_now(
-            Berlin.with_ymd_and_hms(2026, 9, 4, 7, 0, 0).unwrap()
-        ));
+        assert!(!month_end_reminder_is_due_now(&berlin_at(
+            2026, 9, 4, 7, 0, 0
+        )));
     }
 
     #[test]
     fn monday_before_7am_targets_today() {
         // Monday 2026-05-04 06:00 → should target the same day at 07:00
-        let now = Berlin.with_ymd_and_hms(2026, 5, 4, 6, 0, 0).unwrap();
-        let wait = duration_until_next_monday_7am(now);
+        let now = berlin_at(2026, 5, 4, 6, 0, 0);
+        let wait = duration_until_next_monday_7am(&now);
         let secs = wait.as_secs();
         assert!((3500..=3700).contains(&secs), "expected ~1h, got {secs}s");
     }
 
     #[test]
     fn scheduler_sleep_caps_long_approval_waits() {
-        let now = Berlin.with_ymd_and_hms(2026, 5, 6, 12, 0, 0).unwrap();
-        let wait = duration_until_next_monday_7am(now);
+        let now = berlin_at(2026, 5, 6, 12, 0, 0);
+        let wait = duration_until_next_monday_7am(&now);
         assert_eq!(
             scheduler_sleep_duration(wait),
             StdDuration::from_secs(60),
@@ -294,29 +289,29 @@ mod tests {
 
     #[test]
     fn scheduler_sleep_keeps_imminent_approval_waits() {
-        let now = Berlin.with_ymd_and_hms(2026, 5, 4, 6, 59, 30).unwrap();
-        let wait = duration_until_next_monday_7am(now);
+        let now = berlin_at(2026, 5, 4, 6, 59, 30);
+        let wait = duration_until_next_monday_7am(&now);
         assert_eq!(scheduler_sleep_duration(wait).as_secs(), 30);
     }
 
     #[test]
     fn approval_due_recheck_requires_monday_after_7am() {
-        assert!(approval_reminder_is_due_now(
-            Berlin.with_ymd_and_hms(2026, 5, 4, 7, 0, 0).unwrap()
-        ));
-        assert!(!approval_reminder_is_due_now(
-            Berlin.with_ymd_and_hms(2026, 5, 4, 6, 59, 0).unwrap()
-        ));
-        assert!(!approval_reminder_is_due_now(
-            Berlin.with_ymd_and_hms(2026, 5, 5, 7, 0, 0).unwrap()
-        ));
+        assert!(approval_reminder_is_due_now(&berlin_at(
+            2026, 5, 4, 7, 0, 0
+        )));
+        assert!(!approval_reminder_is_due_now(&berlin_at(
+            2026, 5, 4, 6, 59, 0
+        )));
+        assert!(!approval_reminder_is_due_now(&berlin_at(
+            2026, 5, 5, 7, 0, 0
+        )));
     }
 
     #[test]
     fn monday_after_7am_schedules_next_week() {
         // Monday 2026-05-04 08:00 → next Monday 2026-05-11 07:00 = ~6 days 23 h
-        let now = Berlin.with_ymd_and_hms(2026, 5, 4, 8, 0, 0).unwrap();
-        let wait = duration_until_next_monday_7am(now);
+        let now = berlin_at(2026, 5, 4, 8, 0, 0);
+        let wait = duration_until_next_monday_7am(&now);
         let secs = wait.as_secs();
         assert!(secs > 6 * 86400, "should be >6 days, got {secs}s");
         assert!(secs < 7 * 86400, "should be <7 days, got {secs}s");
@@ -325,8 +320,8 @@ mod tests {
     #[test]
     fn mid_week_schedules_next_monday() {
         // Wednesday 2026-05-06 12:00 → next Monday 2026-05-11 07:00 = ~4 days 19 h
-        let now = Berlin.with_ymd_and_hms(2026, 5, 6, 12, 0, 0).unwrap();
-        let wait = duration_until_next_monday_7am(now);
+        let now = berlin_at(2026, 5, 6, 12, 0, 0);
+        let wait = duration_until_next_monday_7am(&now);
         let secs = wait.as_secs();
         assert!(secs > 4 * 86400, "should be >4 days, got {secs}s");
         assert!(secs < 5 * 86400, "should be <5 days, got {secs}s");
@@ -335,8 +330,8 @@ mod tests {
     #[test]
     fn sunday_schedules_next_monday() {
         // Sunday 2026-05-10 20:00 → next Monday 2026-05-11 07:00 = ~11 h
-        let now = Berlin.with_ymd_and_hms(2026, 5, 10, 20, 0, 0).unwrap();
-        let wait = duration_until_next_monday_7am(now);
+        let now = berlin_at(2026, 5, 10, 20, 0, 0);
+        let wait = duration_until_next_monday_7am(&now);
         let secs = wait.as_secs();
         assert!(secs > 10 * 3600, "should be >10h, got {secs}s");
         assert!(secs < 12 * 3600, "should be <12h, got {secs}s");

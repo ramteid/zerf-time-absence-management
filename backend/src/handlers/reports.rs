@@ -13,7 +13,7 @@ use axum::{
     response::Response,
     Json,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 /// Flextime ledger plus the date the closing balance is stated as of (the end
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize)]
 pub struct FlextimeResponse {
     pub days: Vec<FlextimeDay>,
-    pub balance_as_of: NaiveDate,
+    pub balance_as_of: Date,
 }
 
 /// Monthly overtime rows plus the same cutoff date, so the dashboard tile can
@@ -30,7 +30,7 @@ pub struct FlextimeResponse {
 #[derive(Serialize)]
 pub struct OvertimeResponse {
     pub rows: Vec<MonthRow>,
-    pub balance_as_of: NaiveDate,
+    pub balance_as_of: Date,
 }
 
 #[derive(Deserialize)]
@@ -56,8 +56,8 @@ pub async fn month(
 pub struct CsvQuery {
     pub user_id: Option<i64>,
     pub month: Option<String>,
-    pub from: Option<NaiveDate>,
-    pub to: Option<NaiveDate>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
 }
 
 pub async fn month_csv(
@@ -78,8 +78,8 @@ pub async fn month_csv(
 #[derive(Deserialize)]
 pub struct RangeQuery {
     pub user_id: Option<i64>,
-    pub from: NaiveDate,
-    pub to: NaiveDate,
+    pub from: Date,
+    pub to: Date,
 }
 
 pub async fn range(
@@ -186,8 +186,8 @@ pub async fn team(
 
 #[derive(Deserialize)]
 pub struct CategoryQuery {
-    pub from: NaiveDate,
-    pub to: NaiveDate,
+    pub from: Date,
+    pub to: Date,
     pub user_id: Option<i64>,
 }
 
@@ -251,8 +251,8 @@ pub async fn overtime(
 #[derive(Deserialize)]
 pub struct FlextimeQuery {
     pub user_id: Option<i64>,
-    pub from: NaiveDate,
-    pub to: NaiveDate,
+    pub from: Date,
+    pub to: Date,
 }
 
 pub async fn flextime(
@@ -497,6 +497,7 @@ pub fn pdf_response(bytes: Vec<u8>, file_label: &str) -> AppResult<Response> {
 mod tests {
     use super::*;
     use crate::services::reports::{DayDetail, EntryDetail};
+    use crate::time_calc::ymd;
     use axum::body::to_bytes;
     use axum::http::header;
     use std::collections::HashMap;
@@ -504,7 +505,7 @@ mod tests {
     #[tokio::test]
     async fn csv_response_adds_formula_injection_guard_and_headers() {
         let day = DayDetail {
-            date: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            date: ymd(2026, 5, 1).unwrap(),
             weekday: "Friday".to_string(),
             entries: vec![EntryDetail {
                 start_time: "08:00".to_string(),

@@ -5,7 +5,8 @@ use crate::repository::time_entries::{
     INCOMPLETE_TIME_ENTRY_CONDITION,
 };
 use crate::repository::users::User;
-use chrono::NaiveDate;
+use crate::repository::{from_sql, ToSql};
+use jiff::civil::Date;
 use sqlx::{Postgres, QueryBuilder};
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +21,8 @@ pub struct ReportDb {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct CarriedDayEntry {
     pub user_id: i64,
-    pub day: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub day: Date,
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub counts_as_work: bool,
@@ -35,7 +37,8 @@ pub struct CarriedDayEntry {
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct PayrollDeclaredDay {
     pub user_id: i64,
-    pub day: NaiveDate,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub day: Date,
     pub minutes: i64,
 }
 
@@ -51,8 +54,10 @@ pub struct PayrollReportedContentRow {
     pub employee: String,
     pub kind: String,
     pub category: Option<String>,
-    pub from_date: Option<NaiveDate>,
-    pub to_date: Option<NaiveDate>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Date>")]
+    pub from_date: Option<Date>,
+    #[sqlx(try_from = "crate::repository::sql_time::Nullable<jiff_sqlx::Date>")]
+    pub to_date: Option<Date>,
     pub days: f64,
     pub minutes: Option<i64>,
     pub medical_certificate_required: Option<bool>,
@@ -71,11 +76,7 @@ impl ReportDb {
     /// a value no real period can take, so the catch-up path never offers it.
     /// Drafts and pending requests stay unmarked. Approved after this point,
     /// they are exactly the late items the next report has to carry.
-    pub async fn initialize_payroll_history(
-        &self,
-        period: &str,
-        first_day: NaiveDate,
-    ) -> AppResult<()> {
+    pub async fn initialize_payroll_history(&self, period: &str, first_day: Date) -> AppResult<()> {
         let mut tx = self.pool.begin().await?;
         let inserted: Option<String> = sqlx::query_scalar(
             "INSERT INTO app_settings(key, value) VALUES ('payroll_report_first_period', $1) \
@@ -90,7 +91,7 @@ impl ReportDb {
                 "UPDATE time_entries SET payroll_reported_period='0000-00' \
                  WHERE payroll_reported_period IS NULL AND status='approved' AND entry_date < $1",
             )
-            .bind(first_day)
+            .bind(first_day.to_sql())
             .execute(&mut *tx)
             .await?;
             sqlx::query(
@@ -98,7 +99,7 @@ impl ReportDb {
                  WHERE payroll_reported_period IS NULL \
                  AND status IN ('approved','cancellation_pending') AND start_date < $1",
             )
-            .bind(first_day)
+            .bind(first_day.to_sql())
             .execute(&mut *tx)
             .await?;
         }
@@ -127,11 +128,11 @@ impl ReportDb {
     pub async fn time_entry_rows(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<
         Vec<(
-            NaiveDate,
+            Date,
             String,
             String,
             String,
@@ -142,18 +143,20 @@ impl ReportDb {
             Option<String>,
         )>,
     > {
-        Ok(sqlx::query_as(
-            "SELECT z.entry_date, z.start_time, z.end_time, c.name, c.color, \
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT z.entry_date, z.start_time, z.end_time, c.name, c.color, \
              z.category_id, c.counts_as_work, z.status, z.comment \
              FROM time_entries z JOIN categories c ON c.id=z.category_id \
              WHERE z.user_id=$1 AND z.entry_date BETWEEN $2 AND $3 \
              ORDER BY z.entry_date, z.start_time",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Active absences in range: (id, start_date, end_date, slug, category_name).
@@ -167,9 +170,9 @@ impl ReportDb {
     pub async fn approved_absence_rows(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(i64, NaiveDate, NaiveDate, String, String)>> {
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(i64, Date, Date, String, String)>> {
         Ok(self
             .approved_absence_rows_as_reported(user_id, from, to, None)
             .await?
@@ -198,12 +201,13 @@ impl ReportDb {
     pub async fn approved_absence_rows_as_reported(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
         reported_as: Option<&str>,
-    ) -> AppResult<Vec<(i64, NaiveDate, NaiveDate, String, String, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT a.id, a.start_date, a.end_date, c.slug, c.name, a.xmin::text \
+    ) -> AppResult<Vec<(i64, Date, Date, String, String, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.id, a.start_date, a.end_date, c.slug, c.name, a.xmin::text \
              FROM absences a JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.user_id=$1 AND a.status IN ('approved','cancellation_pending') \
              AND a.end_date >= $2 AND a.start_date <= $3 \
@@ -212,13 +216,14 @@ impl ReportDb {
                       AND a.payroll_reported_period <> '0000-00' \
                       AND a.payroll_reported_period <= $4)) \
              ORDER BY a.start_date, a.id",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .bind(reported_as)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .bind(reported_as)
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Holidays in range as (date, name, local_name) tuples. Delegates to
@@ -228,19 +233,15 @@ impl ReportDb {
     /// one they were first added for.
     pub async fn holiday_rows(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, String, Option<String>)>> {
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, String, Option<String>)>> {
         crate::repository::HolidayDb::new(self.pool.clone())
             .get_rows_in_range(from, to)
             .await
     }
 
-    pub async fn holiday_set(
-        &self,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<HashSet<NaiveDate>> {
+    pub async fn holiday_set(&self, from: Date, to: Date) -> AppResult<HashSet<Date>> {
         crate::repository::HolidayDb::new(self.pool.clone())
             .get_dates_in_range(from, to)
             .await
@@ -253,19 +254,21 @@ impl ReportDb {
     pub async fn submitted_dates_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<HashSet<NaiveDate>> {
-        let rows: Vec<(NaiveDate,)> = sqlx::query_as(
-            "SELECT DISTINCT entry_date FROM time_entries \
+        from: Date,
+        to: Date,
+    ) -> AppResult<HashSet<Date>> {
+        let rows: Vec<(Date,)> = from_sql(
+            sqlx::query_as(
+                "SELECT DISTINCT entry_date FROM time_entries \
              WHERE user_id=$1 AND status IN ('submitted','approved') \
              AND entry_date BETWEEN $2 AND $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        );
         Ok(rows.into_iter().map(|(d,)| d).collect())
     }
 
@@ -275,21 +278,23 @@ impl ReportDb {
     pub async fn incomplete_dates_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<HashSet<NaiveDate>> {
+        from: Date,
+        to: Date,
+    ) -> AppResult<HashSet<Date>> {
         let sql = format!(
             "SELECT DISTINCT te.entry_date FROM time_entries te \
              WHERE te.user_id=$1 AND ({INCOMPLETE_TIME_ENTRY_CONDITION}) \
              AND te.entry_date BETWEEN $2 AND $3"
         );
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
-        let rows: Vec<(NaiveDate,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(user_id)
-            .bind(from)
-            .bind(to)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows: Vec<(Date,)> = from_sql(
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(user_id)
+                .bind(from.to_sql())
+                .bind(to.to_sql())
+                .fetch_all(&self.pool)
+                .await?,
+        );
         Ok(rows.into_iter().map(|(d,)| d).collect())
     }
 
@@ -299,19 +304,21 @@ impl ReportDb {
     pub async fn approved_dates_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<HashSet<NaiveDate>> {
-        let rows: Vec<(NaiveDate,)> = sqlx::query_as(
-            "SELECT DISTINCT entry_date FROM time_entries \
+        from: Date,
+        to: Date,
+    ) -> AppResult<HashSet<Date>> {
+        let rows: Vec<(Date,)> = from_sql(
+            sqlx::query_as(
+                "SELECT DISTINCT entry_date FROM time_entries \
              WHERE user_id=$1 AND status='approved' \
              AND entry_date BETWEEN $2 AND $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        );
         Ok(rows.into_iter().map(|(d,)| d).collect())
     }
 
@@ -327,20 +334,22 @@ impl ReportDb {
     pub async fn unapproved_entry_dates_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<HashSet<NaiveDate>> {
-        let rows: Vec<(NaiveDate,)> = sqlx::query_as(
-            "SELECT DISTINCT entry_date FROM time_entries \
+        from: Date,
+        to: Date,
+    ) -> AppResult<HashSet<Date>> {
+        let rows: Vec<(Date,)> = from_sql(
+            sqlx::query_as(
+                "SELECT DISTINCT entry_date FROM time_entries \
              WHERE user_id=$1 AND status <> 'approved' \
              AND (status <> 'rejected' OR rejection_resolved_at IS NULL) \
              AND entry_date BETWEEN $2 AND $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        );
         Ok(rows.into_iter().map(|(d,)| d).collect())
     }
 
@@ -350,8 +359,8 @@ impl ReportDb {
     pub async fn week_status_flags(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<(bool, bool, bool, bool)> {
         let sql = format!(
             "SELECT \
@@ -366,8 +375,8 @@ impl ReportDb {
         let row: (Option<bool>, Option<bool>, Option<bool>, Option<bool>) =
             sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(user_id)
-                .bind(from)
-                .bind(to)
+                .bind(from.to_sql())
+                .bind(to.to_sql())
                 .fetch_one(&self.pool)
                 .await?;
         Ok((
@@ -383,8 +392,8 @@ impl ReportDb {
     pub async fn has_pending_submitted_entries_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<bool> {
         let (count,): (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM time_entries \
@@ -392,8 +401,8 @@ impl ReportDb {
              AND entry_date BETWEEN $2 AND $3",
         )
         .bind(user_id)
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_one(&self.pool)
         .await?;
         Ok(count > 0)
@@ -406,8 +415,8 @@ impl ReportDb {
     pub async fn has_unresolved_time_entries_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<bool> {
         let sql = format!(
             "SELECT EXISTS ( \
@@ -421,8 +430,8 @@ impl ReportDb {
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(user_id)
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .fetch_one(&self.pool)
             .await?)
     }
@@ -436,8 +445,8 @@ impl ReportDb {
     pub async fn has_unsubmitted_time_entries_in_range(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<bool> {
         let sql = format!(
             "SELECT EXISTS ( \
@@ -451,8 +460,8 @@ impl ReportDb {
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(user_id)
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .fetch_one(&self.pool)
             .await?)
     }
@@ -463,8 +472,8 @@ impl ReportDb {
     /// monthly exports waiting.
     pub async fn user_ids_with_unsubmitted_time_entries_in_range(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<i64>> {
         let sql = format!(
             "SELECT DISTINCT te.user_id FROM time_entries te \
@@ -473,8 +482,8 @@ impl ReportDb {
         );
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .fetch_all(&self.pool)
             .await?)
     }
@@ -485,8 +494,8 @@ impl ReportDb {
     /// dashboard's Submissions card.
     pub async fn user_ids_with_unsubmitted_entries_since_start(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<HashSet<i64>> {
         let sql = format!(
             "SELECT DISTINCT te.user_id FROM time_entries te \
@@ -497,8 +506,8 @@ impl ReportDb {
         );
         // AssertSqlSafe: the formatted fragment is a compile-time status predicate.
         let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .fetch_all(&self.pool)
             .await?;
         Ok(rows.into_iter().collect())
@@ -512,8 +521,8 @@ impl ReportDb {
     /// everywhere. Drives the dashboard's Submissions card.
     pub async fn user_ids_awaiting_a_decision(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<HashSet<i64>> {
         let rows: Vec<i64> = sqlx::query_scalar(
             "SELECT te.user_id FROM time_entries te \
@@ -532,8 +541,8 @@ impl ReportDb {
              WHERE r.status = 'pending' \
              AND r.week_start <= $2 AND r.week_start + 6 >= GREATEST($1, u.start_date)",
         )
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().collect())
@@ -544,15 +553,15 @@ impl ReportDb {
     /// the employee has done their part and the decision is owed.
     pub async fn user_ids_with_submitted_time_entries_in_range(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT DISTINCT user_id FROM time_entries \
              WHERE entry_date BETWEEN $1 AND $2 AND status = 'submitted'",
         )
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -563,15 +572,15 @@ impl ReportDb {
     /// started recording hours for it.
     pub async fn user_ids_with_time_entries_in_range(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<HashSet<i64>> {
         let rows: Vec<(i64,)> = sqlx::query_as(
             "SELECT DISTINCT user_id FROM time_entries \
              WHERE entry_date BETWEEN $1 AND $2",
         )
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|(user_id,)| user_id).collect())
@@ -590,8 +599,8 @@ impl ReportDb {
     pub async fn users_with_carried_time_entries_before(
         &self,
         reported_as: Option<&str>,
-        since: NaiveDate,
-        before: NaiveDate,
+        since: Date,
+        before: Date,
         owed_periods: &[String],
     ) -> AppResult<Vec<User>> {
         Ok(sqlx::query_as(
@@ -611,8 +620,8 @@ impl ReportDb {
              AND z.entry_date >= u.start_date",
         )
         .bind(reported_as)
-        .bind(since)
-        .bind(before)
+        .bind(since.to_sql())
+        .bind(before.to_sql())
         .bind(owed_periods)
         .fetch_all(&self.pool)
         .await?)
@@ -633,16 +642,17 @@ impl ReportDb {
     pub async fn carried_time_entries_before(
         &self,
         reported_as: Option<&str>,
-        since: NaiveDate,
-        before: NaiveDate,
+        since: Date,
+        before: Date,
         owed_periods: &[String],
-    ) -> AppResult<Vec<(i64, NaiveDate, String, String)>> {
-        Ok(sqlx::query_as(
-            // Every condition here has to match `TimeEntryDb::mark_payroll_reported`
-            // exactly. A day this query returns but that one never marks would
-            // keep its owner in the report's member set month after month,
-            // waiting to be carried by a report that can never print it.
-            "SELECT z.user_id, z.entry_date, z.start_time, z.end_time FROM time_entries z \
+    ) -> AppResult<Vec<(i64, Date, String, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                // Every condition here has to match `TimeEntryDb::mark_payroll_reported`
+                // exactly. A day this query returns but that one never marks would
+                // keep its owner in the report's member set month after month,
+                // waiting to be carried by a report that can never print it.
+                "SELECT z.user_id, z.entry_date, z.start_time, z.end_time FROM time_entries z \
              JOIN categories c ON c.id = z.category_id \
              JOIN users u ON u.id = z.user_id \
              WHERE ((($1::text) IS NULL AND z.payroll_reported_period IS NULL) \
@@ -652,13 +662,14 @@ impl ReportDb {
              AND z.status='approved' AND c.counts_as_work \
              AND z.entry_date >= u.start_date \
              ORDER BY z.user_id, z.entry_date, z.start_time",
-        )
-        .bind(reported_as)
-        .bind(since)
-        .bind(before)
-        .bind(owed_periods)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(reported_as)
+            .bind(since.to_sql())
+            .bind(before.to_sql())
+            .bind(owed_periods)
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Payroll-relevant absences that no report has ever shown any part of,
@@ -668,35 +679,39 @@ impl ReportDb {
     #[allow(clippy::type_complexity)]
     pub async fn pending_payroll_absence_cancellations(
         &self,
-    ) -> AppResult<Vec<(i64, i64, NaiveDate, NaiveDate, String, String, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT a.user_id, a.id, a.start_date, a.end_date, c.slug, c.name, a.xmin::text \
+    ) -> AppResult<Vec<(i64, i64, Date, Date, String, String, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.user_id, a.id, a.start_date, a.end_date, c.slug, c.name, a.xmin::text \
              FROM absences a JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.status = 'cancelled' AND a.payroll_cancellation_pending = TRUE \
              ORDER BY a.user_id, a.start_date, a.id",
-        )
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Earlier absences with a payroll marker, for checking a shared week.
     pub async fn reported_payroll_absence_ranges(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        before: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, NaiveDate)>> {
-        Ok(sqlx::query_as(
-            "SELECT start_date, end_date FROM absences \
+        from: Date,
+        before: Date,
+    ) -> AppResult<Vec<(Date, Date)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT start_date, end_date FROM absences \
              WHERE user_id=$1 AND payroll_reported_period IS NOT NULL \
              AND payroll_reported_period <> '0000-00' \
              AND start_date < $3 AND end_date >= $2 ORDER BY start_date, id",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(before)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(before.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// The absence half of the catch-up path. It exists because
@@ -719,11 +734,12 @@ impl ReportDb {
     #[allow(clippy::type_complexity)]
     pub async fn unreported_payroll_absences_before(
         &self,
-        since: NaiveDate,
-        before: NaiveDate,
-    ) -> AppResult<Vec<(i64, i64, NaiveDate, NaiveDate, String, String, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT a.user_id, a.id, a.start_date, a.end_date, c.slug, c.name, a.xmin::text \
+        since: Date,
+        before: Date,
+    ) -> AppResult<Vec<(i64, i64, Date, Date, String, String, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.user_id, a.id, a.start_date, a.end_date, c.slug, c.name, a.xmin::text \
              FROM absences a \
              JOIN absence_categories c ON c.id = a.category_id \
              JOIN users u ON u.id = a.user_id \
@@ -733,11 +749,12 @@ impl ReportDb {
              AND a.start_date < $1 AND a.end_date >= $2 \
              AND a.end_date >= u.start_date \
              ORDER BY a.user_id, a.start_date, a.id",
-        )
-        .bind(before)
-        .bind(since)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(before.to_sql())
+            .bind(since.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Record that `period`'s report showed part of these absences.
@@ -759,8 +776,8 @@ impl ReportDb {
     pub async fn mark_payroll_reported_absences(
         &self,
         period: &str,
-        period_start: NaiveDate,
-        period_end: NaiveDate,
+        period_start: Date,
+        period_end: Date,
         printed_user_ids: &[i64],
         carried_absence_ids: &[i64],
     ) -> AppResult<u64> {
@@ -781,8 +798,8 @@ impl ReportDb {
     async fn mark_payroll_reported_absences_tx(
         tx: &mut PgTransaction<'_>,
         period: &str,
-        period_start: NaiveDate,
-        period_end: NaiveDate,
+        period_start: Date,
+        period_end: Date,
         printed_user_ids: &[i64],
         carried_absence_ids: &[i64],
     ) -> AppResult<u64> {
@@ -797,8 +814,8 @@ impl ReportDb {
              AND ((a.end_date >= $2 AND a.start_date <= $3) OR a.id = ANY($5))",
         )
         .bind(period)
-        .bind(period_start)
-        .bind(period_end)
+        .bind(period_start.to_sql())
+        .bind(period_end.to_sql())
         .bind(printed_user_ids)
         .bind(carried_absence_ids)
         .execute(&mut **tx)
@@ -870,8 +887,8 @@ impl ReportDb {
     /// when no declaration exists, only unmarked work entries count.
     pub async fn carried_day_entries_before(
         &self,
-        since: NaiveDate,
-        before: NaiveDate,
+        since: Date,
+        before: Date,
         owed_periods: &[String],
     ) -> AppResult<Vec<CarriedDayEntry>> {
         Ok(sqlx::query_as(
@@ -919,8 +936,8 @@ impl ReportDb {
              ) entry ON TRUE \
              ORDER BY wanted.user_id, wanted.day, entry.start_time NULLS FIRST",
         )
-        .bind(since)
-        .bind(before)
+        .bind(since.to_sql())
+        .bind(before.to_sql())
         .bind(owed_periods)
         .fetch_all(&self.pool)
         .await?)
@@ -934,15 +951,16 @@ impl ReportDb {
     /// stored.
     pub async fn declared_minutes_for_days(
         &self,
-        days: &[(i64, NaiveDate)],
-    ) -> AppResult<HashMap<(i64, NaiveDate), i64>> {
+        days: &[(i64, Date)],
+    ) -> AppResult<HashMap<(i64, Date), i64>> {
         if days.is_empty() {
             return Ok(HashMap::new());
         }
         let user_ids: Vec<i64> = days.iter().map(|(user_id, _)| *user_id).collect();
-        let dates: Vec<NaiveDate> = days.iter().map(|(_, day)| *day).collect();
-        let rows: Vec<(i64, NaiveDate, i64)> = sqlx::query_as(
-            "WITH wanted AS ( \
+        let dates: Vec<Date> = days.iter().map(|(_, day)| *day).collect();
+        let rows: Vec<(i64, Date, i64)> = from_sql(
+            sqlx::query_as(
+                "WITH wanted AS ( \
                  SELECT DISTINCT pair.user_id, pair.day \
                  FROM unnest($1::bigint[], $2::date[]) AS pair(user_id, day) \
              ) \
@@ -950,11 +968,12 @@ impl ReportDb {
              FROM payroll_reported_days d \
              JOIN wanted ON wanted.user_id = d.user_id AND wanted.day = d.day \
              GROUP BY d.user_id, d.day",
-        )
-        .bind(&user_ids)
-        .bind(&dates)
-        .fetch_all(&self.pool)
-        .await?;
+            )
+            .bind(&user_ids)
+            .bind(dates.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        );
         Ok(rows
             .into_iter()
             .map(|(user_id, day, minutes)| ((user_id, day), minutes))
@@ -964,11 +983,11 @@ impl ReportDb {
     /// Reported months whose per-day baseline is known, including zero days.
     pub async fn declared_periods_for_days(
         &self,
-        days: &[(i64, NaiveDate)],
+        days: &[(i64, Date)],
     ) -> AppResult<HashSet<String>> {
         let periods: HashSet<String> = days
             .iter()
-            .map(|(_, day)| day.format("%Y-%m").to_string())
+            .map(|(_, day)| day.strftime("%Y-%m").to_string())
             .collect();
         if periods.is_empty() {
             return Ok(HashSet::new());
@@ -995,7 +1014,7 @@ impl ReportDb {
     pub async fn record_declared_days(
         &self,
         period: &str,
-        days: &[(i64, NaiveDate, i64)],
+        days: &[(i64, Date, i64)],
     ) -> AppResult<u64> {
         let mut tx = self.pool.begin().await?;
         let rows = Self::record_declared_days_tx(&mut tx, period, days).await?;
@@ -1006,13 +1025,13 @@ impl ReportDb {
     async fn record_declared_days_tx(
         tx: &mut PgTransaction<'_>,
         period: &str,
-        days: &[(i64, NaiveDate, i64)],
+        days: &[(i64, Date, i64)],
     ) -> AppResult<u64> {
         if days.is_empty() {
             return Ok(0);
         }
         let user_ids: Vec<i64> = days.iter().map(|(user_id, _, _)| *user_id).collect();
-        let dates: Vec<NaiveDate> = days.iter().map(|(_, day, _)| *day).collect();
+        let dates: Vec<Date> = days.iter().map(|(_, day, _)| *day).collect();
         let minutes: Vec<i64> = days.iter().map(|(_, _, minutes)| *minutes).collect();
         let result = sqlx::query(
             "INSERT INTO payroll_reported_days (user_id, day, period, minutes) \
@@ -1025,7 +1044,7 @@ impl ReportDb {
                  reported_at = CURRENT_TIMESTAMP",
         )
         .bind(&user_ids)
-        .bind(&dates)
+        .bind(dates.to_sql())
         .bind(period)
         .bind(&minutes)
         .execute(&mut **tx)
@@ -1117,8 +1136,8 @@ impl ReportDb {
                 .push_bind(&row.employee)
                 .push_bind(&row.kind)
                 .push_bind(&row.category)
-                .push_bind(row.from_date)
-                .push_bind(row.to_date)
+                .push_bind(row.from_date.to_sql())
+                .push_bind(row.to_date.to_sql())
                 .push_bind(row.days)
                 .push_bind(row.minutes)
                 .push_bind(row.medical_certificate_required);
@@ -1141,10 +1160,10 @@ impl ReportDb {
     pub async fn record_payroll_report_delivery(
         &self,
         period: &str,
-        period_start: NaiveDate,
-        period_end: NaiveDate,
+        period_start: Date,
+        period_end: Date,
         period_entries: &[PayrollEntrySnapshot],
-        declared_days: &[(i64, NaiveDate, i64)],
+        declared_days: &[(i64, Date, i64)],
         carried: PayrollCarryScope<'_>,
         reported_absence_snapshots: &[(i64, String)],
         carried_absence_snapshots: &[(i64, String)],
@@ -1219,37 +1238,39 @@ impl ReportDb {
     pub async fn time_entries_reported_in_range(
         &self,
         period: &str,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(i64, NaiveDate, String, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT z.user_id, z.entry_date, z.start_time, z.end_time FROM time_entries z \
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(i64, Date, String, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT z.user_id, z.entry_date, z.start_time, z.end_time FROM time_entries z \
              JOIN categories c ON c.id = z.category_id \
              WHERE z.payroll_reported_period = $1 \
              AND z.entry_date BETWEEN $2 AND $3 \
              AND z.status='approved' AND c.counts_as_work \
              ORDER BY z.user_id, z.entry_date, z.start_time",
-        )
-        .bind(period)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(period)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// User IDs with payroll-relevant absences (auto_approve_past OR unpaid) in period.
     pub async fn user_ids_with_payroll_absences_in_range(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<HashSet<i64>> {
         let rows: Vec<(i64,)> = sqlx::query_as(
             "SELECT DISTINCT a.user_id FROM absences a JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.status IN ('approved','cancellation_pending') AND (c.auto_approve_past=TRUE OR c.unpaid=TRUE) \
              AND a.end_date >= $1 AND a.start_date <= $2",
         )
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
@@ -1260,15 +1281,15 @@ impl ReportDb {
     /// is one of the few things that genuinely holds the payroll report back.
     pub async fn user_ids_with_requested_absences_in_range(
         &self,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<i64>> {
         Ok(sqlx::query_scalar(
             "SELECT DISTINCT user_id FROM absences \
              WHERE status='requested' AND end_date >= $1 AND start_date <= $2",
         )
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1283,8 +1304,8 @@ impl ReportDb {
     pub async fn has_requested_payroll_absences_in_period(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<bool> {
         Ok(sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS ( \
@@ -1296,8 +1317,8 @@ impl ReportDb {
              )",
         )
         .bind(user_id)
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_one(&self.pool)
         .await?)
     }
@@ -1307,9 +1328,9 @@ impl ReportDb {
     pub async fn has_report_content_before_start_date(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-        user_start_date: NaiveDate,
+        from: Date,
+        to: Date,
+        user_start_date: Date,
     ) -> AppResult<bool> {
         if user_start_date <= from {
             return Ok(false);
@@ -1332,9 +1353,9 @@ impl ReportDb {
              )",
         )
         .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .bind(user_start_date)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
+        .bind(user_start_date.to_sql())
         .fetch_one(&self.pool)
         .await?)
     }
@@ -1352,20 +1373,22 @@ impl ReportDb {
     pub async fn absence_ranges_in_period(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, NaiveDate, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT a.start_date, a.end_date, c.slug \
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, Date, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.start_date, a.end_date, c.slug \
              FROM absences a JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.user_id=$1 AND a.status IN ('requested','approved','cancellation_pending') \
              AND a.end_date >= $2 AND a.start_date <= $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Absence ranges in a period using only finalized statuses (`approved`,
@@ -1377,20 +1400,22 @@ impl ReportDb {
     pub async fn finalized_absence_ranges_in_period(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, NaiveDate, String)>> {
-        Ok(sqlx::query_as(
-            "SELECT a.start_date, a.end_date, c.slug \
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, Date, String)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT a.start_date, a.end_date, c.slug \
              FROM absences a JOIN absence_categories c ON c.id = a.category_id \
              WHERE a.user_id=$1 AND a.status IN ('approved','cancellation_pending') \
              AND a.end_date >= $2 AND a.start_date <= $3",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Returns true when an undecided absence request overlaps the period.
@@ -1400,8 +1425,8 @@ impl ReportDb {
     pub async fn has_requested_absences_in_period(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<bool> {
         Ok(sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS ( \
@@ -1411,8 +1436,8 @@ impl ReportDb {
              )",
         )
         .bind(user_id)
-        .bind(from)
-        .bind(to)
+        .bind(from.to_sql())
+        .bind(to.to_sql())
         .fetch_one(&self.pool)
         .await?)
     }
@@ -1466,7 +1491,7 @@ impl ReportDb {
     /// including it would only queue an export that can never become ready.
     /// Users whose current start date is after the period are intentionally
     /// excluded because the renderer would suppress those pre-start rows.
-    pub async fn timesheet_members_for_period(&self, to: NaiveDate) -> AppResult<Vec<User>> {
+    pub async fn timesheet_members_for_period(&self, to: Date) -> AppResult<Vec<User>> {
         const SQL: &str =
             "SELECT id, email, password_hash, first_name, last_name, role, \
              weekly_hours, workdays_per_week, start_date, hire_date, active, must_change_password, created_at, \
@@ -1477,38 +1502,43 @@ impl ReportDb {
              WHERE start_date <= $1 \
              AND active=TRUE AND tracks_time=TRUE \
              ORDER BY last_name, first_name, id";
-        Ok(sqlx::query_as(SQL).bind(to).fetch_all(&self.pool).await?)
+        Ok(sqlx::query_as(SQL)
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     /// The date a user's flextime ledger starts at.
-    pub async fn user_start_date(&self, user_id: i64) -> AppResult<NaiveDate> {
-        Ok(
+    pub async fn user_start_date(&self, user_id: i64) -> AppResult<Date> {
+        Ok(from_sql(
             sqlx::query_scalar("SELECT start_date FROM users WHERE id=$1")
                 .bind(user_id)
                 .fetch_one(&self.pool)
                 .await?,
-        )
+        ))
     }
 
     /// Time entry rows for flextime (raw: date, start, end, status, counts_as_work).
     pub async fn flextime_entries(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
-    ) -> AppResult<Vec<(NaiveDate, String, String, String, bool)>> {
-        Ok(sqlx::query_as(
-            "SELECT z.entry_date, z.start_time, z.end_time, z.status, c.counts_as_work \
+        from: Date,
+        to: Date,
+    ) -> AppResult<Vec<(Date, String, String, String, bool)>> {
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT z.entry_date, z.start_time, z.end_time, z.status, c.counts_as_work \
              FROM time_entries z \
              JOIN categories c ON c.id = z.category_id \
              WHERE z.user_id=$1 AND z.entry_date BETWEEN $2 AND $3 \
              ORDER BY entry_date, start_time",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// Category entries for a user (for per-category report).
@@ -1517,11 +1547,11 @@ impl ReportDb {
     pub async fn category_entries_for_user(
         &self,
         user_id: i64,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<
         Vec<(
-            NaiveDate,
+            Date,
             String,
             String,
             String,
@@ -1532,18 +1562,20 @@ impl ReportDb {
             Option<String>,
         )>,
     > {
-        Ok(sqlx::query_as(
-            "SELECT z.entry_date, z.start_time, z.end_time, c.name, c.color, \
+        Ok(from_sql(
+            sqlx::query_as(
+                "SELECT z.entry_date, z.start_time, z.end_time, c.name, c.color, \
              z.category_id, c.counts_as_work, z.status, z.comment \
              FROM time_entries z JOIN categories c ON c.id=z.category_id \
              WHERE z.user_id=$1 AND z.entry_date BETWEEN $2 AND $3 \
              ORDER BY z.entry_date, z.start_time",
-        )
-        .bind(user_id)
-        .bind(from)
-        .bind(to)
-        .fetch_all(&self.pool)
-        .await?)
+            )
+            .bind(user_id)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
+            .fetch_all(&self.pool)
+            .await?,
+        ))
     }
 
     /// All active time-tracking users in the team scope for the category report
@@ -1555,7 +1587,7 @@ impl ReportDb {
         &self,
         requester_id: i64,
         is_admin: bool,
-        period_end: NaiveDate,
+        period_end: Date,
     ) -> AppResult<Vec<(i64, String, String)>> {
         if is_admin {
             Ok(sqlx::query_as(
@@ -1563,7 +1595,7 @@ impl ReportDb {
                  WHERE active=TRUE AND tracks_time=TRUE AND start_date <= $1 \
                  ORDER BY last_name, first_name, id",
             )
-            .bind(period_end)
+            .bind(period_end.to_sql())
             .fetch_all(&self.pool)
             .await?)
         } else {
@@ -1579,7 +1611,7 @@ impl ReportDb {
                  ORDER BY last_name, first_name, id",
             )
             .bind(requester_id)
-            .bind(period_end)
+            .bind(period_end.to_sql())
             .fetch_all(&self.pool)
             .await?)
         }
@@ -1592,8 +1624,8 @@ impl ReportDb {
         requester_id: i64,
         is_admin: bool,
         target_user_id: Option<i64>,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<(String, String, String, String)>> {
         if let Some(user_id) = target_user_id {
             return Ok(sqlx::query_as(
@@ -1604,8 +1636,8 @@ impl ReportDb {
                  WHERE z.status != 'rejected' AND z.entry_date >= u.start_date \
                  AND z.entry_date BETWEEN $1 AND $2 AND z.user_id = $3",
             )
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .bind(user_id)
             .fetch_all(&self.pool)
             .await?);
@@ -1621,8 +1653,8 @@ impl ReportDb {
                  AND z.entry_date >= u.start_date \
                  AND z.entry_date BETWEEN $1 AND $2",
             )
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .fetch_all(&self.pool)
             .await?)
         } else {
@@ -1639,8 +1671,8 @@ impl ReportDb {
                                JOIN users u2 ON u2.id = ua.user_id \
                                WHERE ua.approver_id = $3 AND u2.active=TRUE AND u2.role != 'admin'))",
             )
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .bind(requester_id)
             .fetch_all(&self.pool)
             .await?)
@@ -1652,8 +1684,8 @@ impl ReportDb {
         &self,
         requester_id: i64,
         is_admin: bool,
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     ) -> AppResult<Vec<(i64, String, String, String, String)>> {
         if is_admin {
             Ok(sqlx::query_as(
@@ -1665,8 +1697,8 @@ impl ReportDb {
                  AND z.entry_date >= u.start_date \
                  AND z.entry_date BETWEEN $1 AND $2",
             )
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .fetch_all(&self.pool)
             .await?)
         } else {
@@ -1683,8 +1715,8 @@ impl ReportDb {
                                JOIN users u2 ON u2.id = ua.user_id \
                                WHERE ua.approver_id = $3 AND u2.active=TRUE AND u2.role != 'admin'))",
             )
-            .bind(from)
-            .bind(to)
+            .bind(from.to_sql())
+            .bind(to.to_sql())
             .bind(requester_id)
             .fetch_all(&self.pool)
             .await?)

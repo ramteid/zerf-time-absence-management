@@ -3,8 +3,12 @@ use crate::i18n;
 use crate::middleware::auth::User;
 use crate::roles::is_assistant_role;
 use crate::time_calc;
+use crate::time_calc::ymd;
+use crate::time_calc::CalendarNumbers;
+use crate::time_calc::Days;
 use crate::AppState;
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
+use jiff::civil::Date;
+use jiff::civil::Time;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -101,7 +105,7 @@ pub async fn active_reportable_team_members(
         .collect())
 }
 
-pub fn month_bounds(month_str: &str) -> AppResult<(NaiveDate, NaiveDate)> {
+pub fn month_bounds(month_str: &str) -> AppResult<(Date, Date)> {
     let (year_str, month_str) = month_str
         .split_once('-')
         .ok_or_else(|| AppError::BadRequest("month=YYYY-MM".into()))?;
@@ -111,17 +115,15 @@ pub fn month_bounds(month_str: &str) -> AppResult<(NaiveDate, NaiveDate)> {
     let month_num: u32 = month_str
         .parse()
         .map_err(|_| AppError::BadRequest("month".into()))?;
-    let from = NaiveDate::from_ymd_opt(year, month_num, 1)
-        .ok_or_else(|| AppError::BadRequest("date".into()))?;
+    let from = ymd(year, month_num, 1).ok_or_else(|| AppError::BadRequest("date".into()))?;
     let last_day = crate::time_calc::last_day_of_month(year, month_num);
-    let to = NaiveDate::from_ymd_opt(year, month_num, last_day)
-        .ok_or_else(|| AppError::BadRequest("date".into()))?;
+    let to = ymd(year, month_num, last_day).ok_or_else(|| AppError::BadRequest("date".into()))?;
     Ok((from, to))
 }
 
 #[derive(Serialize)]
 pub struct DayDetail {
-    pub date: NaiveDate,
+    pub date: Date,
     pub weekday: String,
     pub entries: Vec<EntryDetail>,
     pub actual_min: i64,
@@ -160,7 +162,7 @@ pub struct EntryDetail {
 /// The weekly hours a contract had from `from` on, inside a report's period.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct WeeklyHoursSpan {
-    pub from: NaiveDate,
+    pub from: Date,
     /// `None` while the contract had no work target (an assistant's time).
     pub weekly_hours: Option<f64>,
 }
@@ -205,7 +207,7 @@ pub struct MonthReport {
     pub current_week_status: Option<String>,
 }
 
-fn weekday_en(d: NaiveDate) -> &'static str {
+fn weekday_en(d: Date) -> &'static str {
     [
         "Monday",
         "Tuesday",
@@ -214,7 +216,7 @@ fn weekday_en(d: NaiveDate) -> &'static str {
         "Friday",
         "Saturday",
         "Sunday",
-    ][d.weekday().num_days_from_monday() as usize]
+    ][d.weekday().to_monday_zero_offset() as usize]
 }
 
 /// Loads the auto-break configuration from the database.
@@ -302,8 +304,8 @@ pub fn exclusive_threshold_minutes(threshold_hours: f64) -> i64 {
 pub async fn build_range_with_user(
     pool: &crate::db::DatabasePool,
     user: &crate::middleware::auth::User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     label: &str,
 ) -> AppResult<MonthReport> {
     build_range_with_user_core(pool, user, from, to, label, None).await
@@ -318,8 +320,8 @@ pub async fn build_range_with_user(
 async fn build_range_for_balance(
     pool: &crate::db::DatabasePool,
     user: &crate::middleware::auth::User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     label: &str,
     approved_weeks: &ApprovedWeeks,
 ) -> AppResult<MonthReport> {
@@ -333,8 +335,8 @@ async fn build_range_for_balance(
 async fn build_range_with_user_core(
     pool: &crate::db::DatabasePool,
     user: &crate::middleware::auth::User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     label: &str,
     approved_weeks: Option<&ApprovedWeeks>,
 ) -> AppResult<MonthReport> {
@@ -370,7 +372,7 @@ async fn build_range_with_user_core(
 
     #[allow(clippy::type_complexity)]
     let time_entry_rows: Vec<(
-        NaiveDate,
+        Date,
         String,
         String,
         String,
@@ -383,7 +385,7 @@ async fn build_range_with_user_core(
     // Pre-group by date so per-day lookups are O(1) instead of scanning all rows.
     let entries_by_date = group_entries_by_date(time_entry_rows);
 
-    let approved_absence_rows: Vec<(i64, NaiveDate, NaiveDate, String, String)> =
+    let approved_absence_rows: Vec<(i64, Date, Date, String, String)> =
         reports_db.approved_absence_rows(user_id, from, to).await?;
 
     // Per-build category flag lookup — used once per day to decide whether an
@@ -394,7 +396,7 @@ async fn build_range_with_user_core(
     let language = i18n::load_ui_language(pool).await.unwrap_or_default();
 
     let holiday_raw = reports_db.holiday_rows(from, to).await?;
-    let holiday_map: HashMap<NaiveDate, String> = holiday_raw
+    let holiday_map: HashMap<Date, String> = holiday_raw
         .into_iter()
         .map(|(holiday_date, name, local_name)| {
             (
@@ -474,8 +476,8 @@ async fn build_range_with_user_core(
         let mut logged = 0i64;
         // Times of the approved and of all non-rejected crediting entries, for
         // the block-aware break deduction of each total.
-        let mut approved_times: Vec<(NaiveTime, NaiveTime)> = vec![];
-        let mut logged_times: Vec<(NaiveTime, NaiveTime)> = vec![];
+        let mut approved_times: Vec<(Time, Time)> = vec![];
+        let mut logged_times: Vec<(Time, Time)> = vec![];
         // Skip entry processing entirely for inactive/future/unapproved-week days.
         if !before_start && !after_today && !left_out_of_balance {
             for (
@@ -496,7 +498,7 @@ async fn build_range_with_user_core(
                 // The DB schema does not constrain the text format.
                 let t_start = parse_report_time(start_time)?;
                 let t_end = parse_report_time(end_time)?;
-                let entry_minutes = (t_end - t_start).num_minutes();
+                let entry_minutes = t_end.duration_since(t_start).as_mins();
                 // Actual work uses approved, crediting entries only.
                 if *counts_as_work && status == "approved" {
                     actual += entry_minutes;
@@ -558,7 +560,7 @@ async fn build_range_with_user_core(
             absence_name,
             holiday,
         });
-        current_date += Duration::days(1);
+        current_date += Days::new(1);
     }
     let weekly_hours = weekly_hours_history
         .spans(from.max(user.start_date), to)
@@ -609,8 +611,8 @@ async fn build_range_with_user_core(
 /// its own upper-unbounded case.
 pub async fn flextime_effective_through(
     pool: &crate::db::DatabasePool,
-    user_start_date: NaiveDate,
-) -> NaiveDate {
+    user_start_date: Date,
+) -> Date {
     crate::services::settings::app_today(pool)
         .await
         .max(user_start_date)
@@ -627,13 +629,13 @@ pub async fn flextime_effective_through(
 pub async fn build_flextime_for_user(
     pool: &crate::db::DatabasePool,
     user: &crate::middleware::auth::User,
-    from: NaiveDate,
-    to: NaiveDate,
-) -> AppResult<(Vec<FlextimeDay>, NaiveDate)> {
+    from: Date,
+    to: Date,
+) -> AppResult<(Vec<FlextimeDay>, Date)> {
     // A flextime balance measures worked time against a work target, so a
     // contract that has none has no balance to show.
     if !crate::roles::has_work_target(&user.role, user.tracks_time) {
-        return Ok((vec![], user.start_date - Duration::days(1)));
+        return Ok((vec![], user.start_date - Days::new(1)));
     }
     let target_user_id = user.id;
     // Asked per day below, for the same reason as in the range report: this
@@ -682,19 +684,19 @@ pub async fn build_flextime_for_user(
         // not capped at the cutoff (only at today, above): an admin booking is
         // an authoritative fact about the account, not something waiting for a
         // week to be approved.
-        let work_seed_end = (from - Duration::days(1)).min(approved.cutoff_date);
-        let month_start = NaiveDate::from_ymd_opt(work_seed_end.year(), work_seed_end.month(), 1)
+        let work_seed_end = (from - Days::new(1)).min(approved.cutoff_date);
+        let month_start = ymd(work_seed_end.year(), work_seed_end.month(), 1)
             .ok_or_else(|| AppError::BadRequest("date".into()))?;
 
         let cumulative_before_month = if month_start <= user.start_date {
             0
         } else {
-            let previous_month_end = month_start - Duration::days(1);
+            let previous_month_end = month_start - Days::new(1);
             cumulative_at_month_end(
                 pool,
                 user,
-                previous_month_end.year(),
-                previous_month_end.month(),
+                previous_month_end.year_number(),
+                previous_month_end.month_number(),
                 &approved,
             )
             .await?
@@ -718,7 +720,7 @@ pub async fn build_flextime_for_user(
                 target_user_id,
                 user.start_date,
                 seed_from,
-                (from - Duration::days(1)).min(effective_through),
+                (from - Days::new(1)).min(effective_through),
             )
             .await?;
     }
@@ -729,7 +731,7 @@ pub async fn build_flextime_for_user(
     // `effective_through` so a future-dated booking does not already count in
     // a range that reaches past it (this endpoint's `to` is caller-supplied
     // and not itself clamped) — every other balance view caps the same way.
-    let adjustment_by_day: HashMap<NaiveDate, i64> = adjustments_db
+    let adjustment_by_day: HashMap<Date, i64> = adjustments_db
         .totals_by_date(
             target_user_id,
             user.start_date,
@@ -747,22 +749,21 @@ pub async fn build_flextime_for_user(
         .await?;
 
     // Accumulate per-day minutes and entry times (for block-aware break deduction).
-    let mut approved_by_day: HashMap<NaiveDate, (i64, Vec<(NaiveTime, NaiveTime)>)> =
-        HashMap::new();
+    let mut approved_by_day: HashMap<Date, (i64, Vec<(Time, Time)>)> = HashMap::new();
     for (entry_date, start_time, end_time, status, counts_as_work) in time_entries_raw {
         if !counts_as_work || status != "approved" {
             continue;
         }
         let t_start = parse_report_time(&start_time)?;
         let t_end = parse_report_time(&end_time)?;
-        let minutes = (t_end - t_start).num_minutes();
+        let minutes = t_end.duration_since(t_start).as_mins();
         let entry = approved_by_day.entry(entry_date).or_insert((0, vec![]));
         entry.0 += minutes;
         entry.1.push((t_start, t_end));
     }
 
     // Apply automatic break deduction per day.
-    let approved_crediting_minutes_by_day: HashMap<NaiveDate, i64> = approved_by_day
+    let approved_crediting_minutes_by_day: HashMap<Date, i64> = approved_by_day
         .into_iter()
         .map(|(date, (raw_minutes, times))| {
             let deduction = auto_break_cfg
@@ -783,7 +784,7 @@ pub async fn build_flextime_for_user(
 
     // Expand absence ranges into a per-day map so each day can look up its kind in O(1).
     // If two absences overlap (possible via race/manual DB), prioritize the one that removes target.
-    let mut absence_by_day: HashMap<NaiveDate, String> = HashMap::new();
+    let mut absence_by_day: HashMap<Date, String> = HashMap::new();
     for (_absence_id, absence_start, absence_end, absence_kind, _absence_name) in approved_absences
     {
         let mut day = absence_start.max(from);
@@ -800,13 +801,13 @@ pub async fn build_flextime_for_user(
             if should_replace {
                 absence_by_day.insert(day, absence_kind.clone());
             }
-            day += Duration::days(1);
+            day += Days::new(1);
         }
     }
 
     let language = i18n::load_ui_language(pool).await.unwrap_or_default();
 
-    let holiday_map: HashMap<NaiveDate, String> = reports_db
+    let holiday_map: HashMap<Date, String> = reports_db
         .holiday_rows(from, to)
         .await?
         .into_iter()
@@ -870,7 +871,7 @@ pub async fn build_flextime_for_user(
             absence,
             holiday,
         });
-        current_date += Duration::days(1);
+        current_date += Days::new(1);
     }
     Ok((flextime_days, approved.cutoff_date))
 }
@@ -878,8 +879,8 @@ pub async fn build_flextime_for_user(
 pub async fn build_range(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     label: &str,
 ) -> AppResult<MonthReport> {
     let repo_user = crate::repository::UserDb::new(pool.clone())
@@ -897,8 +898,8 @@ pub async fn build_range(
 pub async fn build_range_for_page(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     label: &str,
 ) -> AppResult<MonthReport> {
     let repo_user = crate::repository::UserDb::new(pool.clone())
@@ -924,11 +925,7 @@ pub async fn build_range_for_page(
 ///
 /// Which *days* of those weeks a check may look at is a separate question, and
 /// the answer is always "the ones inside the period" — see [`JudgedDays`].
-pub fn weeks_in_month_to_judge(
-    month_start: NaiveDate,
-    month_end: NaiveDate,
-    today: NaiveDate,
-) -> Vec<NaiveDate> {
+pub fn weeks_in_month_to_judge(month_start: Date, month_end: Date, today: Date) -> Vec<Date> {
     let first_monday = crate::time_calc::week_monday(month_start);
     let last_monday = crate::time_calc::week_monday(month_end);
     let mut mondays = Vec::new();
@@ -937,7 +934,7 @@ pub fn weeks_in_month_to_judge(
         if current <= today {
             mondays.push(current);
         }
-        current += Duration::days(7);
+        current += Days::new(7);
     }
     mondays
 }
@@ -949,11 +946,11 @@ pub fn weeks_in_month_to_judge(
 /// worked — that week counts, but nothing beyond it, because a week that has
 /// not started cannot be missing. A period that is already over is judged in
 /// full; everything in it was due long ago.
-pub fn judged_period_end(to: NaiveDate, today: NaiveDate) -> NaiveDate {
+pub fn judged_period_end(to: Date, today: Date) -> Date {
     if to < today {
         return to;
     }
-    let running_week_sunday = crate::time_calc::week_monday(today) + Duration::days(6);
+    let running_week_sunday = crate::time_calc::week_monday(today) + Days::new(6);
     to.min(running_week_sunday)
 }
 
@@ -973,12 +970,12 @@ pub fn judged_period_end(to: NaiveDate, today: NaiveDate) -> NaiveDate {
 ///
 /// A finished month is therefore judged in full — except, until its Friday, the
 /// week that reaches into the new month.
-pub fn due_through(to: NaiveDate, today: NaiveDate) -> NaiveDate {
+pub fn due_through(to: Date, today: Date) -> Date {
     let running_monday = crate::time_calc::week_monday(today);
-    let last_due_sunday = if today >= running_monday + Duration::days(4) {
-        running_monday + Duration::days(6)
+    let last_due_sunday = if today >= running_monday + Days::new(4) {
+        running_monday + Days::new(6)
     } else {
-        running_monday - Duration::days(1)
+        running_monday - Days::new(1)
     };
     to.min(last_due_sunday)
 }
@@ -998,17 +995,17 @@ pub fn due_through(to: NaiveDate, today: NaiveDate) -> NaiveDate {
 pub async fn load_week_check_data(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    complete_week_mondays: &[NaiveDate],
+    complete_week_mondays: &[Date],
     include_requested_absences: bool,
 ) -> AppResult<(
-    std::collections::HashSet<NaiveDate>,
-    std::collections::HashSet<NaiveDate>,
-    std::collections::HashSet<NaiveDate>,
-    std::collections::HashSet<NaiveDate>,
+    std::collections::HashSet<Date>,
+    std::collections::HashSet<Date>,
+    std::collections::HashSet<Date>,
+    std::collections::HashSet<Date>,
     crate::time_calc::WorkScheduleHistory,
 )> {
     let check_from = complete_week_mondays[0];
-    let check_to = *complete_week_mondays.last().unwrap() + Duration::days(6);
+    let check_to = *complete_week_mondays.last().unwrap() + Days::new(6);
     let reports_db = crate::repository::ReportDb::new(pool.clone());
     let holiday_set = reports_db.holiday_set(check_from, check_to).await?;
     let absence_rows = if include_requested_absences {
@@ -1044,18 +1041,18 @@ pub async fn load_week_check_data(
 async fn load_export_week_check_data(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    complete_week_mondays: &[NaiveDate],
-    month_start: NaiveDate,
-    month_end: NaiveDate,
+    complete_week_mondays: &[Date],
+    month_start: Date,
+    month_end: Date,
 ) -> AppResult<(
-    std::collections::HashSet<NaiveDate>,
-    std::collections::HashSet<NaiveDate>,
-    std::collections::HashSet<NaiveDate>,
-    std::collections::HashSet<NaiveDate>,
+    std::collections::HashSet<Date>,
+    std::collections::HashSet<Date>,
+    std::collections::HashSet<Date>,
+    std::collections::HashSet<Date>,
     crate::time_calc::WorkScheduleHistory,
 )> {
     let check_from = complete_week_mondays[0];
-    let check_to = *complete_week_mondays.last().unwrap() + Duration::days(6);
+    let check_to = *complete_week_mondays.last().unwrap() + Days::new(6);
     let reports_db = crate::repository::ReportDb::new(pool.clone());
     let holiday_set = reports_db.holiday_set(check_from, check_to).await?;
     let mut absence_rows = reports_db
@@ -1098,9 +1095,9 @@ async fn load_export_week_check_data(
 /// clamp, a draft booked on the 1st would hold the previous month's payroll
 /// report hostage, and handing in the month's last day would be impossible
 /// without also finishing a week that has not happened yet.
-pub type JudgedDays = Option<(NaiveDate, NaiveDate)>;
+pub type JudgedDays = Option<(Date, Date)>;
 
-fn day_is_judged(day: NaiveDate, judged: JudgedDays) -> bool {
+fn day_is_judged(day: Date, judged: JudgedDays) -> bool {
     match judged {
         Some((from, to)) => day >= from && day <= to,
         None => true,
@@ -1129,17 +1126,17 @@ fn day_is_judged(day: NaiveDate, judged: JudgedDays) -> bool {
 /// Used by both `check_weeks_all_submitted` (checks for submitted/approved) and
 /// the flextime balance cutoff (checks for fully approved entries).
 fn week_is_accounted_for(
-    week_monday: NaiveDate,
-    holiday_set: &std::collections::HashSet<NaiveDate>,
-    absent_days: &std::collections::HashSet<NaiveDate>,
-    status_check_dates: &std::collections::HashSet<NaiveDate>,
-    user_start_date: NaiveDate,
+    week_monday: Date,
+    holiday_set: &std::collections::HashSet<Date>,
+    absent_days: &std::collections::HashSet<Date>,
+    status_check_dates: &std::collections::HashSet<Date>,
+    user_start_date: Date,
     history: &crate::time_calc::WorkScheduleHistory,
     judged: JudgedDays,
 ) -> bool {
     let week_days = || {
         (0..7i64)
-            .map(|d| week_monday + Duration::days(d))
+            .map(|d| week_monday + Days::new(d))
             .filter(|day| day_is_judged(*day, judged))
     };
 
@@ -1171,18 +1168,18 @@ fn week_is_accounted_for(
 /// look like a real deficit purely because the scan that finds the cutoff
 /// date jumps straight to the most recent approved week and stops there.
 pub struct ApprovedWeeks {
-    mondays: std::collections::HashSet<NaiveDate>,
+    mondays: std::collections::HashSet<Date>,
     /// Sunday of the most recent approved week, or `user_start_date - 1` when
     /// none exists yet. This is the same value historically returned by
     /// `flex_balance_cutoff_date` — every "As of &lt;date&gt;" display keeps
     /// using it unchanged.
-    pub cutoff_date: NaiveDate,
+    pub cutoff_date: Date,
 }
 
 impl ApprovedWeeks {
     /// True when `date`'s ISO week is fully approved and therefore counts
     /// toward the flextime balance.
-    pub fn counts(&self, date: NaiveDate) -> bool {
+    pub fn counts(&self, date: Date) -> bool {
         self.mondays.contains(&crate::time_calc::week_monday(date))
     }
 }
@@ -1204,12 +1201,12 @@ impl ApprovedWeeks {
 pub async fn approved_weeks(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    user_start_date: NaiveDate,
+    user_start_date: Date,
     workdays_per_week: i16,
 ) -> AppResult<ApprovedWeeks> {
     let no_history = ApprovedWeeks {
         mondays: std::collections::HashSet::new(),
-        cutoff_date: user_start_date - Duration::days(1),
+        cutoff_date: user_start_date - Days::new(1),
     };
 
     // No potential workday pool at all means there is no target to measure
@@ -1229,7 +1226,7 @@ pub async fn approved_weeks(
     // gain entries, so "every required day is approved" would be a verdict on
     // an unfinished week. The week containing today therefore never qualifies,
     // which is simply the Monday before its own.
-    let last_elapsed_week_monday = crate::time_calc::week_monday(today) - Duration::days(7);
+    let last_elapsed_week_monday = crate::time_calc::week_monday(today) - Days::new(7);
 
     if last_elapsed_week_monday < user_start_date {
         return Ok(no_history);
@@ -1238,7 +1235,7 @@ pub async fn approved_weeks(
     // Load all data for the entire history once.
     let reports_db = crate::repository::ReportDb::new(pool.clone());
     let history_from = crate::time_calc::week_monday(user_start_date);
-    let history_to = last_elapsed_week_monday + Duration::days(6);
+    let history_to = last_elapsed_week_monday + Days::new(6);
 
     let holiday_set = reports_db.holiday_set(history_from, history_to).await?;
     let absence_rows = reports_db
@@ -1261,11 +1258,11 @@ pub async fn approved_weeks(
     // date as trivially covered, so that partial first week is judged
     // correctly too.)
     let mut mondays = std::collections::HashSet::new();
-    let mut cutoff_date = user_start_date - Duration::days(1);
+    let mut cutoff_date = user_start_date - Days::new(1);
     let mut current_monday = history_from;
     while current_monday <= last_elapsed_week_monday {
         let week_has_unapproved = (0..7i64).any(|d| {
-            let day = current_monday + Duration::days(d);
+            let day = current_monday + Days::new(d);
             unapproved_dates.contains(&day)
         });
         if !week_has_unapproved
@@ -1280,12 +1277,12 @@ pub async fn approved_weeks(
             )
         {
             mondays.insert(current_monday);
-            let week_sunday = current_monday + Duration::days(6);
+            let week_sunday = current_monday + Days::new(6);
             if week_sunday > cutoff_date {
                 cutoff_date = week_sunday;
             }
         }
-        current_monday += Duration::days(7);
+        current_monday += Days::new(7);
     }
 
     Ok(ApprovedWeeks {
@@ -1301,9 +1298,9 @@ pub async fn approved_weeks(
 pub async fn flex_balance_cutoff_date(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    user_start_date: NaiveDate,
+    user_start_date: Date,
     workdays_per_week: i16,
-) -> AppResult<NaiveDate> {
+) -> AppResult<Date> {
     Ok(
         approved_weeks(pool, user_id, user_start_date, workdays_per_week)
             .await?
@@ -1314,18 +1311,18 @@ pub async fn flex_balance_cutoff_date(
 /// Returns true when every week in `complete_week_mondays` is considered submitted.
 #[allow(clippy::too_many_arguments)]
 pub fn check_weeks_all_submitted(
-    complete_week_mondays: &[NaiveDate],
-    holiday_set: &std::collections::HashSet<NaiveDate>,
-    absent_days: &std::collections::HashSet<NaiveDate>,
-    submitted_dates: &std::collections::HashSet<NaiveDate>,
-    incomplete_dates: &std::collections::HashSet<NaiveDate>,
-    user_start_date: NaiveDate,
+    complete_week_mondays: &[Date],
+    holiday_set: &std::collections::HashSet<Date>,
+    absent_days: &std::collections::HashSet<Date>,
+    submitted_dates: &std::collections::HashSet<Date>,
+    incomplete_dates: &std::collections::HashSet<Date>,
+    user_start_date: Date,
     history: &crate::time_calc::WorkScheduleHistory,
     judged: JudgedDays,
 ) -> bool {
     for &week_monday in complete_week_mondays {
         let has_incomplete = (0..7i64).any(|d| {
-            let day = week_monday + Duration::days(d);
+            let day = week_monday + Days::new(d);
             if day < user_start_date || !day_is_judged(day, judged) {
                 return false;
             }
@@ -1354,9 +1351,9 @@ pub fn check_weeks_all_submitted(
 pub async fn submission_status_for_month(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    month_start: NaiveDate,
-    month_end: NaiveDate,
-    user_start_date: NaiveDate,
+    month_start: Date,
+    month_end: Date,
+    user_start_date: Date,
     submission_exempt: bool,
 ) -> AppResult<(bool, bool)> {
     let today = crate::services::settings::app_today(pool).await;
@@ -1456,8 +1453,8 @@ pub fn compute_current_week_status(
 pub async fn current_week_status(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    month_start: NaiveDate,
-    month_end: NaiveDate,
+    month_start: Date,
+    month_end: Date,
     submission_exempt: bool,
 ) -> AppResult<Option<String>> {
     if submission_exempt {
@@ -1468,7 +1465,7 @@ pub async fn current_week_status(
         return Ok(None);
     }
     let week_monday = crate::time_calc::week_monday(today);
-    let week_sunday = week_monday + Duration::days(6);
+    let week_sunday = week_monday + Days::new(6);
     let reports_db = crate::repository::ReportDb::new(pool.clone());
     let (has_draft, has_submitted, has_approved, has_rejected) = reports_db
         .week_status_flags(user_id, week_monday, week_sunday)
@@ -1518,12 +1515,12 @@ pub async fn build_month_without_submission_status(
     build_range(pool, user_id, from, to, month).await
 }
 
-pub fn validate_range(from: NaiveDate, to: NaiveDate) -> AppResult<()> {
+pub fn validate_range(from: Date, to: Date) -> AppResult<()> {
     if from > to {
         return Err(AppError::BadRequest("from must not be after to.".into()));
     }
     // Inclusive range length = diff + 1. Max inclusive 366 days => diff <= 365.
-    if (to - from).num_days() > 365 {
+    if (to - from).get_days() > 365 {
         return Err(AppError::BadRequest(
             "Date range must not exceed 366 days.".into(),
         ));
@@ -1579,7 +1576,7 @@ pub struct TeamRow {
     pub flextime_balance_min: Option<i64>,
     /// The date `flextime_balance_min` is stated as of: the earlier of the
     /// report month's end and the user's flextime cutoff. None for assistants.
-    pub flextime_balance_as_of: Option<NaiveDate>,
+    pub flextime_balance_as_of: Option<Date>,
     /// True when everything due in the month is handed in: every week due so
     /// far (from its Friday, see [`due_through`]) for people with a submission
     /// duty, every booking on a due day for those without one. The same
@@ -1599,12 +1596,12 @@ pub struct TeamReport {
 /// built concurrently.
 struct TeamReportContext {
     month: String,
-    month_start: NaiveDate,
-    month_end: NaiveDate,
-    today: NaiveDate,
+    month_start: Date,
+    month_end: Date,
+    today: Date,
     leave_account_definitions: Vec<crate::repository::LeaveAccountDefinition>,
     /// Account-booked absence ranges per `(user, account)`.
-    account_ranges_by_user: HashMap<(i64, i64), Vec<(NaiveDate, NaiveDate)>>,
+    account_ranges_by_user: HashMap<(i64, i64), Vec<(Date, Date)>>,
 }
 
 /// The team report for `month`: one row per active, time-tracking member the
@@ -1638,7 +1635,7 @@ pub async fn build_team_report(
         .list_leave_account_definitions()
         .await?
         .into_iter()
-        .filter(|definition| definition.start_year <= month_start.year())
+        .filter(|definition| definition.start_year <= month_start.year_number())
         .collect();
     let account_ids: Vec<_> = leave_account_definitions
         .iter()
@@ -1659,8 +1656,7 @@ pub async fn build_team_report(
             )
             .await?
     };
-    let mut account_ranges_by_user: HashMap<(i64, i64), Vec<(NaiveDate, NaiveDate)>> =
-        HashMap::new();
+    let mut account_ranges_by_user: HashMap<(i64, i64), Vec<(Date, Date)>> = HashMap::new();
     for range in account_ranges {
         account_ranges_by_user
             .entry((range.user_id, range.leave_account_category_id))
@@ -1822,7 +1818,8 @@ async fn team_row(
     // flextime cutoff (end of the last fully approved week), so the month's
     // row holds the balance as of the earlier of its end and the cutoff.
     let (overtime_rows, cutoff_date) =
-        build_overtime_rows_for_year(pool, team_member.id, context.month_start.year()).await?;
+        build_overtime_rows_for_year(pool, team_member.id, context.month_start.year_number())
+            .await?;
     let month_row = overtime_rows.iter().find(|row| row.month == context.month);
     // A booking dated later than today has not moved the balance yet.
     let adjustments_through = context
@@ -1888,8 +1885,8 @@ pub async fn category_totals(
     app_state: &AppState,
     requester: &User,
     user_id: Option<i64>,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 ) -> AppResult<Vec<CategoryTotal>> {
     validate_range(from, to)?;
     let effective_to = to.min(crate::services::settings::app_today(&app_state.pool).await);
@@ -1930,8 +1927,8 @@ pub async fn category_totals(
 pub async fn team_category_report(
     app_state: &AppState,
     requester: &User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 ) -> AppResult<Vec<UserCategoryRow>> {
     validate_range(from, to)?;
     let effective_to = to.min(crate::services::settings::app_today(&app_state.pool).await);
@@ -1970,7 +1967,9 @@ pub async fn team_category_report(
 
 /// Raw minutes of one booking, as stored.
 fn entry_minutes(start_time: &str, end_time: &str) -> AppResult<i64> {
-    Ok((parse_report_time(end_time)? - parse_report_time(start_time)?).num_minutes())
+    Ok(parse_report_time(end_time)?
+        .duration_since(parse_report_time(start_time)?)
+        .as_mins())
 }
 
 fn sorted_category_totals(
@@ -1995,13 +1994,13 @@ pub struct CategoryTotal {
     pub minutes: i64,
 }
 
-pub fn parse_report_time(raw: &str) -> AppResult<NaiveTime> {
+pub fn parse_report_time(raw: &str) -> AppResult<Time> {
     time_calc::parse_stored_time(raw)
 }
 
 // Type alias for the 8-field tuple stored per time entry after stripping the date.
 type RawEntryRow = (
-    NaiveDate,
+    Date,
     String,
     String,
     String,
@@ -2025,8 +2024,8 @@ type RawEntryTuple = (
 
 /// Pre-groups raw time entry rows (as fetched from the DB) by date.
 /// Allows O(1) per-day lookup instead of scanning the full list for each day.
-pub fn group_entries_by_date(rows: Vec<RawEntryRow>) -> HashMap<NaiveDate, Vec<RawEntryTuple>> {
-    let mut map: HashMap<NaiveDate, Vec<RawEntryTuple>> = HashMap::new();
+pub fn group_entries_by_date(rows: Vec<RawEntryRow>) -> HashMap<Date, Vec<RawEntryTuple>> {
+    let mut map: HashMap<Date, Vec<RawEntryTuple>> = HashMap::new();
     for (date, start, end, category, color, cat_id, counts_as_work, status, comment) in rows {
         map.entry(date).or_default().push((
             start,
@@ -2058,17 +2057,17 @@ pub fn group_entries_by_date(rows: Vec<RawEntryRow>) -> HashMap<NaiveDate, Vec<R
 /// `category_flags` is retained as a parameter to avoid a breaking signature change
 /// and to allow future per-category overrides; it is currently unused.
 pub fn expand_absence_date_set(
-    ranges: &[(NaiveDate, NaiveDate, String)],
-    from: NaiveDate,
-    to: NaiveDate,
+    ranges: &[(Date, Date, String)],
+    from: Date,
+    to: Date,
     _category_flags: &AbsenceCategoryFlags,
-) -> std::collections::HashSet<NaiveDate> {
+) -> std::collections::HashSet<Date> {
     let mut set = std::collections::HashSet::new();
     for (range_start, range_end, _kind) in ranges {
         let mut day = (*range_start).max(from);
         while day <= (*range_end).min(to) {
             set.insert(day);
-            day += Duration::days(1);
+            day += Days::new(1);
         }
     }
     set
@@ -2105,7 +2104,7 @@ pub async fn build_overtime_rows_for_year(
     pool: &crate::db::DatabasePool,
     target_user_id: i64,
     year: i32,
-) -> AppResult<(Vec<MonthRow>, NaiveDate)> {
+) -> AppResult<(Vec<MonthRow>, Date)> {
     let repo_user = crate::repository::UserDb::new(pool.clone())
         .find_by_id(target_user_id)
         .await?
@@ -2113,7 +2112,7 @@ pub async fn build_overtime_rows_for_year(
     // Assistant role is the canonical source for "no flextime account" behavior.
     // They get no rows and no meaningful cutoff, so skip the cutoff scan too.
     if is_assistant_role(&repo_user.role) {
-        return Ok((vec![], repo_user.start_date - Duration::days(1)));
+        return Ok((vec![], repo_user.start_date - Days::new(1)));
     }
     let user = crate::services::users::repo_user_to_auth_user(repo_user);
     let approved = approved_weeks(
@@ -2175,7 +2174,7 @@ async fn build_overtime_rows_with_cutoff(
     let target_user_id = user.id;
     let user_start_date = user.start_date;
     let today = crate::services::settings::app_today(pool).await;
-    let current_year = today.year();
+    let current_year = today.year_number();
     // Cap the loop so future months (with zero actuals but full targets) do not
     // produce large artificial deficits in the cumulative balance. Months
     // between the cutoff and today are still listed (with a zero contribution)
@@ -2183,7 +2182,7 @@ async fn build_overtime_rows_with_cutoff(
     let max_month: u32 = if year < current_year {
         12
     } else if year == current_year {
-        today.month()
+        today.month_number()
     } else {
         // Future year - nothing has been worked yet.
         return Ok(vec![]);
@@ -2204,9 +2203,9 @@ async fn build_overtime_rows_with_cutoff(
             .into_iter()
             .collect();
 
-    let first_month_in_year = if user_start_date.year() == year {
-        user_start_date.month()
-    } else if user_start_date.year() > year {
+    let first_month_in_year = if user_start_date.year_number() == year {
+        user_start_date.month_number()
+    } else if user_start_date.year_number() > year {
         // User hasn't started yet in this year: nothing to show.
         return Ok(vec![]);
     } else {
@@ -2218,9 +2217,9 @@ async fn build_overtime_rows_with_cutoff(
     // It starts at zero: a carry-in balance is now an ordinary adjustment
     // dated on the start date, so the start month's bucket already holds it.
     let mut cumulative_min = 0;
-    for prior_year in user_start_date.year()..year {
-        let prior_year_first_month = if prior_year == user_start_date.year() {
-            user_start_date.month()
+    for prior_year in user_start_date.year_number()..year {
+        let prior_year_first_month = if prior_year == user_start_date.year_number() {
+            user_start_date.month_number()
         } else {
             1
         };
@@ -2283,8 +2282,8 @@ pub async fn cumulative_at_month_end(
         .sum_through(target_user_id, user_start_date, adjustments_cutoff)
         .await?;
 
-    if year < user_start_date.year()
-        || (year == user_start_date.year() && month < user_start_date.month())
+    if year < user_start_date.year_number()
+        || (year == user_start_date.year_number() && month < user_start_date.month_number())
     {
         return Ok(adjustments_through_month_end);
     }
@@ -2293,7 +2292,7 @@ pub async fn cumulative_at_month_end(
         return Ok(adjustments_through_month_end);
     }
 
-    let cutoff_year = approved.cutoff_date.year();
+    let cutoff_year = approved.cutoff_date.year_number();
     // Beyond the cutoff year there is nothing left to accumulate, so the last
     // row of the cutoff's own year already holds the final worked balance.
     let rows = build_overtime_rows_with_cutoff(pool, user, year.min(cutoff_year), approved).await?;
@@ -2301,7 +2300,7 @@ pub async fn cumulative_at_month_end(
         return Ok(adjustments_through_month_end);
     };
 
-    if year > cutoff_year || (year == cutoff_year && month > approved.cutoff_date.month()) {
+    if year > cutoff_year || (year == cutoff_year && month > approved.cutoff_date.month_number()) {
         // The requested month lies past the last row. Worked time cannot grow
         // any further, so take that row's balance and swap its bookings for
         // the ones in effect at the requested month end.
@@ -2333,8 +2332,8 @@ pub async fn cumulative_at_month_end(
 pub async fn flextime_adjustments_through(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    ledger_start: NaiveDate,
-    through: NaiveDate,
+    ledger_start: Date,
+    through: Date,
 ) -> AppResult<i64> {
     crate::repository::FlextimeAdjustmentDb::new(pool.clone())
         .sum_through(user_id, ledger_start, through)
@@ -2345,9 +2344,9 @@ pub async fn flextime_adjustments_through(
 pub async fn flextime_adjustments_in_range(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    ledger_start: NaiveDate,
-    from: NaiveDate,
-    to: NaiveDate,
+    ledger_start: Date,
+    from: Date,
+    to: Date,
 ) -> AppResult<i64> {
     crate::repository::FlextimeAdjustmentDb::new(pool.clone())
         .sum_in_range(user_id, ledger_start, from, to)
@@ -2355,8 +2354,8 @@ pub async fn flextime_adjustments_in_range(
 }
 
 /// Last calendar day of `year-month`.
-fn month_end_date(year: i32, month: u32) -> AppResult<NaiveDate> {
-    NaiveDate::from_ymd_opt(
+fn month_end_date(year: i32, month: u32) -> AppResult<Date> {
+    ymd(
         year,
         month,
         crate::time_calc::last_day_of_month(year, month),
@@ -2375,9 +2374,9 @@ fn month_end_date(year: i32, month: u32) -> AppResult<NaiveDate> {
 pub async fn all_weeks_submitted_for_month(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    month_start: NaiveDate,
-    month_end: NaiveDate,
-    user_start_date: NaiveDate,
+    month_start: Date,
+    month_end: Date,
+    user_start_date: Date,
     submission_exempt: bool,
 ) -> AppResult<bool> {
     let today = crate::services::settings::app_today(pool).await;
@@ -2399,11 +2398,11 @@ pub async fn all_weeks_submitted_for_month(
 pub async fn all_weeks_submitted_for_month_as_of(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    month_start: NaiveDate,
-    month_end: NaiveDate,
-    user_start_date: NaiveDate,
+    month_start: Date,
+    month_end: Date,
+    user_start_date: Date,
     submission_exempt: bool,
-    today: NaiveDate,
+    today: Date,
 ) -> AppResult<bool> {
     // Only weeks that are due, from their Friday on — see [`due_through`].
     let due_end = due_through(month_end, today);
@@ -2450,8 +2449,8 @@ pub async fn all_weeks_submitted_for_month_as_of(
 async fn bookings_handed_in(
     reports_db: &crate::repository::ReportDb,
     user_id: i64,
-    from: NaiveDate,
-    due_end: NaiveDate,
+    from: Date,
+    due_end: Date,
 ) -> AppResult<bool> {
     if due_end < from {
         return Ok(true);
@@ -2476,9 +2475,9 @@ async fn bookings_handed_in(
 pub async fn weeks_submission_counts(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    from: NaiveDate,
-    to: NaiveDate,
-    user_start_date: NaiveDate,
+    from: Date,
+    to: Date,
+    user_start_date: Date,
     judged: JudgedDays,
 ) -> AppResult<(i64, i64)> {
     let today = crate::services::settings::app_today(pool).await;
@@ -2487,10 +2486,10 @@ pub async fn weeks_submission_counts(
     // for this person. A week joins the count once it is due, from its Friday
     // (see [`due_through`]): before that it is still being worked, and counting
     // it as missing turned the tile amber every Monday.
-    let week_mondays: Vec<NaiveDate> = weeks_in_month_to_judge(from, to, today)
+    let week_mondays: Vec<Date> = weeks_in_month_to_judge(from, to, today)
         .into_iter()
-        .filter(|monday| *monday + Duration::days(6) >= user_start_date)
-        .filter(|monday| today >= *monday + Duration::days(4))
+        .filter(|monday| *monday + Days::new(6) >= user_start_date)
+        .filter(|monday| today >= *monday + Days::new(4))
         .collect();
     if week_mondays.is_empty() {
         return Ok((0, 0));
@@ -2530,15 +2529,15 @@ pub async fn weeks_submission_counts(
 pub async fn unsubmitted_weeks_in_month(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    month_start: NaiveDate,
-    month_end: NaiveDate,
-    user_start_date: NaiveDate,
-    today: NaiveDate,
-) -> AppResult<Vec<NaiveDate>> {
+    month_start: Date,
+    month_end: Date,
+    user_start_date: Date,
+    today: Date,
+) -> AppResult<Vec<Date>> {
     let mut week_mondays = weeks_in_month_to_judge(month_start, month_end, today);
     week_mondays.retain(|monday| {
-        let reaches_into_the_next_month = *monday + Duration::days(6) > month_end;
-        !reaches_into_the_next_month || today >= *monday + Duration::days(4)
+        let reaches_into_the_next_month = *monday + Days::new(6) > month_end;
+        !reaches_into_the_next_month || today >= *monday + Days::new(4)
     });
     if week_mondays.is_empty() {
         return Ok(Vec::new());
@@ -2568,8 +2567,8 @@ pub async fn unsubmitted_weeks_in_month(
 async fn attach_week_submission_counts(
     pool: &crate::db::DatabasePool,
     user: &crate::middleware::auth::User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     report: &mut MonthReport,
     judged: JudgedDays,
 ) -> AppResult<()> {
@@ -2590,9 +2589,9 @@ async fn attach_week_submission_counts(
 pub async fn all_weeks_ready_for_timesheet_export(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    month_start: NaiveDate,
-    month_end: NaiveDate,
-    user_start_date: NaiveDate,
+    month_start: Date,
+    month_end: Date,
+    user_start_date: Date,
     submission_exempt: bool,
 ) -> AppResult<bool> {
     let today = crate::services::settings::app_today(pool).await;
@@ -2740,8 +2739,8 @@ pub enum PendingAbsences {
 pub async fn month_export_readiness(
     pool: &crate::db::DatabasePool,
     user: &crate::repository::User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     unapproved: UnapprovedEntries,
     require_week_submission: bool,
     pending_absences: PendingAbsences,
@@ -2845,7 +2844,7 @@ pub struct UserCategoryRow {
 
 #[derive(Serialize)]
 pub struct FlextimeDay {
-    pub date: NaiveDate,
+    pub date: Date,
     pub actual_min: i64,
     pub target_min: i64,
     /// Signed minutes booked by an admin on this day (see
@@ -2865,8 +2864,8 @@ pub struct FlextimeDay {
 pub async fn build_timesheet_section(
     pool: &crate::db::DatabasePool,
     user: &crate::middleware::auth::User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     label: &str,
 ) -> AppResult<crate::report_pdf::TimesheetSection> {
     let report = build_range_with_user(pool, user, from, to, label).await?;
@@ -2894,8 +2893,8 @@ pub async fn build_timesheet_section(
 pub async fn build_team_timesheet_sections(
     app_state: &crate::AppState,
     requester: &User,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
     label: &str,
 ) -> AppResult<Vec<crate::report_pdf::TimesheetSection>> {
     let mut team_members = active_reportable_team_members(app_state, requester).await?;
@@ -2930,14 +2929,14 @@ pub async fn build_team_timesheet_sections(
 /// stale entries on installations that never use Nextcloud upload.
 pub async fn requeue_export_for_dates(
     pool: &crate::db::DatabasePool,
-    user_date_pairs: &[(i64, NaiveDate)],
+    user_date_pairs: &[(i64, Date)],
 ) {
     requeue_export_for_dates_with_start_date_review(pool, user_date_pairs, false).await;
 }
 
 async fn requeue_export_for_dates_with_start_date_review(
     pool: &crate::db::DatabasePool,
-    user_date_pairs: &[(i64, NaiveDate)],
+    user_date_pairs: &[(i64, Date)],
     requires_start_date_review: bool,
 ) {
     if user_date_pairs.is_empty() {
@@ -2965,14 +2964,14 @@ async fn requeue_export_for_dates_with_start_date_review(
         std::collections::HashMap::new();
     for &(user_id, date) in user_date_pairs {
         // Only past months can have been exported already.
-        let period_month_end = NaiveDate::from_ymd_opt(date.year(), date.month(), {
-            crate::time_calc::last_day_of_month(date.year(), date.month())
+        let period_month_end = ymd(date.year(), date.month(), {
+            crate::time_calc::last_day_of_month(date.year_number(), date.month_number())
         });
         if period_month_end.map(|end| end < today).unwrap_or(false) {
             pairs
                 .entry(user_id)
                 .or_default()
-                .insert((date.year(), date.month()));
+                .insert((date.year_number(), date.month_number()));
         }
     }
 
@@ -3018,8 +3017,8 @@ async fn requeue_export_for_dates_with_start_date_review(
 pub async fn requeue_export_for_start_date_change(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    previous_start_date: NaiveDate,
-    new_start_date: NaiveDate,
+    previous_start_date: Date,
+    new_start_date: Date,
 ) {
     if previous_start_date == new_start_date {
         return;
@@ -3027,17 +3026,9 @@ pub async fn requeue_export_for_start_date_change(
 
     let (range_start, range_end, requires_start_date_review) =
         if new_start_date > previous_start_date {
-            (
-                previous_start_date,
-                new_start_date - Duration::days(1),
-                true,
-            )
+            (previous_start_date, new_start_date - Days::new(1), true)
         } else {
-            (
-                new_start_date,
-                previous_start_date - Duration::days(1),
-                false,
-            )
+            (new_start_date, previous_start_date - Days::new(1), false)
         };
 
     requeue_export_for_date_range_with_start_date_review(
@@ -3058,8 +3049,8 @@ pub async fn requeue_export_for_start_date_change(
 pub async fn requeue_export_for_absence_period(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    start_date: Date,
+    end_date: Date,
 ) {
     if start_date > end_date {
         return;
@@ -3073,8 +3064,8 @@ pub async fn requeue_export_for_absence_period(
 async fn requeue_export_for_date_range_with_start_date_review(
     pool: &crate::db::DatabasePool,
     user_id: i64,
-    start_date: NaiveDate,
-    end_date: NaiveDate,
+    start_date: Date,
+    end_date: Date,
     requires_start_date_review: bool,
 ) {
     if start_date > end_date {
@@ -3084,7 +3075,7 @@ async fn requeue_export_for_date_range_with_start_date_review(
     let mut day = start_date;
     while day <= end_date {
         pairs.push((user_id, day));
-        day += Duration::days(1);
+        day += Days::new(1);
     }
     requeue_export_for_dates_with_start_date_review(pool, &pairs, requires_start_date_review).await;
 }
@@ -3092,6 +3083,7 @@ async fn requeue_export_for_date_range_with_start_date_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_calc::hms;
     use std::collections::HashSet;
 
     #[test]
@@ -3127,12 +3119,12 @@ mod tests {
     #[test]
     fn month_bounds_parses_and_validates_inputs() {
         let (from, to) = month_bounds("2026-02").unwrap();
-        assert_eq!(from, NaiveDate::from_ymd_opt(2026, 2, 1).unwrap());
-        assert_eq!(to, NaiveDate::from_ymd_opt(2026, 2, 28).unwrap());
+        assert_eq!(from, ymd(2026, 2, 1).unwrap());
+        assert_eq!(to, ymd(2026, 2, 28).unwrap());
 
         let (dec_from, dec_to) = month_bounds("2024-12").unwrap();
-        assert_eq!(dec_from, NaiveDate::from_ymd_opt(2024, 12, 1).unwrap());
-        assert_eq!(dec_to, NaiveDate::from_ymd_opt(2024, 12, 31).unwrap());
+        assert_eq!(dec_from, ymd(2024, 12, 1).unwrap());
+        assert_eq!(dec_to, ymd(2024, 12, 31).unwrap());
 
         assert!(month_bounds("2026/02").is_err());
         assert!(month_bounds("x-02").is_err());
@@ -3141,8 +3133,8 @@ mod tests {
 
     #[test]
     fn weekday_en_follows_iso_week_rules() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
-        let friday = NaiveDate::from_ymd_opt(2026, 5, 8).unwrap();
+        let monday = ymd(2026, 5, 4).unwrap();
+        let friday = ymd(2026, 5, 8).unwrap();
 
         assert_eq!(weekday_en(monday), "Monday");
         assert_eq!(weekday_en(friday), "Friday");
@@ -3206,7 +3198,7 @@ mod tests {
 
     #[test]
     fn a_week_is_due_from_its_friday() {
-        let date = |month: u32, day: u32| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let date = |month: u32, day: u32| ymd(2026, month, day).unwrap();
         // Thursday 15 October: the week of the 12th is still being worked.
         assert_eq!(due_through(date(10, 31), date(10, 15)), date(10, 11));
         // From its Friday the week is effectively over and can be asked for.
@@ -3219,7 +3211,7 @@ mod tests {
 
     #[test]
     fn a_finished_month_waits_for_the_friday_of_its_straddling_week() {
-        let date = |month: u32, day: u32| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let date = |month: u32, day: u32| ymd(2026, month, day).unwrap();
         // Thursday 1 October: September is over, but its last week (from
         // Monday 28 September) is still being worked — its days are not due.
         assert_eq!(due_through(date(9, 30), date(10, 1)), date(9, 27));
@@ -3230,26 +3222,26 @@ mod tests {
 
     #[test]
     fn nothing_is_due_before_the_first_friday_of_a_running_month() {
-        let date = |month: u32, day: u32| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        let date = |month: u32, day: u32| ymd(2026, month, day).unwrap();
         // Thursday 1 October: no week of October has reached its Friday.
         assert!(due_through(date(10, 31), date(10, 1)) < date(10, 1));
     }
 
     #[test]
     fn weeks_in_month_to_judge_reaches_the_week_being_worked() {
-        let month_start = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
-        let month_end = NaiveDate::from_ymd_opt(2026, 5, 31).unwrap();
-        let today = NaiveDate::from_ymd_opt(2026, 5, 20).unwrap();
+        let month_start = ymd(2026, 5, 1).unwrap();
+        let month_end = ymd(2026, 5, 31).unwrap();
+        let today = ymd(2026, 5, 20).unwrap();
 
         let mondays = weeks_in_month_to_judge(month_start, month_end, today);
         assert_eq!(
             mondays,
             vec![
-                NaiveDate::from_ymd_opt(2026, 4, 27).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 5, 4).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 5, 11).unwrap(),
+                ymd(2026, 4, 27).unwrap(),
+                ymd(2026, 5, 4).unwrap(),
+                ymd(2026, 5, 11).unwrap(),
                 // Started on the 18th and still being worked — judged too.
-                NaiveDate::from_ymd_opt(2026, 5, 18).unwrap(),
+                ymd(2026, 5, 18).unwrap(),
             ]
         );
     }
@@ -3268,7 +3260,7 @@ mod tests {
     fn works(weekdays: &[u8]) -> crate::time_calc::WorkScheduleHistory {
         crate::time_calc::WorkScheduleHistory::new(
             vec![(
-                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
+                ymd(2000, 1, 1).unwrap(),
                 crate::time_calc::WorkSchedule::fixed(weekdays).expect("a valid pattern"),
             )],
             crate::time_calc::WorkSchedule::without_fixed_days(5),
@@ -3285,12 +3277,10 @@ mod tests {
     /// was chased for it.
     #[test]
     fn a_week_is_judged_by_the_days_the_contract_actually_works() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
-        let long_ago = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let monday = ymd(2026, 5, 4).unwrap();
+        let long_ago = ymd(2020, 1, 1).unwrap();
         // Tuesday to Friday covered by an absence; Monday untouched.
-        let away: HashSet<NaiveDate> = (1..5)
-            .map(|offset| monday + Duration::days(offset))
-            .collect();
+        let away: HashSet<Date> = (1..5).map(|offset| monday + Days::new(offset)).collect();
 
         assert!(
             week_is_accounted_for(
@@ -3324,11 +3314,9 @@ mod tests {
     /// it, whatever the rest of the week looks like.
     #[test]
     fn week_is_accounted_for_accepts_a_week_with_a_single_status_day() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
-        let long_ago = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
-        let full_week: HashSet<NaiveDate> = (0..5)
-            .map(|offset| monday + Duration::days(offset))
-            .collect();
+        let monday = ymd(2026, 5, 4).unwrap();
+        let long_ago = ymd(2020, 1, 1).unwrap();
+        let full_week: HashSet<Date> = (0..5).map(|offset| monday + Days::new(offset)).collect();
 
         assert!(week_is_accounted_for(
             monday,
@@ -3342,7 +3330,7 @@ mod tests {
 
         // Only Monday approved — the week still counts, because the employee
         // handed the week in and simply did not work the other days.
-        let monday_only: HashSet<NaiveDate> = [monday].into_iter().collect();
+        let monday_only: HashSet<Date> = [monday].into_iter().collect();
         assert!(week_is_accounted_for(
             monday,
             &HashSet::new(),
@@ -3358,8 +3346,8 @@ mod tests {
     /// due: every potential workday excused by a holiday or an absence.
     #[test]
     fn week_is_accounted_for_requires_something_when_days_were_due() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
-        let long_ago = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let monday = ymd(2026, 5, 4).unwrap();
+        let long_ago = ymd(2020, 1, 1).unwrap();
 
         assert!(!week_is_accounted_for(
             monday,
@@ -3372,9 +3360,7 @@ mod tests {
         ));
 
         // Mon-Fri excused by holidays: nothing was due, so the week is fine.
-        let workweek: HashSet<NaiveDate> = (0..5)
-            .map(|offset| monday + Duration::days(offset))
-            .collect();
+        let workweek: HashSet<Date> = (0..5).map(|offset| monday + Days::new(offset)).collect();
         assert!(week_is_accounted_for(
             monday,
             &workweek,
@@ -3396,7 +3382,7 @@ mod tests {
         ));
         // One unexcused workday left over is enough to fail again.
         let mut without_friday = workweek.clone();
-        without_friday.remove(&(monday + Duration::days(4)));
+        without_friday.remove(&(monday + Days::new(4)));
         assert!(!week_is_accounted_for(
             monday,
             &HashSet::new(),
@@ -3412,13 +3398,13 @@ mod tests {
     /// so the cutoff scan does not stall on pre-employment weeks.
     #[test]
     fn week_is_accounted_for_excuses_weeks_before_the_user_started() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+        let monday = ymd(2026, 5, 4).unwrap();
         assert!(week_is_accounted_for(
             monday,
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
-            NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+            ymd(2026, 6, 1).unwrap(),
             &day_count(5),
             None,
         ));
@@ -3428,11 +3414,9 @@ mod tests {
     /// handed-in days are enough for a 3-day and for a 5-day contract.
     #[test]
     fn week_is_accounted_for_ignores_the_contracted_day_count() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
-        let long_ago = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
-        let two_days: HashSet<NaiveDate> = (0..2)
-            .map(|offset| monday + Duration::days(offset))
-            .collect();
+        let monday = ymd(2026, 5, 4).unwrap();
+        let long_ago = ymd(2020, 1, 1).unwrap();
+        let two_days: HashSet<Date> = (0..2).map(|offset| monday + Days::new(offset)).collect();
 
         for workdays_per_week in [3, 5] {
             assert!(week_is_accounted_for(
@@ -3449,11 +3433,11 @@ mod tests {
 
     #[test]
     fn check_weeks_all_submitted_handles_submitted_and_excused_weeks() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+        let monday = ymd(2026, 5, 4).unwrap();
         let complete_week_mondays = vec![monday];
         let mut submitted_dates = HashSet::new();
         for offset in 0..5 {
-            submitted_dates.insert(monday + Duration::days(offset));
+            submitted_dates.insert(monday + Days::new(offset));
         }
 
         assert!(check_weeks_all_submitted(
@@ -3462,7 +3446,7 @@ mod tests {
             &HashSet::new(),
             &submitted_dates,
             &HashSet::new(),
-            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            ymd(2020, 1, 1).unwrap(),
             &day_count(5),
             None,
         ));
@@ -3476,32 +3460,32 @@ mod tests {
             &HashSet::new(),
             &submitted_dates,
             &HashSet::new(),
-            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            ymd(2020, 1, 1).unwrap(),
             &day_count(5),
             None,
         ));
 
-        let holiday_set: HashSet<NaiveDate> = (0..5).map(|d| monday + Duration::days(d)).collect();
+        let holiday_set: HashSet<Date> = (0..5).map(|d| monday + Days::new(d)).collect();
         assert!(check_weeks_all_submitted(
             &complete_week_mondays,
             &holiday_set,
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
-            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            ymd(2020, 1, 1).unwrap(),
             &day_count(5),
             None,
         ));
 
         let mut incomplete = HashSet::new();
-        incomplete.insert(monday + Duration::days(2));
+        incomplete.insert(monday + Days::new(2));
         assert!(!check_weeks_all_submitted(
             &complete_week_mondays,
             &HashSet::new(),
             &HashSet::new(),
             &HashSet::new(),
             &incomplete,
-            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+            ymd(2020, 1, 1).unwrap(),
             &day_count(5),
             None,
         ));
@@ -3509,12 +3493,12 @@ mod tests {
 
     #[test]
     fn validate_range_checks_order_and_max_window() {
-        let from = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let ok_to = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let from = ymd(2026, 1, 1).unwrap();
+        let ok_to = ymd(2026, 12, 31).unwrap();
         assert!(validate_range(from, ok_to).is_ok());
 
         assert!(validate_range(ok_to, from).is_err());
-        let too_far = NaiveDate::from_ymd_opt(2027, 1, 5).unwrap();
+        let too_far = ymd(2027, 1, 5).unwrap();
         assert!(validate_range(from, too_far).is_err());
     }
 
@@ -3522,11 +3506,11 @@ mod tests {
     fn parse_and_group_helpers_handle_rows_and_time_parsing() {
         assert_eq!(
             parse_report_time("08:30:00").unwrap(),
-            NaiveTime::from_hms_opt(8, 30, 0).unwrap()
+            hms(8, 30, 0).unwrap()
         );
         assert!(parse_report_time("bad-time").is_err());
 
-        let day = NaiveDate::from_ymd_opt(2026, 5, 5).unwrap();
+        let day = ymd(2026, 5, 5).unwrap();
         let grouped = group_entries_by_date(vec![
             (
                 day,
@@ -3557,11 +3541,11 @@ mod tests {
 
     #[test]
     fn expand_absence_date_set_clamps_to_requested_window() {
-        let from = NaiveDate::from_ymd_opt(2026, 5, 10).unwrap();
-        let to = NaiveDate::from_ymd_opt(2026, 5, 12).unwrap();
+        let from = ymd(2026, 5, 10).unwrap();
+        let to = ymd(2026, 5, 12).unwrap();
         let ranges = vec![(
-            NaiveDate::from_ymd_opt(2026, 5, 8).unwrap(),
-            NaiveDate::from_ymd_opt(2026, 5, 11).unwrap(),
+            ymd(2026, 5, 8).unwrap(),
+            ymd(2026, 5, 11).unwrap(),
             "vacation".to_string(),
         )];
         let flags = AbsenceCategoryFlags {
@@ -3569,8 +3553,8 @@ mod tests {
         };
         let set = expand_absence_date_set(&ranges, from, to, &flags);
         assert_eq!(set.len(), 2);
-        assert!(set.contains(&NaiveDate::from_ymd_opt(2026, 5, 10).unwrap()));
-        assert!(set.contains(&NaiveDate::from_ymd_opt(2026, 5, 11).unwrap()));
+        assert!(set.contains(&ymd(2026, 5, 10).unwrap()));
+        assert!(set.contains(&ymd(2026, 5, 11).unwrap()));
     }
 
     /// `expand_absence_date_set` includes flextime-cost (flextime-reduction) ranges.
@@ -3580,17 +3564,17 @@ mod tests {
     /// permanently unsubmittable.
     #[test]
     fn expand_absence_date_set_includes_flextime_cost_ranges() {
-        let from = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
-        let to = NaiveDate::from_ymd_opt(2026, 5, 31).unwrap();
+        let from = ymd(2026, 5, 1).unwrap();
+        let to = ymd(2026, 5, 31).unwrap();
         let ranges = vec![
             (
-                NaiveDate::from_ymd_opt(2026, 5, 5).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 5, 5).unwrap(),
+                ymd(2026, 5, 5).unwrap(),
+                ymd(2026, 5, 5).unwrap(),
                 "flextime_reduction".to_string(),
             ),
             (
-                NaiveDate::from_ymd_opt(2026, 5, 6).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 5, 6).unwrap(),
+                ymd(2026, 5, 6).unwrap(),
+                ymd(2026, 5, 6).unwrap(),
                 "vacation".to_string(),
             ),
         ];
@@ -3611,8 +3595,8 @@ mod tests {
         let set = expand_absence_date_set(&ranges, from, to, &flags);
         // Both the flextime_reduction day and the vacation day are included.
         assert_eq!(set.len(), 2);
-        assert!(set.contains(&NaiveDate::from_ymd_opt(2026, 5, 5).unwrap()));
-        assert!(set.contains(&NaiveDate::from_ymd_opt(2026, 5, 6).unwrap()));
+        assert!(set.contains(&ymd(2026, 5, 5).unwrap()));
+        assert!(set.contains(&ymd(2026, 5, 6).unwrap()));
     }
 
     #[test]
@@ -3643,20 +3627,20 @@ mod tests {
     /// The week being worked is judged; a week that has not started is not.
     #[test]
     fn weeks_in_month_to_judge_covers_started_weeks_only() {
-        let month_start = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
-        let month_end = NaiveDate::from_ymd_opt(2026, 8, 31).unwrap();
+        let month_start = ymd(2026, 8, 1).unwrap();
+        let month_end = ymd(2026, 8, 31).unwrap();
         // Saturday of the week starting Aug 24; Aug 31 starts a week that has
         // not begun yet.
-        let today = NaiveDate::from_ymd_opt(2026, 8, 29).unwrap();
+        let today = ymd(2026, 8, 29).unwrap();
 
         let judged = weeks_in_month_to_judge(month_start, month_end, today);
         assert_eq!(
             judged.last(),
-            Some(&NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()),
+            Some(&ymd(2026, 8, 24).unwrap()),
             "the week being worked has to be judged too"
         );
         assert!(
-            !judged.contains(&NaiveDate::from_ymd_opt(2026, 8, 31).unwrap()),
+            !judged.contains(&ymd(2026, 8, 31).unwrap()),
             "but not one that has not started: {judged:?}"
         );
     }
@@ -3665,24 +3649,24 @@ mod tests {
     /// still running, and covers a finished period completely.
     #[test]
     fn judged_period_end_stops_after_the_running_week() {
-        let month_end = NaiveDate::from_ymd_opt(2026, 8, 31).unwrap();
-        let today = NaiveDate::from_ymd_opt(2026, 8, 29).unwrap();
+        let month_end = ymd(2026, 8, 31).unwrap();
+        let today = ymd(2026, 8, 29).unwrap();
         assert_eq!(
             judged_period_end(month_end, today),
-            NaiveDate::from_ymd_opt(2026, 8, 30).unwrap()
+            ymd(2026, 8, 30).unwrap()
         );
 
-        let july_end = NaiveDate::from_ymd_opt(2026, 7, 31).unwrap();
+        let july_end = ymd(2026, 7, 31).unwrap();
         assert_eq!(judged_period_end(july_end, today), july_end);
     }
 
     /// The list is empty when not one of the month's weeks has started.
     #[test]
     fn weeks_in_month_to_judge_is_empty_before_the_month_begins() {
-        let month_start = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
-        let month_end = NaiveDate::from_ymd_opt(2026, 5, 31).unwrap();
+        let month_start = ymd(2026, 5, 1).unwrap();
+        let month_end = ymd(2026, 5, 31).unwrap();
         // Looking at May from April: not one of its weeks has started.
-        let today = NaiveDate::from_ymd_opt(2026, 4, 20).unwrap();
+        let today = ymd(2026, 4, 20).unwrap();
 
         let mondays = weeks_in_month_to_judge(month_start, month_end, today);
         assert!(mondays.is_empty(), "expected no weeks, got {mondays:?}");
@@ -3692,10 +3676,10 @@ mod tests {
     /// contract workday is before the user's start date.
     #[test]
     fn check_weeks_all_submitted_excuses_week_before_user_start() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+        let monday = ymd(2026, 5, 4).unwrap();
         let complete_weeks = vec![monday];
         // User starts on the Monday of the NEXT week.
-        let user_start = NaiveDate::from_ymd_opt(2026, 5, 11).unwrap();
+        let user_start = ymd(2026, 5, 11).unwrap();
         // No submitted entries, no holidays, no absences, but all workdays are
         // before user_start — the week must be considered excused.
         assert!(check_weeks_all_submitted(
@@ -3714,9 +3698,9 @@ mod tests {
     /// days and at least one workday is not excused.
     #[test]
     fn check_weeks_all_submitted_returns_false_for_unsubmitted_unexcused_week() {
-        let monday = NaiveDate::from_ymd_opt(2026, 5, 4).unwrap();
+        let monday = ymd(2026, 5, 4).unwrap();
         let complete_weeks = vec![monday];
-        let user_start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let user_start = ymd(2020, 1, 1).unwrap();
         assert!(!check_weeks_all_submitted(
             &complete_weeks,
             &HashSet::new(), // no holidays
@@ -3739,16 +3723,16 @@ mod tests {
     /// `validate_range` accepts a single-day range (from == to).
     #[test]
     fn validate_range_accepts_single_day_range() {
-        let d = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
+        let d = ymd(2026, 5, 1).unwrap();
         assert!(validate_range(d, d).is_ok());
     }
 
     /// `validate_range` accepts exactly 366 days inclusive (365 diff) – the maximum allowed.
     #[test]
     fn validate_range_accepts_exactly_366_days() {
-        let from = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let to = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(); // 365 diff = 366 inclusive
-        assert_eq!((to - from).num_days(), 365);
+        let from = ymd(2026, 1, 1).unwrap();
+        let to = ymd(2027, 1, 1).unwrap(); // 365 diff = 366 inclusive
+        assert_eq!((to - from).get_days(), 365);
         assert!(validate_range(from, to).is_ok());
     }
 
@@ -3756,15 +3740,15 @@ mod tests {
     #[test]
     fn month_bounds_december_wraps_to_january_next_year() {
         let (from, to) = month_bounds("2026-12").unwrap();
-        assert_eq!(from, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
-        assert_eq!(to, NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        assert_eq!(from, ymd(2026, 12, 1).unwrap());
+        assert_eq!(to, ymd(2026, 12, 31).unwrap());
     }
 
     /// `expand_absence_date_set` returns an empty set for empty input.
     #[test]
     fn expand_absence_date_set_returns_empty_for_no_ranges() {
-        let from = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
-        let to = NaiveDate::from_ymd_opt(2026, 5, 31).unwrap();
+        let from = ymd(2026, 5, 1).unwrap();
+        let to = ymd(2026, 5, 31).unwrap();
         let flags = AbsenceCategoryFlags {
             by_slug: Default::default(),
         };
@@ -3805,21 +3789,21 @@ mod tests {
     /// cases the inline code guarded against.
     #[test]
     fn validate_range_rejects_inverted_and_too_long_ranges() {
-        let from = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap();
-        let to = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(); // inverted
+        let from = ymd(2026, 5, 1).unwrap();
+        let to = ymd(2026, 4, 1).unwrap(); // inverted
         assert!(validate_range(from, to).is_err());
 
-        let long_to = NaiveDate::from_ymd_opt(2027, 5, 3).unwrap(); // > 366 days
-        assert!((long_to - from).num_days() > 366);
+        let long_to = ymd(2027, 5, 3).unwrap(); // > 366 days
+        assert!((long_to - from).get_days() > 366);
         assert!(validate_range(from, long_to).is_err());
     }
 
     /// `validate_range` accepts a range that is exactly at the 366-day inclusive boundary (365 diff).
     #[test]
     fn validate_range_accepts_366_day_flextime_window() {
-        let from = NaiveDate::from_ymd_opt(2025, 5, 1).unwrap();
-        let to = NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(); // 365 diff = 366 inclusive
-        assert_eq!((to - from).num_days(), 365);
+        let from = ymd(2025, 5, 1).unwrap();
+        let to = ymd(2026, 5, 1).unwrap(); // 365 diff = 366 inclusive
+        assert_eq!((to - from).get_days(), 365);
         assert!(validate_range(from, to).is_ok());
     }
 

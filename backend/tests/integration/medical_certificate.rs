@@ -3,13 +3,16 @@
 //! end to end against a real database, not just the pure chain-building
 //! logic covered by the unit tests in `services::medical_certificate`.
 
-use chrono::Duration;
 use reqwest::StatusCode;
 use serde_json::json;
+use zerf::time_calc::Days;
 
 use crate::common::TestApp;
 use crate::helpers::*;
+use jiff::civil::Date;
 use zerf::services::payroll_report;
+use zerf::time_calc::ymd;
+use zerf::time_calc::CalendarNumbers;
 
 #[tokio::test]
 async fn sick_category_is_seeded_as_medical_certificate_relevant() {
@@ -83,11 +86,11 @@ async fn payroll_report_marks_absences_required_once_a_connected_chain_crosses_t
     }
 
     let monday = anchor_monday_for_medical_certificate();
-    let tuesday = monday + Duration::days(1);
-    let wednesday = monday + Duration::days(2);
+    let tuesday = monday + Days::new(1);
+    let wednesday = monday + Days::new(2);
     // Thursday (monday + 3) is deliberately left uncovered so it breaks the
     // chain: Friday's sick day must stand on its own.
-    let friday = monday + Duration::days(4);
+    let friday = monday + Days::new(4);
 
     let sick = absence_cat(&app.state.pool, "sick").await;
     assert!(sick.medical_certificate_relevant);
@@ -189,27 +192,20 @@ fn payroll_report_config() -> payroll_report::PayrollReportConfig {
     }
 }
 
-fn anchor_monday_for_medical_certificate() -> chrono::NaiveDate {
-    use chrono::Datelike;
+fn anchor_monday_for_medical_certificate() -> Date {
     for weeks_back in [3, 4, 2] {
         let monday = next_monday(-7 * weeks_back);
-        if (monday + Duration::days(4)).month() == monday.month() {
+        if (monday + Days::new(4)).month() == monday.month() {
             return monday;
         }
     }
     panic!("no anchor monday with a Mon-Fri block inside one month");
 }
 
-fn month_bounds_for_medical_certificate(
-    date: chrono::NaiveDate,
-) -> (chrono::NaiveDate, chrono::NaiveDate) {
-    use chrono::Datelike;
-    let from = chrono::NaiveDate::from_ymd_opt(date.year(), date.month(), 1).unwrap();
-    let last_day = zerf::time_calc::last_day_of_month(date.year(), date.month());
-    (
-        from,
-        chrono::NaiveDate::from_ymd_opt(date.year(), date.month(), last_day).unwrap(),
-    )
+fn month_bounds_for_medical_certificate(date: Date) -> (Date, Date) {
+    let from = ymd(date.year(), date.month(), 1).unwrap();
+    let last_day = zerf::time_calc::last_day_of_month(date.year_number(), date.month_number());
+    (from, ymd(date.year(), date.month(), last_day).unwrap())
 }
 
 /// Live preview endpoint, exercised over real HTTP: creating real absences and
@@ -241,9 +237,9 @@ async fn medical_certificate_preview_endpoint_tracks_the_chain_over_http() {
 
     let sick = absence_cat(&app.state.pool, "sick").await;
     let day1 = next_monday(-14);
-    let day2 = day1 + Duration::days(1);
-    let day3 = day1 + Duration::days(2);
-    let day4 = day1 + Duration::days(3);
+    let day2 = day1 + Days::new(1);
+    let day3 = day1 + Days::new(2);
+    let day4 = day1 + Days::new(3);
 
     // Before anything exists: previewing a single day is a 1-day chain, not required.
     let (st, body) = emp

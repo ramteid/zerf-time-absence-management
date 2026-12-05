@@ -2,9 +2,9 @@
 //! first break tier allows (ArbZG §4) when they are created or changed, and
 //! the guard behind it.
 
-use chrono::Duration;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
+use zerf::time_calc::Days;
 
 use crate::common::{TestApp, TestClient};
 use crate::helpers::*;
@@ -198,8 +198,8 @@ async fn entries_cannot_put_more_work_in_a_row_than_the_break_threshold_allows()
     // Every scenario gets a day of its own, counted from a Monday in the past.
     let monday = next_monday(-14);
     let day = |offset: i64| {
-        (monday + Duration::days(offset))
-            .format("%Y-%m-%d")
+        (monday + Days::new(offset))
+            .strftime("%Y-%m-%d")
             .to_string()
     };
 
@@ -690,8 +690,8 @@ async fn entries_that_exist_when_the_column_is_added_are_exempt_and_later_ones_a
     let employee = login_change_pw(&app, "emp-exempt@example.com", &emp_pw).await;
     let monday = next_monday(-14);
     let day = |offset: i64| {
-        (monday + Duration::days(offset))
-            .format("%Y-%m-%d")
+        (monday + Days::new(offset))
+            .strftime("%Y-%m-%d")
             .to_string()
     };
 
@@ -755,8 +755,8 @@ async fn the_minimum_break_length_is_configurable() {
         .expect("a category that counts as work");
     let monday = next_monday(-14);
     let day = |offset: i64| {
-        (monday + Duration::days(offset))
-            .format("%Y-%m-%d")
+        (monday + Days::new(offset))
+            .strftime("%Y-%m-%d")
             .to_string()
     };
     // The break settings as the form sends them, with the pause length under test.

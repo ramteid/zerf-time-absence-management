@@ -25,7 +25,8 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Row returned by `GET /team-users`. Non-manageable colleagues (anyone who
@@ -44,7 +45,7 @@ pub struct TeamUserRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub archived_at: Option<Timestamp>,
 }
 
 pub async fn list(
@@ -100,9 +101,9 @@ pub struct NewTeamAssistant {
     pub last_name: String,
     #[serde(default)]
     pub leave_accounts: Option<Vec<LeaveAccountRequest>>,
-    pub start_date: NaiveDate,
+    pub start_date: Date,
     #[serde(default)]
-    pub hire_date: Option<NaiveDate>,
+    pub hire_date: Option<Date>,
     pub password: Option<String>,
     #[serde(default)]
     pub category_ids: Option<Vec<i64>>,
@@ -157,12 +158,12 @@ pub struct UpdateTeamAssistant {
     pub last_name: Option<String>,
     #[serde(default)]
     pub leave_accounts: Option<Vec<LeaveAccountRequest>>,
-    pub start_date: Option<NaiveDate>,
+    pub start_date: Option<Date>,
     /// Absent/null = leave unchanged, value = set explicitly. Unlike the admin
     /// endpoint there is no separate "clear back to start_date" sentinel here
     /// — out of scope for the deliberately small assistant-management surface.
     #[serde(default)]
-    pub hire_date: Option<NaiveDate>,
+    pub hire_date: Option<Date>,
 }
 
 pub async fn update(
@@ -295,7 +296,7 @@ pub async fn archive_assistant(
 #[derive(serde::Deserialize)]
 pub struct RestoreAssistantBody {
     /// Optional new start date to avoid negative flextime accumulation.
-    pub start_date: Option<chrono::NaiveDate>,
+    pub start_date: Option<Date>,
 }
 
 /// POST /team-users/{id}/restore — team lead only.

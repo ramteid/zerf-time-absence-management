@@ -13,21 +13,21 @@ use axum::{
     extract::{Path, Query, State},
     Json,
 };
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::Deserialize;
 use std::collections::HashSet;
 
 #[derive(Deserialize)]
 pub struct RangeQuery {
-    pub from: Option<NaiveDate>,
-    pub to: Option<NaiveDate>,
+    pub from: Option<Date>,
+    pub to: Option<Date>,
     pub user_id: Option<i64>,
     pub status: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct NewTimeEntry {
-    pub entry_date: NaiveDate,
+    pub entry_date: Date,
     pub start_time: String,
     pub end_time: String,
     pub category_id: i64,
@@ -81,7 +81,7 @@ pub async fn list_all(
         if from > to {
             return Err(AppError::BadRequest("from must not be after to.".into()));
         }
-        if (to - from).num_days() > 366 {
+        if (to - from).get_days() > 366 {
             return Err(AppError::BadRequest(
                 "Date range must not exceed 366 days.".into(),
             ));
@@ -270,7 +270,7 @@ pub async fn submit(
             None,
         )
         .await;
-        let user_date_pairs: Vec<(i64, NaiveDate)> =
+        let user_date_pairs: Vec<(i64, Date)> =
             approved.iter().map(|e| (e.user_id, e.entry_date)).collect();
         crate::services::reports::requeue_export_for_dates(&app_state.pool, &user_date_pairs).await;
         return Ok(Json(serde_json::json!({
@@ -313,7 +313,7 @@ pub async fn submit(
     for entry in &submitted {
         submitted_weeks.insert(week_start(entry.entry_date));
     }
-    let mut sorted_submitted_weeks: Vec<NaiveDate> = submitted_weeks.into_iter().collect();
+    let mut sorted_submitted_weeks: Vec<Date> = submitted_weeks.into_iter().collect();
     sorted_submitted_weeks.sort();
     if !sorted_submitted_weeks.is_empty() {
         let language = notification_language(&app_state.pool).await;
@@ -413,7 +413,7 @@ pub async fn batch_approve(
         // A past-month PDF can be uploaded once all weeks are submitted, before
         // every entry is approved. Approval changes which minutes reach the
         // PDF Total row, so archived months must be regenerated.
-        let user_date_pairs: Vec<(i64, NaiveDate)> = approved_entries
+        let user_date_pairs: Vec<(i64, Date)> = approved_entries
             .iter()
             .map(|e| (e.user_id, e.entry_date))
             .collect();
@@ -428,7 +428,7 @@ async fn clear_submission_pending_for_entries(
     app_state: &AppState,
     entries: &[crate::repository::TimeEntry],
 ) {
-    let mut weeks_by_user: std::collections::HashMap<i64, Vec<NaiveDate>> =
+    let mut weeks_by_user: std::collections::HashMap<i64, Vec<Date>> =
         std::collections::HashMap::new();
     for entry in entries {
         weeks_by_user
@@ -499,7 +499,7 @@ pub async fn batch_reject(
         // Re-queue the Nextcloud archive export for any already-uploaded month
         // that was just mutated. Rejection changes which entries count towards
         // the Total, so the archived PDF no longer matches the live ledger.
-        let user_date_pairs: Vec<(i64, NaiveDate)> = rejected_entries
+        let user_date_pairs: Vec<(i64, Date)> = rejected_entries
             .iter()
             .map(|e| (e.user_id, e.entry_date))
             .collect();
