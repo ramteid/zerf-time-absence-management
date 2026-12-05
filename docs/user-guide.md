@@ -1613,6 +1613,8 @@ themselves.
   month, and it counts the same weeks the balance does: only fully approved
   weeks. A week that is still being worked or waits for approval is not in it,
   so it never appears as missing time.
+- For a month that has not begun yet, the balance shows where it stands now:
+  nothing in that month can have changed it yet.
 - Report date ranges are validated: from must be ≤ to, and the date span must
   not exceed 366 days.
 - Non-admin leads see only users explicitly assigned to them (plus themselves).
@@ -1621,7 +1623,9 @@ themselves.
 - The timesheet export can produce a single combined PDF for the whole team
   (rather than one user at a time). Its per-user sections are ordered by role
   — team leads, then employees, then assistants, then admins — and
-  alphabetically within each role, matching the on-screen user lists.
+  alphabetically within each role, matching the on-screen user lists. People
+  whose contract starts after the exported period are left out, as in the team
+  table.
 - The PDF table and the CSV export show every non-rejected entry with a
   **Status** column (Draft, Submitted, or Approved) so you can see which entries
   are included in the **Total (approved)** row at the bottom. The Total counts only approved,

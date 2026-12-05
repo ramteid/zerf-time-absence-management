@@ -2165,6 +2165,18 @@ async fn combined_timesheet_pdf_orders_sections_by_role_then_name() {
         .await;
     assert_eq!(st, StatusCode::OK, "create non-tracking admin");
 
+    // Starts well after the exported period, so like the team table the PDF
+    // must not list her yet.
+    let (st, _) = admin
+        .post(
+            "/api/v1/users",
+            &json!({"email":"future-pdf@example.com","first_name":"Fay","last_name":"Future",
+                "role":"employee","weekly_hours":39,
+                "start_date": date_offset(60),"approver_ids":[1]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "create employee starting later");
+
     // Omitting user_id requests the combined team export (admin scope = all).
     let from = date_offset(-7);
     let to = today();
@@ -2202,6 +2214,10 @@ async fn combined_timesheet_pdf_orders_sections_by_role_then_name() {
     assert!(
         !pdf.contains("Nora NoTime"),
         "combined PDF must exclude users with time tracking disabled"
+    );
+    assert!(
+        !pdf.contains("Fay Future"),
+        "combined PDF must exclude people whose contract starts after the period"
     );
 
     app.cleanup().await;
@@ -2533,6 +2549,69 @@ async fn a_flextime_day_off_can_be_approved_against_hours_of_its_own_week() {
 
     let (balance, _) = flextime_balance_on(&emp, week + Days::new(6)).await;
     assert_eq!(balance, 4 * 120 - per_day_target);
+
+    app.cleanup().await;
+}
+
+/// The balance and its date in one person's row of the team report.
+async fn team_report_balance(lead: &TestClient, month: &str, user_id: i64) -> (i64, String) {
+    let (st, report) = lead
+        .get(&format!("/api/v1/reports/team?month={month}"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "team report: {report}");
+    let row = report["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["user_id"] == user_id))
+        .unwrap_or_else(|| panic!("no row for user {user_id} in {report}"));
+    (
+        row["flextime_balance_min"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("no balance in {row}")),
+        row["flextime_balance_as_of"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no balance date in {row}"))
+            .to_string(),
+    )
+}
+
+/// A month still ahead of today has no worked time of its own, so the team
+/// report shows the balance as it stands. It used to show the admin bookings
+/// alone, dropping every hour worked so far, next to the very "as of" date the
+/// current month showed with the full balance.
+#[tokio::test]
+async fn the_team_report_keeps_the_balance_for_a_month_still_ahead() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, emp_id, emp_pw, _default_monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "month-ahead").await;
+    let lead = login_change_pw(&app, "lead-month-ahead@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-month-ahead@example.com", &emp_pw).await;
+
+    let week = next_monday(-42);
+    sqlx::query("UPDATE users SET start_date=$1 WHERE id=$2")
+        .bind(week.to_sql())
+        .bind(emp_id)
+        .execute(&app.state.pool)
+        .await
+        .expect("anchor the start date to the test week");
+    // One approved week, 24 minutes over the target each day: two hours.
+    let per_day_target = per_day_target_minutes(39);
+    book_and_decide_week(&emp, &lead, week, cat_id, per_day_target + 24, true).await;
+    let expected = (120, iso(week + Days::new(6)));
+
+    let this_month = reference_date().strftime("%Y-%m").to_string();
+    let next_month = (reference_date().last_of_month() + Days::new(1))
+        .strftime("%Y-%m")
+        .to_string();
+    assert_eq!(
+        team_report_balance(&lead, &this_month, emp_id).await,
+        expected
+    );
+    assert_eq!(
+        team_report_balance(&lead, &next_month, emp_id).await,
+        expected,
+        "nothing can be worked off or on before the month has begun"
+    );
 
     app.cleanup().await;
 }

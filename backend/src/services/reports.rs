@@ -1845,9 +1845,21 @@ async fn team_row(
     // of the selected month, not today. The rows stop contributing after the
     // flextime cutoff (end of the last fully approved week), so the month's
     // row holds the balance as of the earlier of its end and the cutoff.
-    let (overtime_rows, cutoff_date) =
-        build_overtime_rows_for_year(pool, team_member.id, context.month_start.year_number())
-            .await?;
+    let approved = approved_weeks(
+        pool,
+        team_member.id,
+        team_member.start_date,
+        team_member.workdays_per_week,
+    )
+    .await?;
+    let cutoff_date = approved.cutoff_date;
+    let overtime_rows = build_overtime_rows_with_cutoff(
+        pool,
+        team_member,
+        context.month_start.year_number(),
+        &approved,
+    )
+    .await?;
     let month_row = overtime_rows.iter().find(|row| row.month == context.month);
     // A booking dated later than today has not moved the balance yet.
     let adjustments_through = context
@@ -1855,14 +1867,18 @@ async fn team_row(
         .min(flextime_effective_through(pool, team_member.start_date).await);
     let flextime_balance_min = match month_row {
         Some(row) => row.cumulative_min,
-        // No row for the month: it is still ahead of today, so no worked time
-        // counts, leaving only admin bookings.
+        // No row for the month: it is still ahead of today. Its own days add
+        // nothing yet, but everything worked so far still counts, so the
+        // balance is the one standing at its end. Taking the admin bookings
+        // alone dropped every hour worked, next to the same "as of" date the
+        // current month showed with the full balance.
         None => {
-            flextime_adjustments_through(
+            cumulative_at_month_end(
                 pool,
-                team_member.id,
-                team_member.start_date,
-                adjustments_through,
+                team_member,
+                context.month_start.year_number(),
+                context.month_start.month_number(),
+                &approved,
             )
             .await?
         }
@@ -2377,19 +2393,6 @@ pub async fn cumulative_at_month_end(
     // Defensive: the only way to miss the row is a month before the user's
     // first listed month of that year, where no worked time exists yet.
     Ok(adjustments_through_month_end)
-}
-
-/// Signed flextime-adjustment minutes in effect on or before `through`.
-/// Thin service-level wrapper so handlers never reach into the repository.
-pub async fn flextime_adjustments_through(
-    pool: &crate::db::DatabasePool,
-    user_id: i64,
-    ledger_start: Date,
-    through: Date,
-) -> AppResult<i64> {
-    crate::repository::FlextimeAdjustmentDb::new(pool.clone())
-        .sum_through(user_id, ledger_start, through)
-        .await
 }
 
 /// Signed flextime-adjustment minutes taking effect within `[from, to]`.
@@ -3005,6 +3008,10 @@ pub async fn build_team_timesheet_sections(
     label: &str,
 ) -> AppResult<Vec<crate::report_pdf::TimesheetSection>> {
     let mut team_members = active_reportable_team_members(app_state, requester).await?;
+    // Somebody whose contract starts after the period has nothing in it, so
+    // they get no section: the team table on the Reports page leaves them out
+    // the same way, instead of printing a page of empty days.
+    team_members.retain(|team_member| team_member.start_date <= to);
     // Group sections by role (team lead, employee, assistant, admin), same as
     // every user roster in the frontend — stable sort preserves the
     // repository's last_name/first_name/id order within each role.
