@@ -1,10 +1,9 @@
 use std::sync::Arc;
-use testcontainers::{ContainerAsync, GenericImage};
 use zerf::services::{categories, holidays};
 use zerf::{build_app, config::Config, AppState};
 
 use super::client::TestClient;
-use super::containers::start_postgres;
+use super::containers::shared_postgres_port;
 use super::helpers::{create_isolated_database, init_test_database, reference_date, seed_admin};
 use zerf::time_calc::CalendarNumbers;
 
@@ -13,19 +12,18 @@ pub struct TestApp {
     pub base_url: String,
     pub admin_password: String,
     pub state: AppState,
-    /// Keep the container alive for the duration of the test (None when TEST_DATABASE_URL is set).
-    _container: Option<ContainerAsync<GenericImage>>,
-    /// Admin URL used to drop the database on cleanup (Some only when TEST_DATABASE_URL is set).
-    admin_database_url: Option<String>,
-    /// Name of the isolated test database to drop on cleanup.
+    /// Admin URL used to drop the test database again when the app is dropped.
+    admin_database_url: String,
+    /// Name of the isolated test database, dropped when the app is dropped.
     database_name: String,
 }
 
 impl TestApp {
     /// Boot a fully isolated test application.
     ///
-    /// Starts a Postgres container via testcontainers, creates the schema,
-    /// seeds initial data, and starts the Axum server on a random port.
+    /// Creates an isolated database in the run's shared Postgres container,
+    /// migrates it, seeds initial data, and starts the Axum server on a
+    /// random port.
     pub async fn spawn() -> Self {
         Self::spawn_inner(None).await
     }
@@ -45,28 +43,7 @@ impl TestApp {
     }
 
     async fn spawn_unseeded_inner() -> (Self, String) {
-        let (admin_database_url, database_url_base, cleanup_admin_url, _container) =
-            if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
-                let base = url
-                    .rsplit_once('/')
-                    .map(|(before, _)| before)
-                    .unwrap_or(&url)
-                    .to_string();
-                let cleanup_url = Some(url.clone());
-                (url, base, cleanup_url, None)
-            } else {
-                let container = start_postgres().await;
-                let host_port = container
-                    .get_host_port_ipv4(5432)
-                    .await
-                    .expect("failed to get container port");
-                let admin_url = format!(
-                    "postgres://postgres:postgres@127.0.0.1:{}/postgres",
-                    host_port
-                );
-                let base = format!("postgres://postgres:postgres@127.0.0.1:{}", host_port);
-                (admin_url, base, None, Some(container))
-            };
+        let (admin_database_url, database_url_base) = postgres_endpoint();
 
         let database_name = create_isolated_database(&admin_database_url)
             .await
@@ -155,8 +132,7 @@ impl TestApp {
                 base_url: server_url,
                 admin_password: dummy_password.clone(),
                 state,
-                _container,
-                admin_database_url: cleanup_admin_url,
+                admin_database_url,
                 database_name,
             },
             dummy_password,
@@ -164,29 +140,7 @@ impl TestApp {
     }
 
     async fn spawn_inner(public_url: Option<String>) -> Self {
-        let (admin_database_url, database_url_base, cleanup_admin_url, _container) =
-            if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
-                // No container runtime — use a pre-existing local Postgres instance.
-                let base = url
-                    .rsplit_once('/')
-                    .map(|(before, _)| before)
-                    .unwrap_or(&url)
-                    .to_string();
-                let cleanup_url = Some(url.clone());
-                (url, base, cleanup_url, None)
-            } else {
-                let container = start_postgres().await;
-                let host_port = container
-                    .get_host_port_ipv4(5432)
-                    .await
-                    .expect("failed to get container port");
-                let admin_url = format!(
-                    "postgres://postgres:postgres@127.0.0.1:{}/postgres",
-                    host_port
-                );
-                let base = format!("postgres://postgres:postgres@127.0.0.1:{}", host_port);
-                (admin_url, base, None, Some(container))
-            };
+        let (admin_database_url, database_url_base) = postgres_endpoint();
 
         let database_name = create_isolated_database(&admin_database_url)
             .await
@@ -277,8 +231,7 @@ impl TestApp {
             base_url: server_url,
             admin_password,
             state,
-            _container,
-            admin_database_url: cleanup_admin_url,
+            admin_database_url,
             database_name,
         }
     }
@@ -288,21 +241,68 @@ impl TestApp {
         TestClient::new(&self.base_url)
     }
 
-    /// Cleanup: container is dropped automatically when TestApp is dropped.
+    /// Remove this test's database now. Dropping the app does the same, so
+    /// calling this is optional; it only makes the point explicit in a test.
     pub async fn cleanup(self) {
-        // When using TEST_DATABASE_URL (no container), explicitly drop the
-        // isolated test database so it doesn't accumulate between runs.
-        if let Some(admin_url) = self.admin_database_url {
-            if let Ok(pool) = sqlx::PgPool::connect(&admin_url).await {
+        drop(self);
+    }
+}
+
+impl Drop for TestApp {
+    /// Drop the test's database. All tests of a run share one Postgres
+    /// container (see `containers.rs`), and every test migrates its own
+    /// database inside it; without this the databases of a whole run would pile
+    /// up in the container's memory-backed data directory.
+    ///
+    /// Runs on a thread of its own: the test's runtime may be single-threaded
+    /// or already shutting down. `WITH (FORCE)` closes the app's own
+    /// connections first. Best effort: a failure only leaves a database behind,
+    /// and the container is removed with all of them when the run ends.
+    fn drop(&mut self) {
+        let admin_database_url = self.admin_database_url.clone();
+        let database_name = self.database_name.clone();
+        let _ = std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                let Ok(pool) = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(std::time::Duration::from_secs(10))
+                    .connect(&admin_database_url)
+                    .await
+                else {
+                    return;
+                };
                 let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
-                    self.database_name
+                    "DROP DATABASE IF EXISTS \"{database_name}\" WITH (FORCE)"
                 )))
                 .execute(&pool)
                 .await;
-            }
-        }
-        // Container is dropped when `self` goes out of scope, which stops
-        // and removes the Postgres container automatically.
+            });
+        })
+        .join();
+    }
+}
+
+/// Where the test database is created: the admin URL (a database on the server
+/// the tests may create databases on) and the server URL without a database
+/// name. `TEST_DATABASE_URL` points at an existing Postgres; otherwise the
+/// run's shared container is used (started by the first test that asks).
+fn postgres_endpoint() -> (String, String) {
+    if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
+        let base = url
+            .rsplit_once('/')
+            .map(|(before, _)| before)
+            .unwrap_or(&url)
+            .to_string();
+        (url, base)
+    } else {
+        let host_port = shared_postgres_port();
+        let base = format!("postgres://postgres:postgres@127.0.0.1:{host_port}");
+        (format!("{base}/postgres"), base)
     }
 }

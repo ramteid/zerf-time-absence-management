@@ -2,25 +2,6 @@
 # See: https://github.com/rustsec/rustsec/blob/main/cargo-audit/audit.toml.example
 
 [advisories]
-# RUSTSEC-2026-0440: `astral-tokio-tar` is unmaintained.
-#
-# This is an "unmaintained" advisory (not a vulnerability). The crate is pulled
-# in only by `testcontainers`, a dev-dependency used by the integration tests
-# to start a throwaway Postgres container; it is never part of the shipped
-# binary. The latest release, `testcontainers` 0.28, still depends on it.
-# Re-evaluate when a `testcontainers` release drops it.
-#
-# RUSTSEC-2026-0543: `chrono` is unmaintained.
-#
-# Zerf no longer uses chrono; dates and times are handled by `jiff`. chrono
-# still appears in Cargo.lock because `serde_with` (pulled in by
-# `testcontainers`, the dev-dependency above) names it in a weak optional
-# feature (`chrono_0_4?/std`), and Cargo records such optional dependencies in
-# the lockfile even though nothing enables them. It is never compiled:
-# `cargo tree -i chrono --target all -e all --all-features` prints nothing. If
-# that command ever prints a path, chrono is part of a build again and this
-# entry must go.
-ignore = [
-    "RUSTSEC-2026-0440",
-    "RUSTSEC-2026-0543",
-]
+# No advisories are accepted at the moment. Add an entry here only together
+# with the reason it is safe to ignore and the condition for removing it again.
+ignore = []

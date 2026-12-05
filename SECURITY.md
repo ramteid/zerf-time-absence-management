@@ -281,7 +281,7 @@ distribution has published since that image was built (`apt-get upgrade` or
 
 `.github/workflows/ci.yml` runs on every push/PR and weekly:
 
-* `cargo build --release --locked`, Rust unit + integration tests (testcontainers)
+* `cargo build --release --locked`, Rust unit + integration tests (one shared Postgres container)
 * **`cargo audit`** (RustSec advisories) and **`npm audit --omit=dev
   --audit-level=high`** — both **blocking** (a new advisory fails CI)
 * `bats` Bash unit tests; frontend Vitest + build

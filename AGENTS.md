@@ -41,7 +41,6 @@ scripts/      Backup utility
 | jiff + jiff-sqlx | Dates, times and time zones; `jiff-sqlx` carries them to and from PostgreSQL |
 | csv | Report CSV export |
 | tracing | Structured logging |
-| testcontainers | Postgres containers for integration tests |
 
 ### Architecture: 3-layer structure
 
@@ -1258,14 +1257,27 @@ gone too. "Already delivered" is derived from the queue (period reached `payroll
 
 ### Integration tests
 
-Integration tests run against a testcontainers `GenericImage` of the plain `postgres:17` image (no pg_tde). This is intentional: pg_tde is a deployment concern and has no effect on application logic or SQL correctness. The Debian-based image is used rather than an Alpine one because lz4 TOAST compression requires PostgreSQL 14+ compiled with `--with-lz4`. It stays on 17 because from 18 on the image keeps its data outside the tmpfs the tests mount.
+Integration tests run against the plain `postgres:17` image (no pg_tde). This is intentional: pg_tde is a deployment concern and has no effect on application logic or SQL correctness. The Debian-based image is used rather than an Alpine one because lz4 TOAST compression requires PostgreSQL 14+ compiled with `--with-lz4`. It stays on 17 because from 18 on the image keeps its data outside the tmpfs the tests mount.
 
-Containers are started only through `tests/common/containers.rs`, which keeps
-them from piling up: the data directory is a tmpfs (no volume can be left
-behind), the `watchdog` feature removes a run's containers on Ctrl-C/SIGTERM,
-and each run first removes containers labelled `zerf.integration-test` whose
-owning test process (same PID namespace) is gone — which catches SIGKILL,
-crashes and failed starts without touching a run still in progress.
+**One container per test run, never one per test.** Every container makes Docker
+create and remove a virtual network interface, and a suite that started one per
+test did so hundreds of times within minutes: desktop software took each change
+for a network switch and dropped its open connections (`ERR_NETWORK_CHANGED` in
+browsers). Isolation comes from a database per test instead
+(`create_isolated_database`), which `TestApp` drops again when it is dropped so
+the run's memory-backed data directory does not fill up. Do not start Postgres
+containers from individual tests.
+
+The container is started only through `tests/common/containers.rs`
+(`shared_postgres_port`, via the Docker CLI, on a `OnceLock`). The first test
+that needs it starts it; the others wait and share it. It cannot depend on this
+process running any code at its end, so a small watcher process in its own
+process group removes it as soon as the test process is gone, whether it exited,
+was interrupted (Ctrl-C, SIGTERM) or killed (SIGKILL). The data directory is a
+tmpfs (no volume can be left behind), and each run also removes containers
+labelled `zerf.integration-test` whose owning test process (same PID namespace)
+is gone, which catches a watcher that was itself killed, without touching a run
+still in progress.
 
 ## Testing
 

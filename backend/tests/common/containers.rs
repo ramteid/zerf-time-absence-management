@@ -1,29 +1,35 @@
-//! The Postgres containers the integration tests run against, and the clean-up
-//! that keeps them from piling up.
+//! The one Postgres container a test run shares, and the clean-up that keeps
+//! it from outliving the run.
 //!
-//! testcontainers removes a container when its handle is dropped, which covers
-//! every test that passes or panics. Three ways around that once left over a
-//! hundred stopped containers, and their data volumes, on a developer machine:
+//! **One container per run, never one per test.** Every container makes Docker
+//! create and later remove a virtual network interface (`veth…`). A suite that
+//! started a container per test did that hundreds of times within minutes, and
+//! desktop software took each change for a real network switch and dropped its
+//! open connections (browsers reported `ERR_NETWORK_CHANGED`). Tests are
+//! isolated by their own *database* instead (`helpers::create_isolated_database`),
+//! so a run costs a single container however many tests it holds.
 //!
-//! - a run interrupted by Ctrl-C or a timeout (SIGINT, SIGTERM) never drops the
-//!   handles of the tests still running;
-//! - a run that is killed outright (SIGKILL, out of memory, a reboot) cannot run
-//!   any code at all;
-//! - a container that is created but then fails to start never gets a handle.
+//! The container is started with the Docker CLI rather than a library, because
+//! every test runs on its own tokio runtime and a client bound to the first
+//! test's runtime would die with it. A plain process and a plain `OnceLock`
+//! have no such owner.
 //!
-//! Each gets its own answer. The `watchdog` feature of testcontainers removes
-//! the run's containers on SIGINT, SIGTERM and SIGQUIT. The data directory is a
-//! tmpfs, so no container can leave a volume behind whatever happens to it.
-//! And every run first removes the containers of earlier runs whose test
-//! process is gone, which catches whatever the other two could not.
+//! A test binary has no "after all tests" hook, so removal cannot depend on
+//! this process running any code at its end (it may be killed outright):
+//!
+//! - a small watcher process, detached from the terminal's process group,
+//!   removes the container as soon as this process is gone, however it ended
+//!   (normal exit, Ctrl-C, SIGTERM, SIGKILL, out of memory);
+//! - the data directory is a tmpfs, so even a container that is left over
+//!   keeps no volume on disk;
+//! - every run also removes containers of earlier runs whose test process no
+//!   longer exists, which catches a watcher that was itself killed (reboot).
 
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
-use std::sync::Once;
-
-use testcontainers::core::{IntoContainerPort, Mount, WaitFor};
-use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// Marks a container as one of these tests', so the sweep never touches
 /// anything else on the machine.
@@ -35,40 +41,126 @@ const OWNER_LABEL: &str = "zerf.integration-test.owner";
 /// migrations need for TOAST compression; the Alpine variants do not.
 /// It stays on 17: from 18 on the image keeps its data below
 /// `/var/lib/postgresql/18`, outside the tmpfs mounted below.
-const POSTGRES_IMAGE: &str = "postgres";
-const POSTGRES_TAG: &str = "17";
+const POSTGRES_IMAGE: &str = "postgres:17";
 /// The superuser, password and database the tests connect with (see app.rs).
 const POSTGRES_CREDENTIAL: &str = "postgres";
-/// Postgres logs this once for the temporary server the image runs its
-/// initialisation on (stdout), and once for the real server (stderr). The
-/// container is ready only after the second.
-const READY_MESSAGE: &str = "database system is ready to accept connections";
+/// How long the container may take to accept connections (a first run also
+/// pulls the image).
+const START_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Start the Postgres container one test runs against.
-pub async fn start_postgres() -> ContainerAsync<GenericImage> {
-    remove_leftovers_of_finished_runs_once();
-    GenericImage::new(POSTGRES_IMAGE, POSTGRES_TAG)
-        .with_exposed_port(5432.tcp())
-        .with_wait_for(WaitFor::message_on_stderr(READY_MESSAGE))
-        .with_wait_for(WaitFor::message_on_stdout(READY_MESSAGE))
-        .with_env_var("POSTGRES_USER", POSTGRES_CREDENTIAL)
-        .with_env_var("POSTGRES_PASSWORD", POSTGRES_CREDENTIAL)
-        .with_env_var("POSTGRES_DB", POSTGRES_CREDENTIAL)
-        // A test database is thrown away anyway, so durability only costs time.
-        .with_cmd(["-c", "fsync=off"])
-        .with_label(TEST_CONTAINER_LABEL, "true")
-        .with_label(OWNER_LABEL, owner_of_this_process().unwrap_or_default())
-        // In memory: a test database is thrown away anyway, and a tmpfs leaves
-        // no volume behind even when the container itself is left over.
-        .with_mount(Mount::tmpfs_mount("/var/lib/postgresql/data"))
-        .start()
-        .await
-        .expect("failed to start Postgres container")
+/// The host port of the run's shared Postgres container. The first caller
+/// starts it; every other caller (concurrent tests included) waits for that and
+/// gets the same port. Panics when the container cannot be started, which
+/// fails the tests with the reason.
+pub fn shared_postgres_port() -> u16 {
+    static PORT: OnceLock<u16> = OnceLock::new();
+    *PORT.get_or_init(|| {
+        remove_leftovers_of_finished_runs();
+        start_postgres_container()
+    })
 }
 
-fn remove_leftovers_of_finished_runs_once() {
-    static SWEEP: Once = Once::new();
-    SWEEP.call_once(remove_leftovers_of_finished_runs);
+/// Start the container, wait until it accepts connections and hand it to a
+/// watcher that removes it when this process ends. Returns its host port.
+fn start_postgres_container() -> u16 {
+    let run = Command::new("docker")
+        .args(["run", "--detach"])
+        .args(["--label", &format!("{TEST_CONTAINER_LABEL}=true")])
+        .args([
+            "--label",
+            &format!(
+                "{OWNER_LABEL}={}",
+                owner_of_this_process().unwrap_or_default()
+            ),
+        ])
+        // In memory: a test database is thrown away anyway, and a tmpfs leaves
+        // no volume behind even when the container itself is left over.
+        .args(["--tmpfs", "/var/lib/postgresql/data"])
+        .args(["--env", &format!("POSTGRES_USER={POSTGRES_CREDENTIAL}")])
+        .args(["--env", &format!("POSTGRES_PASSWORD={POSTGRES_CREDENTIAL}")])
+        .args(["--env", &format!("POSTGRES_DB={POSTGRES_CREDENTIAL}")])
+        // Loopback only, on a port Docker picks.
+        .args(["--publish", "127.0.0.1::5432"])
+        .arg(POSTGRES_IMAGE)
+        // A test database is thrown away anyway, so durability only costs
+        // time. The connection limit leaves room for every parallel test
+        // (each pool holds up to 3) plus the admin connections.
+        .args(["-c", "fsync=off", "-c", "max_connections=500"])
+        .output()
+        .expect("failed to run `docker`; is the Docker CLI installed?");
+    assert!(
+        run.status.success(),
+        "failed to start the Postgres test container: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let container_id = String::from_utf8_lossy(&run.stdout).trim().to_string();
+
+    // From here on the container must not outlive this process, even if
+    // waiting for it fails below.
+    spawn_watcher_that_removes_container(&container_id);
+
+    wait_until_ready(&container_id);
+    published_host_port(&container_id)
+}
+
+/// Poll until the real server (not the temporary one the image runs its
+/// initialisation on, which listens on a socket only) answers on TCP.
+fn wait_until_ready(container_id: &str) {
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        let ready = Command::new("docker")
+            .args(["exec", container_id, "pg_isready"])
+            .args(["--host", "127.0.0.1", "--username", POSTGRES_CREDENTIAL])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if ready {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Postgres test container did not become ready within {START_TIMEOUT:?}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// The host port Docker published for the container's 5432.
+fn published_host_port(container_id: &str) -> u16 {
+    let output = Command::new("docker")
+        .args(["port", container_id, "5432/tcp"])
+        .output()
+        .expect("failed to run `docker port`");
+    // One line per bound address, e.g. `127.0.0.1:49153`.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.rsplit_once(':')?.1.trim().parse().ok())
+        .expect("could not read the published port of the Postgres test container")
+}
+
+/// Start a process that waits for this one to end and then removes the
+/// container. It sits in its own process group: Ctrl-C goes to the terminal's
+/// foreground group, and a watcher that died with the test run could not clean
+/// up after it.
+fn spawn_watcher_that_removes_container(container_id: &str) {
+    let script = r#"
+        while kill -0 "$1" 2>/dev/null; do sleep 1; done
+        docker rm --force --volumes "$2" >/dev/null 2>&1
+    "#;
+    let spawned = Command::new("sh")
+        .args(["-c", script, "sh"])
+        .arg(std::process::id().to_string())
+        .arg(container_id)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if spawned.is_err() {
+        // Not fatal: the next run's sweep removes the container.
+        eprintln!("warning: could not start the watcher that removes the Postgres test container");
+    }
 }
 
 /// Remove the test containers whose owning test process no longer exists.

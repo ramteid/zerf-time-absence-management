@@ -6,8 +6,8 @@
 //!
 //! # Requirements
 //!
-//! By default, a Docker daemon must be available for testcontainers to spin
-//! up Postgres.
+//! By default, a Docker daemon must be available: the run starts one
+//! Postgres container (not one per test) and removes it when it ends.
 //!
 //! If Docker is not available, start a local PostgreSQL instance manually and
 //! set `TEST_DATABASE_URL` to a local Postgres admin database URL (for example,
