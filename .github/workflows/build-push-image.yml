@@ -1,15 +1,17 @@
 name: Build & Push Docker Image
 
-# Rebuilds and publishes the container image to ghcr.io only when files that
-# affect the image change on the default branch.  All other CI jobs pull the
-# pre-built image rather than rebuilding from scratch every run.
+# Rebuilds and publishes the container image to ghcr.io (`sha-<commit>` and
+# `latest`) only when files that affect the image change on the default branch.
+# CI does not use these images: it builds and tests the image of the commit
+# under test itself (see the docker-smoke job in ci.yml).
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - docker/Dockerfile
+      - docker/app.Dockerfile
+      - .dockerignore
       - "frontend/**"
       - "backend/Cargo.toml"
       - "backend/Cargo.lock"

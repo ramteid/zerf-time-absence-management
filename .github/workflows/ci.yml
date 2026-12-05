@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -55,10 +54,9 @@ jobs:
       - name: cargo-audit (RustSec advisories — blocking)
         run: |
           cargo install --locked cargo-audit
-          # RUSTSEC-2023-0071 (Marvin Attack in `rsa`) is pulled in transitively
-          # via the disabled sqlx-mysql feature, so the vulnerable code is never
-          # compiled in. Mirrors the ignore in .github/workflows/audit.yml.
-          cargo audit --ignore RUSTSEC-2023-0071
+          # Accepted advisories, each with its reason, are listed in
+          # backend/.cargo/audit.toml, which cargo audit reads from here.
+          cargo audit
 
   bats:
     name: Bash unit tests (bats)
@@ -158,74 +156,42 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set image name (lowercase)
-        run: echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-
-      # The build-push-image workflow pushes sha-tagged images on source
-      # changes.  By the time this job starts, that push is almost always
-      # complete.  On PRs or rare races we fall back to building from the
-      # GHA layer cache.
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pull pre-built image (sha tag)
-        id: pull
-        continue-on-error: true
-        # The build-push-image workflow runs concurrently. Retry for up to 90 s
-        # before falling back so we avoid running the smoke test against a stale
-        # :latest image (which can fail because migrations on the fresh test DB
-        # haven't produced the expected schema yet).
-        run: |
-          for i in $(seq 1 9); do
-            if docker pull ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}; then
-              exit 0
-            fi
-            echo "Pull attempt ${i}/9 failed — waiting 10 s…"
-            sleep 10
-          done
-          exit 1
-
-      - name: Pull pre-built image (latest fallback)
-        id: pull-latest
-        if: steps.pull.outcome == 'failure'
-        continue-on-error: true
-        run: |
-          docker pull ${{ env.IMAGE_NAME }}:latest
-          docker tag ${{ env.IMAGE_NAME }}:latest ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-
+      # The image is built from the commit under test. This job used to pull it
+      # from ghcr.io, but build-push-image.yml publishes an image only for a
+      # push to main that touches the image's sources. Every pull request
+      # (Dependabot's included) and every other commit fell back to `latest`
+      # and so tested an older build than the one under review. The GitHub
+      # Actions layer cache keeps rebuilding unchanged layers short.
       - name: Set up Docker Buildx
-        if: steps.pull.outcome == 'failure' && steps.pull-latest.outcome == 'failure'
         uses: docker/setup-buildx-action@v4
 
-      - name: Build app image (fallback — uses GHA layer cache)
-        if: steps.pull.outcome == 'failure' && steps.pull-latest.outcome == 'failure'
+      - name: Build app image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/app.Dockerfile
           load: true
-          tags: ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          build-args: |
+            ZERF_GIT_COMMIT=${{ github.sha }}
+            ZERF_VERSION=sha-${{ github.sha }}
+          tags: zerf-app:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Run container smoke test
         env:
           ZERF_TEST_PORT: 3137
-          IMG: ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          IMG: zerf-app:ci
         run: |
           docker run -d --name smoke \
             --add-host=host.docker.internal:host-gateway \
-            -p ${ZERF_TEST_PORT}:3333 \
+            -p "${ZERF_TEST_PORT}:3333" \
             -e ZERF_DATABASE_URL=postgres://zerf_smoke:zerf_smoke@host.docker.internal:5432/zerf_smoke \
             -e ZERF_SESSION_SECRET=ci-test-secret-at-least-32-bytes-long \
             "$IMG"
           # Wait for the container to become ready (up to 30 s)
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:${ZERF_TEST_PORT}/api/v1/settings/public | grep -q ui_language; then
+            if curl -sf "http://localhost:${ZERF_TEST_PORT}/api/v1/settings/public" | grep -q ui_language; then
               echo "Smoke test passed (container ready after ${i}s)"
               docker stop smoke && docker rm smoke
               exit 0
@@ -237,6 +203,23 @@ jobs:
           docker stop smoke && docker rm smoke
           exit 1
 
+      # Handed to the Trivy job, so it scans exactly the image tested here.
+      - name: Save image for the Trivy scan
+        run: |
+          set -o pipefail
+          docker save zerf-app:ci | gzip > "$RUNNER_TEMP/zerf-app-image.tar.gz"
+
+      - name: Upload image for the Trivy scan
+        uses: actions/upload-artifact@v7
+        with:
+          name: zerf-app-image
+          path: ${{ runner.temp }}/zerf-app-image.tar.gz
+          retention-days: 1
+          # Already gzipped.
+          compression-level: 0
+          # A re-run of this job replaces the image of the earlier attempt.
+          overwrite: true
+
   trivy:
     name: Trivy container scan
     runs-on: ubuntu-latest
@@ -244,65 +227,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set image name (lowercase)
-        run: echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pull pre-built image (sha tag)
-        id: pull
-        continue-on-error: true
-        # docker-smoke already waited up to 90 s; a shorter retry suffices here.
-        run: |
-          for i in $(seq 1 3); do
-            if docker pull ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}; then
-              exit 0
-            fi
-            sleep 10
-          done
-          exit 1
-
-      - name: Pull pre-built image (latest fallback)
-        id: pull-latest
-        if: steps.pull.outcome == 'failure'
-        continue-on-error: true
-        run: |
-          docker pull ${{ env.IMAGE_NAME }}:latest
-          docker tag ${{ env.IMAGE_NAME }}:latest ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-
-      - name: Set up Docker Buildx
-        if: steps.pull.outcome == 'failure' && steps.pull-latest.outcome == 'failure'
-        uses: docker/setup-buildx-action@v4
-
-      - name: Build app image (fallback — uses GHA layer cache)
-        if: steps.pull.outcome == 'failure' && steps.pull-latest.outcome == 'failure'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/app.Dockerfile
-          load: true
-          tags: ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
+      # exit-code 1 makes a fixed HIGH or CRITICAL finding fail the check. The
+      # scans used to print their findings and stay green.
       - name: Trivy filesystem scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           severity: HIGH,CRITICAL
           ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Download the image the smoke test ran
+        uses: actions/download-artifact@v8
+        with:
+          name: zerf-app-image
+          path: ${{ runner.temp }}
+
+      - name: Load image
+        run: |
+          set -o pipefail
+          gunzip -c "$RUNNER_TEMP/zerf-app-image.tar.gz" | docker load
 
       - name: Trivy image scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          image-ref: zerf-app:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true
+          exit-code: "1"
 
   codeql:
     name: CodeQL (JavaScript)

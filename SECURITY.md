@@ -271,8 +271,13 @@ configurable (and SSRF-guarded — see "Outbound requests" under Input handling)
 `.github/dependabot.yml` schedules **weekly** updates for:
 
 * `cargo` (Rust crates)
+* `npm` (frontend and end-to-end tests)
 * `docker` (base images)
 * `github-actions`
+
+Every image build also installs the security updates the base image's
+distribution has published since that image was built (`apt-get upgrade` or
+`apk upgrade`).
 
 `.github/workflows/ci.yml` runs on every push/PR and weekly:
 
@@ -280,14 +285,16 @@ configurable (and SSRF-guarded — see "Outbound requests" under Input handling)
 * **`cargo audit`** (RustSec advisories) and **`npm audit --omit=dev
   --audit-level=high`** — both **blocking** (a new advisory fails CI)
 * `bats` Bash unit tests; frontend Vitest + build
-* Docker smoke test, Trivy filesystem **and** image scan (HIGH/CRITICAL ⇒ failure)
+* Docker smoke test of the image built from the commit under test, then a Trivy
+  filesystem **and** image scan of that same image (a fixed HIGH/CRITICAL
+  finding ⇒ failure)
 * CodeQL JavaScript analysis on the SPA
 
 `.github/workflows/audit.yml` additionally runs both dependency audits daily (and
-on dependency-file changes), filing an issue on new findings.
+on dependency-file changes); a new vulnerability fails the run.
 
-`.github/workflows/auto-merge-deps.yml` auto-merges Dependabot patch and minor
-updates after CI is green; major updates require a human review.
+`.github/workflows/auto-merge-deps.yml` auto-merges every Dependabot update once
+the required checks pass (backend, frontend, Docker smoke test, Trivy scan).
 
 ## Operational checklist
 

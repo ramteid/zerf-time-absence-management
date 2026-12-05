@@ -65,3 +65,19 @@ updates:
     groups:
       patch-and-minor:
         update-types: ["patch", "minor"]
+
+  # Playwright for the end-to-end tests (e2e/package.json + package-lock.json).
+  - package-ecosystem: "npm"
+    directory: "/e2e"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+      timezone: "Europe/Berlin"
+    labels: ["dependencies", "javascript"]
+    commit-message:
+      prefix: "deps(npm)"
+      include: "scope"
+    groups:
+      patch-and-minor:
+        update-types: ["patch", "minor"]
