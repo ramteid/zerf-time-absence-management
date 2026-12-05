@@ -1146,6 +1146,7 @@ The `backup` service in `docker-compose-local.yml` is connected to two networks:
 
 | Script | Purpose |
 |--------|---------|
+| `setup.sh` | One-step first install: creates `.env` from `.env.example` with random secrets, then starts the stack via `start_local.sh` (or `start_public.sh` with `--domain`). Does nothing at all if `.env` exists, and refuses when the `zerf_postgres_*` volumes exist without one (a new key could not open them) |
 | `start_local.sh` | Start local stack (set `DEBUG=true` in `.env` for debug build) |
 | `start_public.sh` | Start public stack |
 | `scripts/backup.sh` | Dump, AES-encrypt, and bundle into a single zip archive (`zerf-<ts>.zip`, or `zerf-<ts>-manual.zip` for an on-demand backup — see `backup_requested_at` below), then optionally upload that archive to a Nextcloud share. The zip contains `dump.enc` (encrypted pg_dump), `metadata` (plaintext provenance), and — when the keyring volume is mounted at `/keyring-src` — `keyring.enc` (already-AES-encrypted pg_tde keyring for physical PGDATA recovery). Backup interval is read from `app_settings` at runtime via `psql`; local retention is a fixed count (the 10 most recent archives), tracked independently for scheduled and manual runs so repeated manual backups can never evict scheduled history. Refactored into sourceable functions (guarded by `BACKUP_LIB_ONLY=1`) for bats unit tests. |
