@@ -9,6 +9,7 @@ pub mod flextime_adjustments;
 pub mod holidays;
 pub mod medical_certificate;
 pub mod nextcloud;
+pub mod notification_preferences;
 pub mod notifications;
 pub mod payroll_report;
 pub mod reopen_requests;

@@ -118,6 +118,22 @@ fn active_user_row(
 /// Approval reminder row (approver_id, total_pending_count).
 pub type PendingApproverReminderRow = (i64, i64);
 
+/// One item an approver can decide, listed in the weekly approval reminder.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PendingApprovalItemRow {
+    pub approver_id: i64,
+    pub user_id: i64,
+    pub first_name: String,
+    pub last_name: String,
+    pub item: String,
+    pub kind_slug: Option<String>,
+    pub kind_name: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub start_date: Date,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub end_date: Date,
+}
+
 /// Values submitted when creating or updating one user's leave account.
 /// The service supplies the current application year; the repository writes
 /// the two yearly values as explicit overrides in the caller's transaction.
@@ -485,6 +501,57 @@ impl UserDb {
              ORDER BY last_name, first_name",
         )
         .bind(lead_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Every item an approver could decide right now, one row per item, for
+    /// the weekly reminder to list. Covers the same items and the same
+    /// approver rule as [`Self::pending_approvers_for_reminders`]. `item` is
+    /// `week`, `absence`, `cancellation` or `reopen`; a week or reopen request
+    /// spans Monday to Sunday, an absence its own dates. Ordered by approver,
+    /// then person, then date, so a caller can group by walking the rows.
+    pub async fn pending_items_for_reminders(&self) -> AppResult<Vec<PendingApprovalItemRow>> {
+        Ok(sqlx::query_as::<_, PendingApprovalItemRow>(
+            "WITH items AS (
+                 SELECT te.user_id, 'week'::text AS item, NULL::text AS kind_slug,
+                        NULL::text AS kind_name,
+                        date_trunc('week', te.entry_date)::date AS start_date,
+                        (date_trunc('week', te.entry_date)::date + 6) AS end_date
+                 FROM time_entries te
+                 WHERE te.status = 'submitted'
+                 GROUP BY te.user_id, date_trunc('week', te.entry_date)
+                 UNION ALL
+                 SELECT a.user_id,
+                        CASE WHEN a.status = 'requested' THEN 'absence' ELSE 'cancellation' END,
+                        c.slug, c.name, a.start_date, a.end_date
+                 FROM absences a JOIN absence_categories c ON c.id = a.category_id
+                 WHERE a.status IN ('requested','cancellation_pending')
+                 UNION ALL
+                 SELECT rr.user_id, 'reopen', NULL, NULL, rr.week_start, rr.week_start + 6
+                 FROM reopen_requests rr
+                 WHERE rr.status = 'pending'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM time_entries te
+                     WHERE te.user_id = rr.user_id
+                     AND te.entry_date BETWEEN rr.week_start AND rr.week_start + 6
+                     AND te.status = 'submitted'
+                 )
+             )
+             SELECT ua.approver_id, subject.id AS user_id, subject.first_name, subject.last_name,
+                    i.item, i.kind_slug, i.kind_name, i.start_date, i.end_date
+             FROM items i
+             JOIN users subject  ON subject.id = i.user_id
+                                AND subject.active = TRUE AND subject.tracks_time = TRUE
+             JOIN user_approvers ua ON ua.user_id = i.user_id
+             JOIN users approver ON approver.id = ua.approver_id AND approver.active = TRUE
+             WHERE (
+                 (subject.role = 'admin' AND approver.role = 'admin') OR
+                 (subject.role != 'admin' AND approver.role IN ('team_lead', 'admin'))
+             )
+             ORDER BY ua.approver_id, subject.last_name, subject.first_name, subject.id,
+                      i.start_date, i.item",
+        )
         .fetch_all(&self.pool)
         .await?)
     }

@@ -41,6 +41,11 @@ pub fn build_api_router(state: AppState) -> Router<AppState> {
                 .route("/auth/password", put(handlers::auth::change_password))
                 .route("/auth/preferences", put(handlers::auth::update_preferences))
                 .route(
+                    "/auth/notification-preferences",
+                    get(handlers::auth::notification_preferences)
+                        .put(handlers::auth::update_notification_preferences),
+                )
+                .route(
                     "/settings",
                     get(handlers::settings::admin_settings)
                         .put(handlers::settings::update_admin_settings),

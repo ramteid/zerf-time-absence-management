@@ -129,10 +129,85 @@ impl NotificationDb {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Record a deduplicated notification the user chose not to see in the
+    /// app. The row is hidden and read, and exists only so a reminder sent by
+    /// email alone is not repeated on the next run. Returns `true` when the
+    /// marker is new. No broadcast: nothing visible changed.
+    pub async fn insert_hidden_dedupe_marker(
+        &self,
+        user_id: i64,
+        kind: &str,
+        title: &str,
+        dedupe_key: &str,
+    ) -> AppResult<bool> {
+        let result = sqlx::query(
+            "INSERT INTO notifications(user_id,kind,title,body,dedupe_key,is_read,hidden) \
+             VALUES ($1,$2,$3,'',$4,TRUE,TRUE) \
+             ON CONFLICT (user_id, kind, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(kind)
+        .bind(title)
+        .bind(dedupe_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// The channels a user chose per notification type. Types without a row
+    /// are delivered on both channels and are not returned.
+    pub async fn list_preferences(&self, user_id: i64) -> AppResult<Vec<(String, bool, bool)>> {
+        Ok(sqlx::query_as::<_, (String, bool, bool)>(
+            "SELECT notification_type, in_app, email FROM user_notification_preferences \
+             WHERE user_id=$1",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The channels for one type, `None` when the user never changed them.
+    pub async fn find_preference(
+        &self,
+        user_id: i64,
+        notification_type: &str,
+    ) -> AppResult<Option<(bool, bool)>> {
+        Ok(sqlx::query_as::<_, (bool, bool)>(
+            "SELECT in_app, email FROM user_notification_preferences \
+             WHERE user_id=$1 AND notification_type=$2",
+        )
+        .bind(user_id)
+        .bind(notification_type)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn save_preference(
+        &self,
+        user_id: i64,
+        notification_type: &str,
+        in_app: bool,
+        email: bool,
+    ) -> AppResult<()> {
+        sqlx::query(
+            "INSERT INTO user_notification_preferences(user_id,notification_type,in_app,email) \
+             VALUES ($1,$2,$3,$4) \
+             ON CONFLICT (user_id, notification_type) \
+             DO UPDATE SET in_app=EXCLUDED.in_app, email=EXCLUDED.email",
+        )
+        .bind(user_id)
+        .bind(notification_type)
+        .bind(in_app)
+        .bind(email)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn list_for_user(&self, user_id: i64) -> AppResult<Vec<Notification>> {
         Ok(sqlx::query_as::<_, Notification>(
             "SELECT id, user_id, kind, title, body, reference_type, reference_id, is_read, \
-             pinned, created_at FROM notifications WHERE user_id=$1 \
+             pinned, created_at FROM notifications WHERE user_id=$1 AND NOT hidden \
              ORDER BY (pinned AND NOT is_read) DESC, created_at DESC LIMIT 100",
         )
         .bind(user_id)
@@ -195,7 +270,7 @@ impl NotificationDb {
 
     pub async fn count_unread(&self, user_id: i64) -> AppResult<i64> {
         Ok(sqlx::query_scalar(
-            "SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND is_read=FALSE",
+            "SELECT COUNT(*) FROM notifications             WHERE user_id=$1 AND is_read=FALSE AND NOT hidden",
         )
         .bind(user_id)
         .fetch_one(&self.pool)

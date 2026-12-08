@@ -57,6 +57,7 @@ Use this document if you are:
   - [Who gets notified](#who-gets-notified)
   - [Important: non-crediting entries trigger reminders too](#important-non-crediting-entries-trigger-reminders-too)
   - [Monthly submission reminder](#monthly-submission-reminder)
+  - [Choosing your notifications](#choosing-your-notifications)
   - [Weekly approval reminder](#weekly-approval-reminder)
   - [Reminder toggles (admin)](#reminder-toggles-admin)
   - [System error notifications (admin)](#system-error-notifications-admin)
@@ -975,10 +976,26 @@ The reminder is sent directly to the affected user, not to their approvers. Dupl
 - Days with only draft or unresolved rejected entries count as incomplete.
 - Non-crediting entries fully participate: a day covered only by an unsubmitted non-crediting entry keeps the week incomplete.
 
+### Choosing your notifications
+
+Under **Account → Notifications** you choose which notifications you receive.
+The table lists one row per notification type, with a checkbox for the app and
+one for email. You only see the types that fit your role: everybody who records
+time sees decisions on their own absences, weeks and edit requests, plus the
+submission reminders. Team leads and admins also see the requests and reminders
+about their team, for example automatically approved absences. Admins also see
+the notice about a held-back payroll report.
+
+Everything is switched on until you change it. A change is saved right away.
+Emails about your account and password, and technical error alerts, cannot be
+switched off here.
+
 ### Weekly approval reminder
 
 Zerf can send a weekly reminder to approvers when submitted items are waiting
-for review.
+for review. The reminder lists every open item, grouped by person: a submitted
+week, an absence request, a cancellation request or an edit request, each with
+the week or the dates it covers. Comments are not included.
 
 - Reminder day/time follows the configured app timezone.
 - Recipients are explicit active assignees only.
@@ -1013,8 +1030,9 @@ When a technical failure occurs — such as a database backup failure, a Nextclo
 
 ### Notification timestamp display
 
-Notification and email timestamps shown to users are rendered in the configured
-app timezone so users see consistent local business time.
+Dates shown to users are rendered in the configured app timezone so users see
+consistent local business time. Emails end with the link to the application
+(when a public URL is configured); they carry no creation timestamp.
 
 ## Important edge case: sick leave with existing time entries
 

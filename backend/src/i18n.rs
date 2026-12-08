@@ -16,6 +16,14 @@ use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
 const DEFAULT_LANGUAGE_CODE: &str = "en";
+
+/// The notification events rendered from the `{event}_title` / `{event}_body`
+/// templates; each must belong to a configurable notification type.
+#[cfg(test)]
+pub fn notification_events() -> &'static [&'static str] {
+    NOTIFICATION_EVENTS
+}
+
 const NOTIFICATION_EVENTS: &[&str] = &[
     "reopen_request_created",
     "reopen_approved",
@@ -154,13 +162,17 @@ static LANGUAGES: &[LangDef] = &[
             ("submission_reminder_body", "You still have weeks that are not submitted.\n\nWeeks: {weeks}"),
             ("submission_reminder_email_body", "Hello,\n\nThe following weeks have not been submitted:\n\n{weeks}\n\nPlease open the application and submit them."),
             ("approval_reminder_title", "Pending approvals"),
-            ("approval_reminder_body", "You have pending requests awaiting your approval.\n\nOpen items: {count}"),
-            ("approval_reminder_email_body", "Hello,\n\nYou have requests waiting for your review.\n\nPending requests: {count}\n\nPlease open the application to review them."),
+            ("approval_reminder_body", "These requests are waiting for your review:\n\n{items}"),
+            ("approval_reminder_email_body", "Hello,\n\nthese requests are waiting for your review:\n\n{items}"),
+            ("approval_item_week", "Week {week}"),
+            ("approval_item_reopen", "Edit request for week {week}"),
+            ("approval_item_absence", "{kind}: {period}"),
+            ("approval_item_cancellation", "Cancellation of {kind}: {period}"),
+            ("approval_item_period", "{start_date} to {end_date}"),
             // Transactional account emails
             ("email_default_organization_name", "Application"),
             ("email_login_url_line", "\nSign-in URL: {app_url}\n"),
-            ("email_footer_with_url", "{body}\n\n{timestamp}\n\n{app_url}"),
-            ("email_footer_without_url", "{body}\n\n{timestamp}"),
+            ("email_footer_with_url", "{body}\n\n{app_url}"),
             ("email_no_reply_notice", "{body}\n\nPlease do not reply! This email was sent automatically by the system."),
             ("password_reset_subject", "Reset your password"),
             ("password_reset_body", "Hello,\n\nWe received a request to reset your password.\n\nReset link (valid for 1 hour):\n{reset_link}\n\nIf you did not request this, you can ignore this email."),
@@ -361,13 +373,17 @@ static LANGUAGES: &[LangDef] = &[
             ("submission_reminder_body", "Sie haben noch nicht eingereichte Wochen.\n\nWochen: {weeks}"),
             ("submission_reminder_email_body", "Hallo,\n\ndie folgenden Wochen wurden noch nicht eingereicht:\n\n{weeks}\n\nBitte \u{00f6}ffnen Sie die Anwendung und reichen Sie sie ein."),
             ("approval_reminder_title", "Offene Genehmigungen"),
-            ("approval_reminder_body", "Es gibt offene Anfragen, die Ihre Genehmigung erfordern.\n\nOffene Vorg\u{00e4}nge: {count}"),
-            ("approval_reminder_email_body", "Hallo,\n\nAnfragen warten auf Ihre Pr\u{00fc}fung.\n\nOffene Anfragen: {count}\n\nBitte \u{00f6}ffnen Sie die Anwendung und pr\u{00fc}fen Sie sie."),
+            ("approval_reminder_body", "Diese Anfragen warten auf Ihre Pr\u{00fc}fung:\n\n{items}"),
+            ("approval_reminder_email_body", "Hallo,\n\ndiese Anfragen warten auf Ihre Pr\u{00fc}fung:\n\n{items}"),
+            ("approval_item_week", "Woche {week}"),
+            ("approval_item_reopen", "Bearbeitungsanfrage f\u{00fc}r Woche {week}"),
+            ("approval_item_absence", "{kind}: {period}"),
+            ("approval_item_cancellation", "Stornierung {kind}: {period}"),
+            ("approval_item_period", "{start_date} bis {end_date}"),
             // Transaktionale Konto-E-Mails
             ("email_default_organization_name", "Anwendung"),
             ("email_login_url_line", "\nAnmelde-URL: {app_url}\n"),
-            ("email_footer_with_url", "{body}\n\n{timestamp}\n\n{app_url}"),
-            ("email_footer_without_url", "{body}\n\n{timestamp}"),
+            ("email_footer_with_url", "{body}\n\n{app_url}"),
             ("email_no_reply_notice", "{body}\n\nBitte nicht antworten! Diese E-Mail wurde automatisch vom System versendet."),
             ("password_reset_subject", "Ihr Passwort zur\u{00fc}cksetzen"),
             ("password_reset_body", "Hallo,\n\nwir haben eine Anfrage zum Zur\u{00fc}cksetzen Ihres Passworts erhalten.\n\nLink zum Zur\u{00fc}cksetzen (1 Stunde g\u{00fc}ltig):\n{reset_link}\n\nFalls Sie diese Anfrage nicht gestellt haben, k\u{00f6}nnen Sie diese E-Mail ignorieren."),
@@ -787,20 +803,11 @@ pub fn email_organization_name(language: &Language, organization_name: &str) -> 
     }
 }
 
-/// Append the shared timestamp and optional application URL to a notification
+/// Append the application URL, when one is configured, to a notification
 /// email using the centrally defined email layout.
-pub fn email_with_footer(
-    language: &Language,
-    body: &str,
-    timestamp: &str,
-    public_url: Option<&str>,
-) -> String {
-    let base_params = [
-        ("body", body.to_string()),
-        ("timestamp", timestamp.to_string()),
-    ];
+pub fn email_with_footer(language: &Language, body: &str, public_url: Option<&str>) -> String {
     let Some(app_url) = public_url.map(str::trim).filter(|url| !url.is_empty()) else {
-        return required_translation(language, "email_footer_without_url", &base_params);
+        return body.to_string();
     };
 
     required_translation(
@@ -808,7 +815,6 @@ pub fn email_with_footer(
         "email_footer_with_url",
         &[
             ("body", body.to_string()),
-            ("timestamp", timestamp.to_string()),
             ("app_url", app_url.trim_end_matches('/').to_string()),
         ],
     )
@@ -1072,6 +1078,7 @@ mod tests {
                 ("month", "Example Month 2030".to_string()),
                 ("deadline", "04/09/2030".to_string()),
                 ("names", "Example User, Another User".to_string()),
+                ("items", "Example User\n- Example item".to_string()),
                 ("comment_line", "\nComment: Example comment".to_string()),
             ];
             for event in NOTIFICATION_EVENTS {
@@ -1255,17 +1262,12 @@ mod tests {
     fn email_footer_uses_the_shared_layout_and_normalizes_the_url() {
         let language = Language::from_setting("en");
         assert_eq!(
-            email_with_footer(
-                &language,
-                "Message body",
-                "04/27/2026 09:00",
-                Some("https://zerf.example/"),
-            ),
-            "Message body\n\n04/27/2026 09:00\n\nhttps://zerf.example"
+            email_with_footer(&language, "Message body", Some("https://zerf.example/")),
+            "Message body\n\nhttps://zerf.example"
         );
         assert_eq!(
-            email_with_footer(&language, "Message body", "04/27/2026 09:00", None),
-            "Message body\n\n04/27/2026 09:00"
+            email_with_footer(&language, "Message body", None),
+            "Message body"
         );
     }
 

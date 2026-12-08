@@ -7,7 +7,6 @@
 use crate::error::{AppError, AppResult};
 use crate::i18n::Language;
 use crate::AppState;
-use jiff::Timestamp;
 
 // Re-export canonical types from the repository layer so callers only need
 // to import from this module.
@@ -140,14 +139,40 @@ impl<'a> Outgoing<'a> {
 /// whether anything was actually sent. The email sidecar is sent only when a
 /// new row was created (or the channel is `EmailOnly`).
 pub async fn deliver(state: &AppState, msg: &Outgoing<'_>) -> bool {
-    // In-app write (skipped for EmailOnly, which never stores a row).
-    let created = if msg.channels == Channels::EmailOnly {
-        true
-    } else {
+    // The recipient's own choice narrows the channels the caller asked for;
+    // it never adds one the caller left out.
+    let (wants_in_app, wants_email) =
+        crate::services::notification_preferences::channels_for(state, msg.user_id, msg.kind).await;
+    let in_app = msg.channels != Channels::EmailOnly && wants_in_app;
+    let email = msg.channels != Channels::InAppOnly && wants_email;
+
+    let created = if in_app {
         write_in_app(state, msg).await
+    } else if !email {
+        false
+    } else if let Some(key) = msg
+        .dedupe_key
+        .filter(|_| msg.channels != Channels::EmailOnly)
+    {
+        // Email only for a deduplicated message: a hidden marker row keeps the
+        // email from going out again on the next reminder run.
+        match state
+            .db
+            .notifications
+            .insert_hidden_dedupe_marker(msg.user_id, msg.kind, msg.title, key)
+            .await
+        {
+            Ok(created) => created,
+            Err(e) => {
+                tracing::error!(target: "zerf::notifications", "dedupe marker failed for user {}: {e}", msg.user_id);
+                false
+            }
+        }
+    } else {
+        true
     };
 
-    if msg.channels != Channels::InAppOnly && created {
+    if email && created {
         send_notification_email(state, msg).await;
     }
 
@@ -243,21 +268,7 @@ async fn send_notification_email(state: &AppState, msg: &Outgoing<'_>) {
         let reply_to = load_reply_to(state, msg.reply_to_user_id).await;
         let smtp_configured = state.db.settings.load_smtp_config().await.is_some();
         let email_body = if msg.append_email_footer {
-            let timezone = crate::services::settings::load_setting(
-                &state.pool,
-                crate::services::settings::TIMEZONE_KEY,
-                crate::services::settings::DEFAULT_TIMEZONE,
-            )
-            .await
-            .unwrap_or_else(|_| crate::services::settings::DEFAULT_TIMEZONE.to_string());
-            let timestamp =
-                crate::i18n::format_datetime_in_timezone(language, Timestamp::now(), &timezone);
-            crate::i18n::email_with_footer(
-                language,
-                body,
-                &timestamp,
-                state.cfg.public_url.as_deref(),
-            )
+            crate::i18n::email_with_footer(language, body, state.cfg.public_url.as_deref())
         } else {
             body.to_string()
         };

@@ -932,6 +932,7 @@ The admin's SMTP test sends no message and needs none.
 | `user_leave_accounts` | Per-user base entitlement for each leave-account absence category |
 | `user_leave_account_year_overrides` | Per-user leave-account entitlement overrides by year |
 | `user_work_weekdays` | Dated history of which weekdays a contract places work on |
+| `user_notification_preferences` | Per-user in-app/email choice per notification type (migration 058); no row means both on. `services::notification_preferences` maps kinds to types and `notifications::deliver` applies it |
 | `user_weekly_hours` | Dated history of weekly contract hours (migration 055); no rows means `users.weekly_hours` for all time |
 
 Notable constraints: non-admin users must have an approver; users cannot approve themselves; vacation range <= 1 year; time entry end_time >= start_time; at most one `opening_balance` row and at most one reversal per row in `flextime_adjustments`.

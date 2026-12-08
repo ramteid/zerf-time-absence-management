@@ -1041,6 +1041,22 @@ const TRANSLATIONS = {
     Appearance: "Erscheinungsbild",
     "Dark mode": "Dunkler Modus",
     "Use dark colour scheme": "Dunkles Farbschema verwenden",
+    "Choose which notifications you receive in the app and by email.":
+      "Legen Sie fest, welche Benachrichtigungen Sie in der App und per E-Mail erhalten.",
+    "Notification type": "Benachrichtigungsart",
+    App: "App",
+    "Decisions on my absences": "Entscheidungen zu meinen Abwesenheiten",
+    "Decisions on my weeks": "Entscheidungen zu meinen Wochen",
+    "Decisions on my edit requests":
+      "Entscheidungen zu meinen Bearbeitungsanfragen",
+    "Submission reminders": "Erinnerungen ans Einreichen",
+    "Absence requests from my team": "Abwesenheitsanträge aus meinem Team",
+    "Auto-approved absences of my team":
+      "Automatisch genehmigte Abwesenheiten in meinem Team",
+    "Weeks submitted by my team": "Eingereichte Wochen aus meinem Team",
+    "Edit requests from my team": "Bearbeitungsanfragen aus meinem Team",
+    "Approval reminders": "Erinnerungen an offene Genehmigungen",
+    "Payroll report held back": "Zurückgehaltene Lohnmeldung",
     Enabled: "Aktiviert",
     Disabled: "Deaktiviert",
     // Reopen-week feature

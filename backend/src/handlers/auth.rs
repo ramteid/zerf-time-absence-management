@@ -350,6 +350,25 @@ pub async fn update_preferences(
     Ok(Json(serde_json::json!({"ok": true})))
 }
 
+pub async fn notification_preferences(
+    State(app_state): State<AppState>,
+    user: User,
+) -> AppResult<Json<Vec<crate::services::notification_preferences::NotificationPreference>>> {
+    Ok(Json(
+        crate::services::notification_preferences::list(&app_state, &user).await?,
+    ))
+}
+
+pub async fn update_notification_preferences(
+    State(app_state): State<AppState>,
+    user: User,
+    Json(body): Json<Vec<crate::services::notification_preferences::NotificationPreference>>,
+) -> AppResult<Json<Vec<crate::services::notification_preferences::NotificationPreference>>> {
+    Ok(Json(
+        crate::services::notification_preferences::update(&app_state, &user, &body).await?,
+    ))
+}
+
 pub async fn change_password(
     State(app_state): State<AppState>,
     user: User,

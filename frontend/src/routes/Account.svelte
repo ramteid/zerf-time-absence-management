@@ -31,6 +31,21 @@
     error = "";
   let savingTheme = false;
   let appInfo = { version: "unknown", git_commit: "unknown" };
+  // Rows of the notification table, one per type the user's role can receive.
+  let notificationPreferences = [];
+  let savingNotifications = false;
+  const NOTIFICATION_TYPE_LABELS = {
+    my_absences: "Decisions on my absences",
+    my_weeks: "Decisions on my weeks",
+    my_reopen_requests: "Decisions on my edit requests",
+    submission_reminders: "Submission reminders",
+    team_absence_requests: "Absence requests from my team",
+    team_auto_approved_absences: "Auto-approved absences of my team",
+    team_submitted_weeks: "Weeks submitted by my team",
+    team_reopen_requests: "Edit requests from my team",
+    approval_reminders: "Approval reminders",
+    payroll_report_blocked: "Payroll report held back",
+  };
   $: isAssistantCurrentUser = isAssistantUser($currentUser);
   $: shortCommit = appInfo.git_commit.slice(0, 7);
 
@@ -42,7 +57,38 @@
       // Build details are supplementary; the account page remains usable when
       // the deployment does not expose them.
     }
+    // A temporary password blocks every other endpoint until it is changed.
+    if (!$currentUser.must_change_password) await loadNotificationPreferences();
   });
+
+  async function loadNotificationPreferences() {
+    try {
+      const rows = await api("/auth/notification-preferences");
+      notificationPreferences = Array.isArray(rows) ? rows : [];
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    }
+  }
+
+  async function setNotificationChannel(type, channel, enabled) {
+    if (savingNotifications) return;
+    savingNotifications = true;
+    const changed = notificationPreferences.map((row) =>
+      row.type === type ? { ...row, [channel]: enabled } : row,
+    );
+    try {
+      notificationPreferences = await api("/auth/notification-preferences", {
+        method: "PUT",
+        body: changed.filter((row) => row.type === type),
+      });
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+      // Re-render the unchanged rows so the checkbox reverts.
+      notificationPreferences = [...notificationPreferences];
+    } finally {
+      savingNotifications = false;
+    }
+  }
 
   async function toggleDarkMode() {
     if (savingTheme) return;
@@ -260,6 +306,56 @@
     </div>
   </div>
 
+  {#if notificationPreferences.length > 0}
+    <div class="zf-card zf-card-section">
+      <div class="field-card-title">{$t("Notifications")}</div>
+      <div class="field-toggle-row-hint mb-12">
+        {$t("Choose which notifications you receive in the app and by email.")}
+      </div>
+      <table class="zf-table notification-table">
+        <thead>
+          <tr>
+            <th>{$t("Notification type")}</th>
+            <th class="channel-col">{$t("App")}</th>
+            <th class="channel-col">{$t("Email")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each notificationPreferences as row (row.type)}
+            {@const label = $t(NOTIFICATION_TYPE_LABELS[row.type] || row.type)}
+            <tr>
+              <td>{label}</td>
+              <td class="channel-col">
+                <input
+                  type="checkbox"
+                  checked={row.in_app}
+                  disabled={savingNotifications}
+                  aria-label="{label}: {$t('App')}"
+                  on:change={(e) =>
+                    setNotificationChannel(
+                      row.type,
+                      "in_app",
+                      e.target.checked,
+                    )}
+                />
+              </td>
+              <td class="channel-col">
+                <input
+                  type="checkbox"
+                  checked={row.email}
+                  disabled={savingNotifications}
+                  aria-label="{label}: {$t('Email')}"
+                  on:change={(e) =>
+                    setNotificationChannel(row.type, "email", e.target.checked)}
+                />
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  {/if}
+
   <section class="about" aria-label="About">
     <span>ZERF {appInfo.version} ({shortCommit})</span>
     <a
@@ -294,6 +390,15 @@
   .form-actions {
     display: flex;
     justify-content: flex-end;
+  }
+
+  .notification-table {
+    width: 100%;
+  }
+
+  .notification-table .channel-col {
+    width: 4.5rem;
+    text-align: center;
   }
 
   .about {

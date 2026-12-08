@@ -1,7 +1,6 @@
 //! Background task: every Monday at 07:00 local time, notify approvers who have
 //! any pending approval requests (submitted weeks, absences, reopen requests).
 
-use crate::db::DatabasePool;
 use crate::services::settings::{
     app_today, load_setting, APPROVAL_REMINDERS_ENABLED_KEY, DEFAULT_TIMEZONE, TIMEZONE_KEY,
 };
@@ -28,18 +27,6 @@ fn approval_reminder_is_due_now(now: &ZonedDateTime) -> bool {
     now.weekday().to_monday_zero_offset() == 0 && now.hour() >= 7
 }
 
-/// Rows returned by the pending-approvals query: (approver_id, total_pending_count)
-type PendingApproverRow = (i64, i64);
-
-/// Query all active approvers who currently have at least one pending item.
-/// Uses explicit approver assignments only.
-async fn find_approvers_with_pending(pool: &DatabasePool) -> Vec<PendingApproverRow> {
-    crate::repository::UserDb::new(pool.clone())
-        .pending_approvers_for_reminders()
-        .await
-        .unwrap_or_default()
-}
-
 /// Run one check pass: notify every approver who has pending items.
 pub async fn run_check(state: &crate::AppState) {
     let pool = &state.pool;
@@ -62,29 +49,30 @@ pub async fn run_check(state: &crate::AppState) {
 
     let today_local = app_today(pool).await;
 
-    let approvers = find_approvers_with_pending(pool).await;
-    if approvers.is_empty() {
+    let items = match state.db.users.pending_items_for_reminders().await {
+        Ok(items) => items,
+        Err(e) => {
+            tracing::error!(target:"zerf::approval_reminders", "pending items query failed: {e}");
+            return;
+        }
+    };
+    if items.is_empty() {
         tracing::debug!(target:"zerf::approval_reminders", "No pending approvals found, skipping");
         return;
     }
 
-    for (approver_id, pending_count) in approvers {
-        let count_str = pending_count.to_string();
-        let text = crate::i18n::notification_event_text(
-            &language,
-            "approval_reminder",
-            &[("count", count_str.clone())],
-        );
-        let email_body = crate::i18n::notification_email_body(
-            &language,
-            "approval_reminder",
-            &[("count", count_str)],
-        );
+    // The rows come ordered by approver, so each approver's items are one run.
+    for approver_items in items.chunk_by(|a, b| a.approver_id == b.approver_id) {
+        let approver_id = approver_items[0].approver_id;
+        let params = [("items", pending_items_text(&language, approver_items))];
+        let text = crate::i18n::notification_event_text(&language, "approval_reminder", &params);
+        let email_body =
+            crate::i18n::notification_email_body(&language, "approval_reminder", &params);
 
         // Idempotent per approver per local day. The uniqueness index is
         // (user_id, kind, dedupe_key), so the recipient is already part of the
-        // key — and the count must stay out of it, or every approval during the
-        // day would mint a new key and re-send the reminder.
+        // key — and the item list must stay out of it, or every approval during
+        // the day would mint a new key and re-send the reminder.
         let dedupe_key = format!("approval_reminder:{}", today_local);
         crate::services::notifications::deliver(
             state,
@@ -100,6 +88,56 @@ pub async fn run_check(state: &crate::AppState) {
         )
         .await;
     }
+}
+
+/// The open items of one approver, grouped by person: the name on its own
+/// line, then one line per item saying what it is and when. Comments stay out.
+fn pending_items_text(
+    language: &crate::i18n::Language,
+    items: &[crate::repository::users::PendingApprovalItemRow],
+) -> String {
+    use crate::i18n::{absence_kind_label, format_date, format_week_label, translate};
+    let mut blocks = Vec::new();
+    for person in items.chunk_by(|a, b| a.user_id == b.user_id) {
+        let mut lines = vec![format!("{} {}", person[0].first_name, person[0].last_name)];
+        for item in person {
+            let period = if item.start_date == item.end_date {
+                format_date(language, item.start_date)
+            } else {
+                translate(
+                    language,
+                    "approval_item_period",
+                    &[
+                        ("start_date", format_date(language, item.start_date)),
+                        ("end_date", format_date(language, item.end_date)),
+                    ],
+                )
+            };
+            let kind = absence_kind_label(
+                language,
+                item.kind_slug.as_deref().unwrap_or_default(),
+                item.kind_name.as_deref().unwrap_or_default(),
+            );
+            let week = format_week_label(language, item.start_date);
+            let line = match item.item.as_str() {
+                "week" => translate(language, "approval_item_week", &[("week", week)]),
+                "reopen" => translate(language, "approval_item_reopen", &[("week", week)]),
+                "cancellation" => translate(
+                    language,
+                    "approval_item_cancellation",
+                    &[("kind", kind), ("period", period)],
+                ),
+                _ => translate(
+                    language,
+                    "approval_item_absence",
+                    &[("kind", kind), ("period", period)],
+                ),
+            };
+            lines.push(format!("- {line}"));
+        }
+        blocks.push(lines.join("\n"));
+    }
+    blocks.join("\n\n")
 }
 
 /// Days between the month-boundary reminders: the 1st, the 4th, the 7th and so
@@ -245,6 +283,36 @@ pub async fn run_loop(state: crate::AppState) {
 mod tests {
     use super::*;
     use crate::time_calc::berlin_at;
+
+    #[test]
+    fn reminder_lists_items_grouped_by_person_without_comments() {
+        use crate::repository::users::PendingApprovalItemRow;
+        let row =
+            |user_id: i64, first: &str, item: &str, start: (i16, i8, i8), end: (i16, i8, i8)| {
+                PendingApprovalItemRow {
+                    approver_id: 1,
+                    user_id,
+                    first_name: first.into(),
+                    last_name: "Muster".into(),
+                    item: item.into(),
+                    kind_slug: Some("vacation".into()),
+                    kind_name: Some("Vacation".into()),
+                    start_date: jiff::civil::date(start.0, start.1, start.2),
+                    end_date: jiff::civil::date(end.0, end.1, end.2),
+                }
+            };
+        let items = [
+            row(2, "Anna", "week", (2030, 1, 7), (2030, 1, 13)),
+            row(2, "Anna", "absence", (2030, 1, 14), (2030, 1, 14)),
+            row(3, "Ben", "cancellation", (2030, 2, 4), (2030, 2, 8)),
+        ];
+        let text = pending_items_text(&crate::i18n::Language::from_setting("de"), &items);
+        assert_eq!(
+            text,
+            "Anna Muster\n- Woche KW 2 (07.01.2030 bis 13.01.2030)\n- Urlaub: 14.01.2030\n\n\
+             Ben Muster\n- Stornierung Urlaub: 04.02.2030 bis 08.02.2030"
+        );
+    }
 
     /// Approvers are asked on the same rhythm as the people who hand things in:
     /// every third day from the 1st, from 08:00, on whatever weekday that is.

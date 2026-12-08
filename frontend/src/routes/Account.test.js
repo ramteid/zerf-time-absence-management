@@ -244,6 +244,41 @@ describe("Account", () => {
     expect(target.textContent).toContain("Dark mode");
   });
 
+  it("lists the offered notification types and saves a changed channel", async () => {
+    apiMock.mockImplementation((path, options) => {
+      if (
+        path === "/auth/notification-preferences" &&
+        options?.method === "PUT"
+      ) {
+        return Promise.resolve([
+          { type: "my_absences", in_app: true, email: false },
+        ]);
+      }
+      if (path === "/auth/notification-preferences") {
+        return Promise.resolve([
+          { type: "my_absences", in_app: true, email: true },
+        ]);
+      }
+      return Promise.resolve({});
+    });
+    component = mount(Account, { target });
+    await settle();
+
+    expect(target.textContent).toContain("Decisions on my absences");
+    const emailBox = target.querySelector(
+      'input[aria-label="Decisions on my absences: Email"]',
+    );
+    expect(emailBox.checked).toBe(true);
+    emailBox.click();
+    await settle();
+
+    expect(apiMock).toHaveBeenCalledWith("/auth/notification-preferences", {
+      method: "PUT",
+      body: [{ type: "my_absences", in_app: true, email: false }],
+    });
+    expect(emailBox.checked).toBe(false);
+  });
+
   it("names the weekdays this contract works, rather than counting them", async () => {
     // A bare "4" does not tell somebody which four days carry target hours,
     // cost a leave day when taken off, or turn booked time into overtime.
