@@ -76,10 +76,13 @@ describe("Account", () => {
   });
 
   it("shows build information and links to the GitHub repository", async () => {
-    apiMock.mockResolvedValueOnce({
-      version: "1.2.3",
-      git_commit: "abc1234def56",
-    });
+    apiMock.mockImplementation((path) =>
+      Promise.resolve(
+        path === "/app-info"
+          ? { version: "1.2.3", git_commit: "abc1234def56" }
+          : [],
+      ),
+    );
     component = mount(Account, { target });
     await settle();
 
@@ -277,6 +280,33 @@ describe("Account", () => {
       body: [{ type: "my_absences", in_app: true, email: false }],
     });
     expect(emailBox.checked).toBe(false);
+  });
+
+  it("puts a checkbox back when saving the choice fails", async () => {
+    apiMock.mockImplementation((path, options) => {
+      if (
+        path === "/auth/notification-preferences" &&
+        options?.method === "PUT"
+      ) {
+        return Promise.reject({ message: "Error" });
+      }
+      if (path === "/auth/notification-preferences") {
+        return Promise.resolve([
+          { type: "my_weeks", in_app: true, email: true },
+        ]);
+      }
+      return Promise.resolve({});
+    });
+    component = mount(Account, { target });
+    await settle();
+
+    const appBox = target.querySelector(
+      'input[aria-label="Decisions on my weeks: App"]',
+    );
+    appBox.click();
+    await settle();
+
+    expect(appBox.checked).toBe(true);
   });
 
   it("names the weekdays this contract works, rather than counting them", async () => {

@@ -57,9 +57,19 @@
       // Build details are supplementary; the account page remains usable when
       // the deployment does not expose them.
     }
-    // A temporary password blocks every other endpoint until it is changed.
-    if (!$currentUser.must_change_password) await loadNotificationPreferences();
   });
+
+  // A temporary password blocks every other endpoint until it is changed, so
+  // the table loads once that is done — also when it happens on this page.
+  let notificationPreferencesRequested = false;
+  $: if (
+    !$currentUser.must_change_password &&
+    !notificationPreferencesRequested
+  ) {
+    // eslint-disable-next-line no-useless-assignment
+    notificationPreferencesRequested = true;
+    loadNotificationPreferences();
+  }
 
   async function loadNotificationPreferences() {
     try {
@@ -70,21 +80,24 @@
     }
   }
 
-  async function setNotificationChannel(type, channel, enabled) {
-    if (savingNotifications) return;
+  async function setNotificationChannel(type, channel, checkbox) {
+    const enabled = checkbox.checked;
+    if (savingNotifications) {
+      checkbox.checked = !enabled;
+      return;
+    }
     savingNotifications = true;
-    const changed = notificationPreferences.map((row) =>
-      row.type === type ? { ...row, [channel]: enabled } : row,
-    );
+    const changedRow = notificationPreferences.find((row) => row.type === type);
     try {
       notificationPreferences = await api("/auth/notification-preferences", {
         method: "PUT",
-        body: changed.filter((row) => row.type === type),
+        body: [{ ...changedRow, [channel]: enabled }],
       });
     } catch (e) {
       toast($t(e?.message || "Error"), "error");
-      // Re-render the unchanged rows so the checkbox reverts.
-      notificationPreferences = [...notificationPreferences];
+      // The stored value did not change, so Svelte would leave the box as
+      // clicked; put it back by hand.
+      checkbox.checked = !enabled;
     } finally {
       savingNotifications = false;
     }
@@ -332,11 +345,7 @@
                   disabled={savingNotifications}
                   aria-label="{label}: {$t('App')}"
                   on:change={(e) =>
-                    setNotificationChannel(
-                      row.type,
-                      "in_app",
-                      e.target.checked,
-                    )}
+                    setNotificationChannel(row.type, "in_app", e.target)}
                 />
               </td>
               <td class="channel-col">
@@ -346,7 +355,7 @@
                   disabled={savingNotifications}
                   aria-label="{label}: {$t('Email')}"
                   on:change={(e) =>
-                    setNotificationChannel(row.type, "email", e.target.checked)}
+                    setNotificationChannel(row.type, "email", e.target)}
                 />
               </td>
             </tr>

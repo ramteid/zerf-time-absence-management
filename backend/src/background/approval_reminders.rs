@@ -113,24 +113,26 @@ fn pending_items_text(
                     ],
                 )
             };
-            let kind = absence_kind_label(
-                language,
-                item.kind_slug.as_deref().unwrap_or_default(),
-                item.kind_name.as_deref().unwrap_or_default(),
-            );
-            let week = format_week_label(language, item.start_date);
+            let kind = || {
+                absence_kind_label(
+                    language,
+                    item.kind_slug.as_deref().unwrap_or_default(),
+                    item.kind_name.as_deref().unwrap_or_default(),
+                )
+            };
+            let week = || format_week_label(language, item.start_date);
             let line = match item.item.as_str() {
-                "week" => translate(language, "approval_item_week", &[("week", week)]),
-                "reopen" => translate(language, "approval_item_reopen", &[("week", week)]),
+                "week" => translate(language, "approval_item_week", &[("week", week())]),
+                "reopen" => translate(language, "approval_item_reopen", &[("week", week())]),
                 "cancellation" => translate(
                     language,
                     "approval_item_cancellation",
-                    &[("kind", kind), ("period", period)],
+                    &[("kind", kind()), ("period", period)],
                 ),
                 _ => translate(
                     language,
                     "approval_item_absence",
-                    &[("kind", kind), ("period", period)],
+                    &[("kind", kind()), ("period", period)],
                 ),
             };
             lines.push(format!("- {line}"));
@@ -309,8 +311,8 @@ mod tests {
         let text = pending_items_text(&crate::i18n::Language::from_setting("de"), &items);
         assert_eq!(
             text,
-            "Anna Muster\n- Woche KW 2 (07.01.2030 bis 13.01.2030)\n- Urlaub: 14.01.2030\n\n\
-             Ben Muster\n- Stornierung Urlaub: 04.02.2030 bis 08.02.2030"
+            "Anna Muster\n- Eingereichte Woche: KW 2 (07.01.2030 bis 13.01.2030)\n- Urlaub: 14.01.2030\n\n\
+             Ben Muster\n- Stornierungsanfrage, Urlaub: 04.02.2030 bis 08.02.2030"
         );
     }
 

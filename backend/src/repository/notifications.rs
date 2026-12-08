@@ -270,7 +270,7 @@ impl NotificationDb {
 
     pub async fn count_unread(&self, user_id: i64) -> AppResult<i64> {
         Ok(sqlx::query_scalar(
-            "SELECT COUNT(*) FROM notifications             WHERE user_id=$1 AND is_read=FALSE AND NOT hidden",
+            "SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND is_read=FALSE AND NOT hidden",
         )
         .bind(user_id)
         .fetch_one(&self.pool)
