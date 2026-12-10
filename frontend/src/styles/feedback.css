@@ -76,7 +76,18 @@
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  /* Never wider than the screen: without this limit one long word (an
+     organisation name) widens the block past the viewport edge on both sides. */
+  max-width: 100%;
   text-align: center;
+}
+
+/* Long titles and names wrap, also in the middle of a word if they must, and
+   the lines are balanced so a wrapped name does not leave one word alone. */
+.login-brand > * {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .login-logo {
@@ -104,6 +115,11 @@
   max-width: 400px;
   padding: 32px;
   box-shadow: var(--shadow-md);
+}
+
+/* Buttons in the card may wrap onto two lines when the text is enlarged. */
+.login-card .zf-btn {
+  white-space: normal;
 }
 
 .login-card .zf-form-intro {
