@@ -2,7 +2,6 @@
   import { onMount, onDestroy } from "svelte";
   import { api } from "../api.js";
   import { t } from "../i18n.js";
-  import Icon from "../Icons.svelte";
 
   // On mobile, the virtual keyboard shrinks the visual viewport but not the layout
   // viewport. By removing the fixed height and overflow lock from the root elements,
@@ -91,15 +90,12 @@
 </script>
 
 <div class="login-wrap">
+  <header class="login-brand">
+    <img class="login-logo" src="/favicon.svg" alt="" width="64" height="64" />
+    <h1 class="auth-title">ZERF {$t("Time tracking")}</h1>
+  </header>
+
   <div class="zf-card login-card">
-    <div class="login-logo">
-      <div class="login-logo-icon">
-        <Icon name="Clock" size={18} />
-      </div>
-      <h1 class="auth-title">
-        ZERF {$t("Time tracking")}
-      </h1>
-    </div>
     <p class="zf-form-intro">
       {$t("Create the initial administrator account to get started.")}
     </p>

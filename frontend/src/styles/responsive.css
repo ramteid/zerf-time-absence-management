@@ -299,13 +299,14 @@
 
   /* Login: top-align so the card can be scrolled into view when the keyboard is open */
   .login-wrap {
-    align-items: flex-start;
+    justify-content: flex-start;
     min-height: auto;
+    gap: 20px;
+    padding-top: max(32px, 8svh);
   }
 
   /* Login card */
   .login-card {
-    width: min(380px, calc(100vw - 32px));
     padding: 24px 20px;
   }
 

@@ -3,7 +3,6 @@
   import { api, csrfToken } from "../api.js";
   import { settings } from "../stores.js";
   import { t } from "../i18n.js";
-  import Icon from "../Icons.svelte";
 
   // On mobile, the virtual keyboard shrinks the visual viewport but not the layout
   // viewport. By removing the fixed height and overflow lock from the root elements,
@@ -148,23 +147,16 @@
 </script>
 
 <div class="login-wrap">
-  <div class="zf-card login-card">
-    <div class="login-logo">
-      <div class="login-logo-icon">
-        <Icon name="Clock" size={18} />
-      </div>
-      <div>
-        <h1 class="auth-title">
-          {$t("Time tracking")}
-        </h1>
-        {#if $settings?.organization_name}
-          <div class="field-hint">
-            {$settings.organization_name}
-          </div>
-        {/if}
-      </div>
-    </div>
+  <!-- Brand block above the card: the same clock mark as the browser tab. -->
+  <header class="login-brand">
+    <img class="login-logo" src="/favicon.svg" alt="" width="64" height="64" />
+    <h1 class="auth-title">{$t("Time tracking")}</h1>
+    {#if $settings?.organization_name}
+      <p class="login-org">{$settings.organization_name}</p>
+    {/if}
+  </header>
 
+  <div class="zf-card login-card">
     {#if view === "login"}
       <p class="zf-form-intro">
         {$t("Sign in to your time-tracking workspace.")}
@@ -343,12 +335,6 @@
 </div>
 
 <style>
-  .field-hint {
-    font-size: 0.8125rem;
-    color: var(--text-tertiary);
-    margin-top: 2px;
-  }
-
   /* Confirmation that the reset e-mail was sent. */
   .success-note {
     font-size: 0.875rem;
