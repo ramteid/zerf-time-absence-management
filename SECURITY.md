@@ -21,7 +21,7 @@ private GitHub Security Advisory. Do **not** open a public issue.
 | Session cookies              | XSS theft, MITM, fixation, replay             | HttpOnly, Secure, SameSite=Strict, rotated on login, 8 h idle / 7 d absolute, idle enforced in middleware |
 | Personal data in DB          | Data theft, lateral movement, tampering       | Internal-only PostgreSQL network, SCRAM auth, checksums, app least privilege, backup isolated on separate network |
 | State-changing endpoints     | CSRF                                          | SameSite=Strict cookie + Origin/Referer check + X-CSRF-Token header     |
-| HTTP traffic                 | MITM, downgrade, sniffing                     | Caddy + Let's Encrypt + HSTS preload + CSP + COOP/CORP                  |
+| HTTP traffic                 | MITM, downgrade, sniffing, record-now-decrypt-later | Caddy + Let's Encrypt (P-384) + post-quantum hybrid key exchange + HSTS preload + CSP + COOP/CORP |
 | Account takeover via reset   | Token replay, reuse of leaked temp pw         | One-time 1 h reset tokens, forced password change on first login, sessions cleared on reset/change |
 | Logs                         | Sensitive data leakage                        | Passwords/secrets never logged; tracing on info; JSON-file 10MB rotation|
 
@@ -192,11 +192,80 @@ The reverse proxy is built with the
   stricter of the two on purpose).
 * **TLS floor** — `tls1.2`/`tls1.3` only; older protocol versions are
   refused at the handshake.
+* **Key exchange groups** — only `x25519mlkem768` (post-quantum hybrid) and
+  `secp384r1` are offered; plain X25519 and P-256 are refused. See
+  [Post-quantum TLS and P-384 certificates](#post-quantum-tls-and-p-384-certificates).
 * **Admin API disabled** — `admin off` removes Caddy's local
   configuration API (default `127.0.0.1:2019`). Deployments restart the
   container rather than `caddy reload`, so the endpoint is unused; turning
   it off means a foothold inside the Caddy container cannot read TLS
   private keys, dump the running config, or live-rewrite the proxy.
+
+### Post-quantum TLS and P-384 certificates
+
+An attacker who records today's traffic can decrypt it later if the elliptic
+curve used for the key exchange is ever broken. Browsers, certificate
+authorities and the NSA advisory of 2 December 2026 therefore move away from
+256-bit curves. The `Caddyfile` follows that:
+
+* **Key exchange** — `curves x25519mlkem768 secp384r1`. Current browsers and
+  OpenSSL 3.5+ negotiate the post-quantum hybrid `X25519MLKEM768`. A client
+  without it falls back to P-384. The hybrid needs TLS 1.3; a TLS 1.2
+  connection always uses P-384.
+* **Certificate key** — `key_type p384` makes Caddy request an ECDSA P-384
+  certificate from Let's Encrypt. Which curve the certificate authority itself
+  signs with is its own decision and cannot be set here.
+
+Caddy keeps a valid certificate until its next renewal, so an existing
+installation keeps its old P-256 key until the certificate is replaced. To
+switch right away, move the stored certificate aside and restart Caddy, which
+then orders a new one (a few seconds of downtime; Let's Encrypt allows five
+identical certificates per week):
+
+```bash
+docker stop zerf-caddy
+docker run --rm --entrypoint sh -v zerf_caddy_data:/data \
+  "$(docker inspect -f '{{.Config.Image}}' zerf-caddy)" \
+  -c 'mkdir -p /data/old-certs && mv /data/caddy/certificates/*/"$0" /data/old-certs/' "$ZERF_DOMAIN"
+docker start zerf-caddy
+```
+
+If the new certificate cannot be issued, stop Caddy again and move the folder
+back from `/data/old-certs` to `/data/caddy/certificates/<ca>/`.
+
+Check the result from a client with OpenSSL 3.5 or newer:
+
+```bash
+scripts/check-tls-groups.sh zerf.example.com
+```
+
+The hybrids and P-384 must be accepted; X25519 and P-256 must be refused.
+
+### SSH access to the host
+
+The same reasoning applies to the SSH login of the machine that runs Zerf.
+OpenSSH already uses a post-quantum hybrid for the key exchange by default
+(`mlkem768x25519-sha256` from version 10.0). What remains to set is the key
+type: host and client keys should be ECDSA P-384, and `ssh-keygen -t ecdsa`
+needs `-b 384` to make one (it creates P-256 otherwise). A drop-in such as
+`/etc/ssh/sshd_config.d/50-pq.conf`:
+
+```
+HostKey /etc/ssh/ssh_host_ecdsa384_key
+HostKeyAlgorithms ecdsa-sha2-nistp384
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384
+```
+
+Roll it out in this order so nobody is locked out: create the P-384 host key
+and offer it next to the old ones, keep a second session open, add every
+person's new P-384 public key to `authorized_keys`, test a login with each,
+and only then replace the drop-in with the version above and run
+`sshd -t && systemctl reload ssh`. Clients learn the new host key on their
+next login (`UpdateHostKeys`).
+
+Also take stock of other places that still use P-256 or Ed25519 outside TLS and
+SSH, such as VPN access, DNSSEC, DKIM and internal certificate authorities.
 
 ## Secrets & configuration
 

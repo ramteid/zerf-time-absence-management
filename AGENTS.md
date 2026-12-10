@@ -1119,6 +1119,13 @@ overlay applied on top of the local file, not a standalone stack):
 
 Caddy handles HTTPS termination and serves the frontend static assets. Backend listens on port 3333.
 
+Caddy's TLS policy is pinned in the `Caddyfile`: `key_type p384` (certificate
+key) and `curves x25519mlkem768 secp384r1` (key exchange: post-quantum hybrid
+with a P-384 fallback; X25519 and P-256 are refused). Caddy keeps a stored
+certificate until renewal, so an existing installation only changes key type
+once the old certificate is moved away; `SECURITY.md` has the steps and
+`scripts/check-tls-groups.sh` verifies the result.
+
 > ⚠ **Local mode is LAN-only.** `start_local.sh` publishes the app on
 > `0.0.0.0:3333` with `ZERF_SECURE_COOKIES=false` and `ZERF_ENFORCE_ORIGIN=false`
 > (plaintext HTTP, no Origin enforcement; CSRF tokens are still enforced). This is

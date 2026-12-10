@@ -10,6 +10,14 @@
 	# through that endpoint. Pure attack-surface reduction.
 	admin off
 
+	# Certificate key type. Caddy asks Let's Encrypt for ECDSA P-256 by
+	# default; browsers and certificate authorities are phasing P-256 out in
+	# favour of P-384 (NSA advisory of 2 December 2026, Chrome's P-256 root
+	# policy from March 2027). Caddy keeps a certificate it already holds until
+	# the next renewal, so an existing installation changes key type only once
+	# the old certificate is moved away (see SECURITY.md).
+	key_type p384
+
 	servers {
 		protocols h1 h2 h3
 
@@ -42,8 +50,17 @@
 	# Pin the TLS floor explicitly. Caddy already negotiates secure suites by
 	# default; stating tls1.2/tls1.3 makes the policy auditable and refuses
 	# any future-default that would re-admit a deprecated protocol version.
+	#
+	# Pin the key exchange groups too, in order of preference:
+	#   x25519mlkem768  post-quantum hybrid (TLS 1.3 only); modern browsers
+	#                   and OpenSSL 3.5+ pick it
+	#   secp384r1       classical fallback for clients without the hybrid, and
+	#                   the only group TLS 1.2 connections can use
+	# Plain x25519 and secp256r1 (P-256) are left out on purpose. A client that
+	# supports none of the listed groups is refused at the handshake.
 	tls {
 		protocols tls1.2 tls1.3
+		curves x25519mlkem768 secp384r1
 	}
 
 	# Strict transport security: 2 years, all subdomains, preload-eligible.
