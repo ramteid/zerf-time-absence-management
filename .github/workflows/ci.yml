@@ -63,16 +63,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
       - name: Install bats-core
-        run: |
-          # Disable third-party apt sources preinstalled on GitHub-hosted runners
-          # (e.g. packages.microsoft.com) which occasionally serve an unsigned
-          # InRelease file and fail the whole `apt-get update`. `bats` lives in
-          # the Ubuntu universe pocket, so no third-party source is needed here.
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
-                     /etc/apt/sources.list.d/azure-cli.list
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bats
+        # From npm, not apt: the runner image's apt sources changed more than
+        # once (an unsigned third-party InRelease, then no `bats` package at
+        # all), and each time the whole job failed before any test ran. The
+        # npm package is bats-core itself, pinned to one version.
+        run: npm install --global bats@1.13.0
       - name: Run bats tests
         run: bats scripts/*.bats
 
