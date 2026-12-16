@@ -59,6 +59,9 @@ jobs:
         with:
           context: .
           file: docker/app.Dockerfile
+          # Rebuild the runtime stage every time, so it always has the
+          # Debian security fixes of the day (see docker/app.Dockerfile).
+          no-cache-filters: runtime
           push: true
           build-args: |
             ZERF_GIT_COMMIT=${{ github.sha }}

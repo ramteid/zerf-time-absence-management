@@ -71,7 +71,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,id=zerf-cargo-registry \
         fi
 
 # ---------- Runtime stage ----------
-FROM debian:trixie-slim
+FROM debian:trixie-slim AS runtime
 ARG APP_UID=10001
 ARG APP_GID=10001
 ARG ZERF_GIT_COMMIT=unknown
@@ -84,9 +84,15 @@ LABEL org.opencontainers.image.revision="${ZERF_GIT_COMMIT}" \
 #
 # `apt-get upgrade` installs the Debian security fixes published since the
 # base image was built. The debian:trixie-slim tag lags behind them, and the
-# CI image scan (Trivy) fails on a fixed HIGH/CRITICAL vulnerability. This
-# layer is not served stale from the build cache: every RUN after an ARG sees
-# that ARG, and ZERF_GIT_COMMIT above changes with each commit.
+# CI image scan (Trivy) fails on a fixed HIGH/CRITICAL vulnerability.
+#
+# A new commit rebuilds this layer: every RUN after an ARG sees that ARG, and
+# ZERF_GIT_COMMIT above changes with each commit. The same commit built again
+# (the weekly CI run, a rerun) would take it from the build cache instead, with
+# the fixes of the day it was first built, and the scan would keep failing on a
+# vulnerability Debian has already fixed. The workflows therefore pass
+# `no-cache-filters: runtime`, which rebuilds only this stage; the expensive
+# build stages above stay cached.
 RUN apt-get update && \
     apt-get upgrade -y --no-install-recommends && \
     apt-get install -y --no-install-recommends ca-certificates tini wget && \
