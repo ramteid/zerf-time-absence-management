@@ -17,7 +17,14 @@ pub const SESSION_COOKIE_SECURE: &str = "__Host-zerf_session";
 pub const SESSION_COOKIE_PLAIN: &str = "zerf_session";
 pub const ABSOLUTE_TIMEOUT_HOURS: i64 = 336; // 14 days absolute timeout (since session creation)
 pub const IDLE_TIMEOUT_HOURS: i64 = 96; // 4 days sliding idle timeout (since last_active_at)
+/// Failed logins for one address from one client before that client is
+/// locked out of it for `LOCKOUT_MIN` minutes.
 pub const MAX_FAILED_LOGINS: i64 = 5;
+/// Failed logins for one address from all clients together before the address
+/// is locked out everywhere. Ten times the per-client limit: a guesser has to
+/// spread over many clients to reach it, and the real user, logging in from
+/// their own client, is not stopped by somebody else's few attempts.
+pub const MAX_FAILED_LOGINS_PER_ACCOUNT: i64 = 50;
 pub const LOCKOUT_MIN: i64 = 15;
 
 pub fn cookie_name(secure: bool) -> &'static str {
@@ -184,6 +191,48 @@ pub fn check_origin_allowed(
         (Some(origin), _) => origin_matches(origin),
         (None, Some(referer)) => origin_matches(referer),
         (None, None) => false,
+    }
+}
+
+/// The client a login attempt came from, as the login lockout counts it.
+///
+/// Behind the reverse proxy (`trust_proxy`) the peer is always the proxy, so
+/// the client's address comes from `X-Real-IP`, which Caddy overwrites with the
+/// address it was connected from. Without the proxy that header could be
+/// forged, so the peer address of the connection is used instead.
+///
+/// An IPv6 client is counted by its /64 network: one connection usually owns a
+/// whole /64, so counting single addresses would hand one attacker countless
+/// separate lockout budgets.
+pub fn client_key(
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::IpAddr>,
+    trust_proxy: bool,
+) -> String {
+    let forwarded = if trust_proxy {
+        headers
+            .get("x-real-ip")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<std::net::IpAddr>().ok())
+    } else {
+        None
+    };
+    match forwarded.or(peer) {
+        Some(address) => client_network(address),
+        None => "unknown".to_string(),
+    }
+}
+
+fn client_network(address: std::net::IpAddr) -> String {
+    match address {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
     }
 }
 
@@ -360,6 +409,57 @@ where
 mod tests {
     use super::*;
     use crate::time_calc::ymd;
+
+    fn headers_with_real_ip(value: &str) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-real-ip", value.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn client_key_trusts_the_proxy_header_only_behind_the_proxy() {
+        let peer = Some("10.0.0.2".parse().unwrap());
+        let headers = headers_with_real_ip("203.0.113.7");
+        assert_eq!(client_key(&headers, peer, true), "203.0.113.7");
+        // Without the proxy anybody could send the header, so it is ignored.
+        assert_eq!(client_key(&headers, peer, false), "10.0.0.2");
+    }
+
+    #[test]
+    fn client_key_falls_back_to_the_peer_and_then_to_unknown() {
+        let peer = Some("10.0.0.2".parse().unwrap());
+        assert_eq!(
+            client_key(&axum::http::HeaderMap::new(), peer, true),
+            "10.0.0.2"
+        );
+        assert_eq!(
+            client_key(&headers_with_real_ip("garbage"), peer, true),
+            "10.0.0.2"
+        );
+        assert_eq!(
+            client_key(&axum::http::HeaderMap::new(), None, true),
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn client_key_counts_ipv6_clients_by_their_network() {
+        let first = client_key(&headers_with_real_ip("2001:db8:1:2::10"), None, true);
+        let second = client_key(&headers_with_real_ip("2001:db8:1:2:ffff::1"), None, true);
+        let other = client_key(&headers_with_real_ip("2001:db8:1:3::10"), None, true);
+        assert_eq!(first, "2001:db8:1:2::/64");
+        assert_eq!(first, second);
+        assert_ne!(first, other);
+        // An IPv4 client reaching an IPv6 socket is still counted as IPv4.
+        assert_eq!(
+            client_key(
+                &axum::http::HeaderMap::new(),
+                Some("::ffff:203.0.113.7".parse().unwrap()),
+                false
+            ),
+            "203.0.113.7"
+        );
+    }
 
     fn sample_user(role: &str) -> User {
         User {

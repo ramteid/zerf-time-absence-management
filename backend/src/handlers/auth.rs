@@ -4,15 +4,15 @@
 use crate::error::{AppError, AppResult};
 use crate::i18n;
 use crate::middleware::auth::{
-    build_session_cookie, enforce_same_origin_headers, extract_token_from_cookie_str_secure,
-    hash_token, User, ABSOLUTE_TIMEOUT_HOURS,
+    build_session_cookie, client_key, enforce_same_origin_headers,
+    extract_token_from_cookie_str_secure, hash_token, User, ABSOLUTE_TIMEOUT_HOURS,
 };
 use crate::services::auth::{
     hash_password_async, new_token, validate_password_strength, verify_password,
     verify_password_async,
 };
 use crate::AppState;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -23,6 +23,7 @@ use serde::Deserialize;
 // Re-used constant from middleware
 const LOCKOUT_MIN: i64 = crate::middleware::auth::LOCKOUT_MIN;
 const MAX_FAILED_LOGINS: i64 = crate::middleware::auth::MAX_FAILED_LOGINS;
+const MAX_FAILED_LOGINS_PER_ACCOUNT: i64 = crate::middleware::auth::MAX_FAILED_LOGINS_PER_ACCOUNT;
 const PASSWORD_RESET_TTL_HOURS: i64 = 1;
 
 #[derive(Deserialize)]
@@ -34,6 +35,7 @@ pub struct LoginReq {
 pub async fn login(
     State(app_state): State<AppState>,
     headers: axum::http::HeaderMap,
+    extensions: axum::http::Extensions,
     Json(req): Json<LoginReq>,
 ) -> AppResult<Response> {
     // Origin / Referer check — defence-in-depth against CSRF on the JSON login.
@@ -45,21 +47,43 @@ pub async fn login(
         return Err(AppError::BadRequest("Invalid email or password.".into()));
     }
 
+    // The lockout counts per address and client: somebody guessing from one
+    // place locks only that place out, not the real user (see `client_key`).
+    // The peer address is missing only where the server was started without
+    // connection info; every such request then counts as one client.
+    let peer = extensions
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip());
+    let client = client_key(&headers, peer, app_state.cfg.trust_proxy);
     let since: Timestamp = Timestamp::now() - SignedDuration::from_mins(LOCKOUT_MIN);
-    let failures = app_state
+    // Counted before the password check and in one step with the lockout
+    // check, so parallel requests cannot slip past the limit.
+    let lockout = app_state
         .db
         .sessions
-        .count_recent_failures(&email, since)
+        .start_login_attempt(
+            &email,
+            &client,
+            since,
+            MAX_FAILED_LOGINS,
+            MAX_FAILED_LOGINS_PER_ACCOUNT,
+        )
         .await?;
-    if failures >= MAX_FAILED_LOGINS {
-        // Account is in lockout. We deliberately do NOT insert another failed
-        // attempt here. Doing so would let any unauthenticated attacker who
-        // knows a target email address keep that account permanently locked
-        // out from the public internet by spraying bad logins — including
-        // during incident response. The existing failures naturally expire
-        // after LOCKOUT_MIN minutes, after which the legitimate user can
-        // retry. We log server-side so operators retain visibility.
-        tracing::warn!(target: "zerf::auth", email = %email, "login attempt during lockout window — ignored");
+    if let Some(lockout) = lockout {
+        // In lockout. We deliberately do NOT record another failed attempt
+        // here. Doing so would let any unauthenticated attacker who knows a
+        // target email address keep the lockout going for as long as they
+        // keep sending bad logins — including during incident response. The
+        // existing failures naturally expire after LOCKOUT_MIN minutes, after
+        // which the client can retry. We log server-side so operators retain
+        // visibility.
+        tracing::warn!(
+            target: "zerf::auth",
+            email = %email,
+            client = %client,
+            lockout = ?lockout,
+            "login attempt during lockout window — ignored"
+        );
         // Generic message — never reveal that the account exists/is locked.
         return Err(AppError::BadRequest("Invalid email or password.".into()));
     }
@@ -102,11 +126,13 @@ pub async fn login(
             false
         }
     };
-    app_state
-        .db
-        .sessions
-        .record_attempt(&email, password_matches)
-        .await?;
+    if password_matches {
+        app_state
+            .db
+            .sessions
+            .record_successful_login(&email, &client)
+            .await?;
+    }
     let user = user.ok_or_else(|| AppError::BadRequest("Invalid email or password.".into()))?;
     if !password_matches {
         return Err(AppError::BadRequest("Invalid email or password.".into()));
@@ -582,6 +608,17 @@ pub async fn reset_password_with_token(
         .sessions
         .check_and_consume_expired_token(&token_hash)
         .await?;
+
+    // Refuse an unknown token before any hashing, so made-up tokens cost the
+    // server nothing. Consuming the token below checks it once more, atomically.
+    if !app_state
+        .db
+        .sessions
+        .reset_token_is_valid(&token_hash)
+        .await?
+    {
+        return Err(AppError::bad_request("reset_token_invalid"));
+    }
 
     validate_password_strength(&body.password)?;
     let new_hash = hash_password_async(body.password.clone()).await?;

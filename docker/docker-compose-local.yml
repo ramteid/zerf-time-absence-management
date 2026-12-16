@@ -135,6 +135,10 @@ services:
       # so origin enforcement is disabled here. The public compose overlay
       # re-enables it together with HTTPS and a fixed domain.
       - ZERF_ENFORCE_ORIGIN=false
+      # No reverse proxy in front: a client could set X-Real-IP itself and
+      # dodge the per-client login lockout, so the app goes by the address of
+      # the connection instead. The public overlay switches this back on.
+      - ZERF_TRUST_PROXY=false
       - RUST_BACKTRACE=${RUST_BACKTRACE:-0}
     ports:
       - "0.0.0.0:3333:3333"

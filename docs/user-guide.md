@@ -2618,8 +2618,12 @@ see [Time entry statuses](#time-entry-statuses) above).
 - CSRF protection uses a double-submit pattern: every state-changing request
   must include an `X-CSRF-Token` header that matches the server-stored session
   token. Origin/Referer headers are additionally validated.
-- Login is rate-limited: after 5 failed attempts within 15 minutes the account
-  is temporarily locked. Generic error messages prevent email enumeration.
+- Login is rate-limited: after 5 failed attempts within 15 minutes, sign-in
+  to that account is blocked for 15 minutes on the device and network the
+  attempts came from. Sign-in from elsewhere still works, so somebody guessing
+  your password cannot lock you out. After 50 failed attempts within 15
+  minutes from anywhere, the account is blocked everywhere for 15 minutes.
+  Generic error messages prevent email enumeration.
 - Password reset tokens are single-use, SHA-256 hashed, and expire after 1 h.
   Inactive accounts cannot request password resets.
 

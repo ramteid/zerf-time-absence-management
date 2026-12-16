@@ -2,6 +2,7 @@ use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use reqwest::StatusCode;
 use serde_json::json;
+use zerf::repository::sessions::LoginLockout;
 use zerf::time_calc::Days;
 
 use crate::common::TestApp;
@@ -46,21 +47,49 @@ async fn sessions_repository_workflow() {
         0
     );
 
-    sessions
-        .record_attempt("repo-sessions@example.com", false)
-        .await
-        .expect("record failed attempt");
-    sessions
-        .record_attempt("repo-sessions@example.com", true)
-        .await
-        .expect("record successful attempt");
-    // Success clears prior failures (avoid accumulating lockout after successful login)
+    let email = "repo-sessions@example.com";
+    for client in ["203.0.113.1", "203.0.113.2"] {
+        let lockout = sessions
+            .start_login_attempt(email, client, since, 1, 10)
+            .await
+            .expect("start login attempt");
+        assert_eq!(lockout, None, "first attempt from {client} goes ahead");
+    }
+    // The per-client limit (1 here) now stops the first client, and the
+    // attempt it refuses is not recorded.
     assert_eq!(
         sessions
-            .count_recent_failures("repo-sessions@example.com", since)
+            .start_login_attempt(email, "203.0.113.1", since, 1, 10)
             .await
-            .expect("count failures after writes"),
-        0
+            .expect("start locked login attempt"),
+        Some(LoginLockout::ThisClient)
+    );
+    assert_eq!(
+        sessions
+            .start_login_attempt(email, "203.0.113.3", since, 1, 2)
+            .await
+            .expect("start login attempt at the ceiling"),
+        Some(LoginLockout::AllClients)
+    );
+    assert_eq!(
+        sessions
+            .count_recent_failures(email, since)
+            .await
+            .expect("count failures"),
+        2
+    );
+    // Success clears that client's failures (avoid accumulating lockout after
+    // a successful login) and leaves the other client's in place.
+    sessions
+        .record_successful_login(email, "203.0.113.1")
+        .await
+        .expect("record successful login");
+    assert_eq!(
+        sessions
+            .count_recent_failures(email, since)
+            .await
+            .expect("count failures after success"),
+        1
     );
 
     sessions

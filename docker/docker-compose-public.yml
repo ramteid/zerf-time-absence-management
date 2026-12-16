@@ -13,6 +13,9 @@ services:
       - ZERF_SECURE_COOKIES=true
       - ZERF_ENFORCE_CSRF=true
       - ZERF_ENFORCE_ORIGIN=true
+      # Caddy is the only way in and overwrites X-Real-IP with the client's
+      # address, which the login lockout counts by.
+      - ZERF_TRUST_PROXY=true
 
   caddy:
     # Build a Caddy image that includes the caddy-ratelimit module so the

@@ -5,8 +5,9 @@ use serde_json::json;
 
 use crate::common::TestApp;
 use crate::helpers::{admin_login, login_change_pw, reference_date, temp_pw, today};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use zerf::middleware::auth::hash_token;
+use zerf::middleware::auth::{LOCKOUT_MIN, MAX_FAILED_LOGINS, MAX_FAILED_LOGINS_PER_ACCOUNT};
 use zerf::services::auth::hash_password;
 use zerf::time_calc::Days;
 
@@ -823,5 +824,182 @@ async fn auth_me_names_the_weekdays_the_contract_works() {
         "the field is always present: {me}"
     );
 
+    app.cleanup().await;
+}
+
+/// Log in as if from `client_address`; the app runs as behind the reverse
+/// proxy, which names the client in `X-Real-IP`.
+async fn login_from(
+    app: &TestApp,
+    client_address: &str,
+    email: &str,
+    password: &str,
+) -> (StatusCode, serde_json::Value) {
+    post_login_from(&app.base_url, client_address, email, password).await
+}
+
+async fn post_login_from(
+    base_url: &str,
+    client_address: &str,
+    email: &str,
+    password: &str,
+) -> (StatusCode, serde_json::Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{base_url}/api/v1/auth/login"))
+        .header("x-real-ip", client_address)
+        .json(&json!({"email": email, "password": password}))
+        .send()
+        .await
+        .expect("login request");
+    let status = response.status();
+    let body = response.json().await.unwrap_or(serde_json::Value::Null);
+    (status, body)
+}
+
+/// Failed logins recorded for `email` from `client_key`.
+async fn recorded_failures(app: &TestApp, email: &str, client_key: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM login_attempts \
+         WHERE email = $1 AND client_key = $2 AND success = FALSE",
+    )
+    .bind(email)
+    .bind(client_key)
+    .fetch_one(&app.state.pool)
+    .await
+    .expect("count recorded failures")
+}
+
+/// A burst of parallel guesses from one client gets no more tries than
+/// guesses sent one after the other: each attempt is counted the moment it
+/// is let through, before its slow password check.
+#[tokio::test]
+async fn parallel_login_guesses_cannot_slip_past_the_lockout() {
+    let app = TestApp::spawn_behind_proxy().await;
+    let guesses: Vec<_> = (0..12)
+        .map(|_| {
+            let base_url = app.base_url.clone();
+            tokio::spawn(async move {
+                post_login_from(
+                    &base_url,
+                    "203.0.113.50",
+                    "admin@example.com",
+                    "Wrong-Guess-123",
+                )
+                .await
+            })
+        })
+        .collect();
+    for guess in guesses {
+        let (st, _) = guess.await.expect("guess task");
+        assert_eq!(st, StatusCode::BAD_REQUEST, "every guess is refused");
+    }
+    assert_eq!(
+        recorded_failures(&app, "admin@example.com", "203.0.113.50").await,
+        5,
+        "only the first five guesses were let through"
+    );
+    app.cleanup().await;
+}
+
+/// Without a reverse proxy the app counts the address of the connection and
+/// ignores an `X-Real-IP` header, which anybody could set.
+#[tokio::test]
+async fn without_a_proxy_the_connection_address_is_counted() {
+    let app = TestApp::spawn().await;
+    let (st, _) = login_from(&app, "203.0.113.99", "admin@example.com", "Wrong-Guess-123").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        recorded_failures(&app, "admin@example.com", "127.0.0.1").await,
+        1,
+        "the attempt is counted for the connection's address"
+    );
+    assert_eq!(
+        recorded_failures(&app, "admin@example.com", "203.0.113.99").await,
+        0,
+        "the forged header is ignored"
+    );
+    app.cleanup().await;
+}
+
+/// Somebody guessing a password from one place locks only that place out:
+/// the real user still gets in from their own. Guessing spread over many
+/// places still runs into a limit for the address as a whole.
+#[tokio::test]
+async fn login_lockout_counts_per_client_with_a_ceiling_per_account() {
+    let app = TestApp::spawn_behind_proxy().await;
+    let email = "admin@example.com";
+    let password = app.admin_password.clone();
+
+    for _ in 0..5 {
+        let (st, _) = login_from(&app, "203.0.113.1", email, "Wrong-Guess-123").await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "wrong password refused");
+    }
+    let (st, _) = login_from(&app, "203.0.113.1", email, &password).await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "the guessing client is locked out"
+    );
+    let (st, _) = login_from(&app, "198.51.100.1", email, &password).await;
+    assert_eq!(st, StatusCode::OK, "another client still gets in");
+
+    // 5 failures so far; eight more clients bring it to 45, still below the
+    // ceiling of 50 for the address. They are written directly: through the
+    // login endpoint each one costs a password hash, which is slow in a
+    // debug build. The endpoint's own recording is covered above.
+    let record_failures = |client: String| {
+        let sessions = app.state.db.sessions.clone();
+        async move {
+            let since = Timestamp::now() - SignedDuration::from_mins(LOCKOUT_MIN);
+            for _ in 0..5 {
+                let lockout = sessions
+                    .start_login_attempt(
+                        email,
+                        &client,
+                        since,
+                        MAX_FAILED_LOGINS,
+                        MAX_FAILED_LOGINS_PER_ACCOUNT,
+                    )
+                    .await
+                    .expect("record failed login");
+                assert_eq!(lockout, None, "still below every limit");
+            }
+        }
+    };
+    for client in 2..10 {
+        record_failures(format!("203.0.113.{client}")).await;
+    }
+    let (st, _) = login_from(&app, "198.51.100.2", email, &password).await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "below the ceiling a fresh client gets in"
+    );
+
+    record_failures("203.0.113.10".to_string()).await;
+    let (st, _) = login_from(&app, "198.51.100.3", email, &password).await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "at the ceiling every client is locked out"
+    );
+
+    app.cleanup().await;
+}
+
+/// A made-up reset token is refused before the new password is even looked
+/// at, so guessing tokens costs the server no password hashing.
+#[tokio::test]
+async fn reset_password_refuses_an_unknown_token_first() {
+    let app = TestApp::spawn().await;
+    let (st, body) = app
+        .client()
+        .post(
+            "/api/v1/auth/reset-password",
+            &json!({"token": "no-such-token", "password": "short"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "reset_token_invalid");
     app.cleanup().await;
 }

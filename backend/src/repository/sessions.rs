@@ -11,6 +11,18 @@ pub struct SessionInfo {
     pub csrf_token: String,
 }
 
+/// Class key of the advisory lock `start_login_attempt` takes per address.
+const LOGIN_ATTEMPT_LOCK_CLASS: i32 = 7301;
+
+/// Which limit stopped a login attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginLockout {
+    /// Too many failures for the address from this client.
+    ThisClient,
+    /// Too many failures for the address from all clients together.
+    AllClients,
+}
+
 #[derive(Clone)]
 pub struct SessionDb {
     pool: DatabasePool,
@@ -22,7 +34,14 @@ impl SessionDb {
     }
 
     // ── Login rate-limiting ────────────────────────────────────────────────
+    //
+    // Every attempt is stored with the address it was made for and the client
+    // it came from (`client_key`, see `middleware::auth::client_key`). The
+    // tight limit counts per address *and* client, so somebody guessing from
+    // one place cannot lock the real user out everywhere else; a much higher
+    // limit per address alone still stops guessing spread over many clients.
 
+    /// Failed logins for `email` from every client since `since`.
     pub async fn count_recent_failures(&self, email: &str, since: Timestamp) -> AppResult<i64> {
         Ok(sqlx::query_scalar(
             "SELECT COUNT(*) FROM login_attempts \
@@ -34,26 +53,84 @@ impl SessionDb {
         .await?)
     }
 
-    pub async fn record_attempt(&self, email: &str, success: bool) -> AppResult<()> {
-        if success {
-            // On successful login, clear past failures to avoid accumulating lockout after success.
-            // Keep only the success entry for audit, delete prior failures.
-            let mut tx = self.pool.begin().await?;
-            sqlx::query("DELETE FROM login_attempts WHERE email = $1 AND success = FALSE")
-                .bind(email)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("INSERT INTO login_attempts(email, success) VALUES ($1, TRUE)")
-                .bind(email)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
+    /// Check the lockout and, unless it applies, record the attempt as failed:
+    /// both in one step, under a lock per address, before the password is
+    /// checked. Returns the limit that stopped the attempt, or `None` when it
+    /// may go ahead.
+    ///
+    /// Counting first and recording only after the slow password check let
+    /// parallel requests from one client all pass the count before any of
+    /// them was recorded, so a burst could try any number of passwords. Now
+    /// an attempt counts the moment it is let through, and
+    /// `record_successful_login` takes it back if the password was right.
+    /// A locked-out attempt is deliberately not recorded (see the login
+    /// handler).
+    pub async fn start_login_attempt(
+        &self,
+        email: &str,
+        client_key: &str,
+        since: Timestamp,
+        max_failures_from_client: i64,
+        max_failures_overall: i64,
+    ) -> AppResult<Option<LoginLockout>> {
+        let mut tx = self.pool.begin().await?;
+        // The two-key form keeps these locks apart from the single-key
+        // advisory locks used elsewhere (user ids).
+        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+            .bind(LOGIN_ATTEMPT_LOCK_CLASS)
+            .bind(email)
+            .execute(&mut *tx)
+            .await?;
+        let (failures_from_client, failures_overall): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE client_key = $2), COUNT(*) \
+             FROM login_attempts \
+             WHERE email = $1 AND success = FALSE AND attempted_at > $3",
+        )
+        .bind(email)
+        .bind(client_key)
+        .bind(since.to_sql())
+        .fetch_one(&mut *tx)
+        .await?;
+        let lockout = if failures_from_client >= max_failures_from_client {
+            Some(LoginLockout::ThisClient)
+        } else if failures_overall >= max_failures_overall {
+            Some(LoginLockout::AllClients)
         } else {
-            sqlx::query("INSERT INTO login_attempts(email, success) VALUES ($1, FALSE)")
-                .bind(email)
-                .execute(&self.pool)
-                .await?;
+            None
+        };
+        if lockout.is_none() {
+            sqlx::query(
+                "INSERT INTO login_attempts(email, client_key, success) VALUES ($1, $2, FALSE)",
+            )
+            .bind(email)
+            .bind(client_key)
+            .execute(&mut *tx)
+            .await?;
         }
+        tx.commit().await?;
+        Ok(lockout)
+    }
+
+    /// The password was right: clear this client's failed attempts (the one
+    /// `start_login_attempt` recorded included), so a few typos do not add
+    /// up towards a lockout, and record the success. Failures from other
+    /// clients stay: whoever made them did not prove anything.
+    pub async fn record_successful_login(&self, email: &str, client_key: &str) -> AppResult<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM login_attempts \
+             WHERE email = $1 AND client_key = $2 AND success = FALSE",
+        )
+        .bind(email)
+        .bind(client_key)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO login_attempts(email, client_key, success) VALUES ($1, $2, TRUE)")
+            .bind(email)
+            .bind(client_key)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -269,6 +346,19 @@ impl SessionDb {
     ) -> AppResult<()> {
         self.consume_reset_token_and_update_password_checked(token_hash, new_hash, None)
             .await
+    }
+
+    /// Whether `token_hash` names a reset token that has not expired yet.
+    /// Asked before the new password is hashed, so a made-up token costs the
+    /// server no hashing work. Consuming the token checks it again, atomically.
+    pub async fn reset_token_is_valid(&self, token_hash: &str) -> AppResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM password_reset_tokens \
+             WHERE token_hash=$1 AND expires_at > CURRENT_TIMESTAMP)",
+        )
+        .bind(token_hash)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Delete an expired reset token matching `token_hash` and return

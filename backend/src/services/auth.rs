@@ -9,6 +9,8 @@ use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand::rand_core::{Rng, UnwrapErr};
 use rand::rngs::SysRng;
+use std::sync::LazyLock;
+use tokio::sync::Semaphore;
 
 const MIN_PW_LEN: usize = 12;
 
@@ -32,18 +34,46 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
         .is_ok()
 }
 
+/// How many Argon2 computations may run at once.
+///
+/// Each one takes 19 MiB and tens of milliseconds of CPU. Without a cap, a
+/// burst of login requests would start as many as Tokio has blocking threads
+/// (up to 512, close to 10 GB), enough to exhaust a small host; anybody can
+/// send login requests. With the cap the rest wait their turn, which costs
+/// little: more parallel hashes than CPUs would not finish sooner anyway.
+static PASSWORD_HASH_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| {
+    let cpus = std::thread::available_parallelism().map_or(2, |count| count.get());
+    Semaphore::new(cpus.clamp(2, 8))
+});
+
+/// Run Argon2 work on a blocking thread, once a slot is free.
+///
+/// The slot moves into the blocking task, so it stays taken until the hash is
+/// done even when the request that started it is cancelled meanwhile.
+async fn run_password_hash<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let slot = PASSWORD_HASH_SLOTS.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        work()
+    })
+    .await
+    .ok()
+}
+
 /// Async wrapper: offloads Argon2 hashing to a blocking thread so the Tokio
 /// runtime is not starved during CPU-intensive work (especially important when
 /// many integration tests run in parallel, each making concurrent requests).
 pub async fn hash_password_async(password: String) -> AppResult<String> {
-    tokio::task::spawn_blocking(move || hash_password(&password))
+    run_password_hash(move || hash_password(&password))
         .await
-        .map_err(|_| AppError::Internal("password hash task panicked".into()))?
+        .ok_or_else(|| AppError::Internal("password hash task panicked".into()))?
 }
 
 /// Async wrapper: offloads Argon2 verification to a blocking thread.
 pub async fn verify_password_async(password: String, hash: String) -> bool {
-    tokio::task::spawn_blocking(move || verify_password(&password, &hash))
+    run_password_hash(move || verify_password(&password, &hash))
         .await
         .unwrap_or(false)
 }

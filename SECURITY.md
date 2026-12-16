@@ -22,7 +22,7 @@ private GitHub Security Advisory. Do **not** open a public issue.
 | Personal data in DB          | Data theft, lateral movement, tampering       | Internal-only PostgreSQL network, SCRAM auth, checksums, app least privilege, backup isolated on separate network |
 | State-changing endpoints     | CSRF                                          | SameSite=Strict cookie + Origin/Referer check + X-CSRF-Token header     |
 | HTTP traffic                 | MITM, downgrade, sniffing, record-now-decrypt-later | Caddy + Let's Encrypt (P-384) + post-quantum hybrid key exchange + HSTS preload + CSP + COOP/CORP |
-| Account takeover via reset   | Token replay, reuse of leaked temp pw         | One-time 1 h reset tokens, forced password change on first login, sessions cleared on reset/change |
+| Account takeover via reset   | Token replay, reuse of leaked temp pw         | One-time 1 h reset tokens (checked before any hashing), forced password change on first login, sessions cleared on reset/change |
 | Logs                         | Sensitive data leakage                        | Passwords/secrets never logged; tracing on info; JSON-file 10MB rotation|
 
 Out of scope (v1): payroll integrations, SSO, multi-tenant isolation.
@@ -32,12 +32,23 @@ Out of scope (v1): payroll integrations, SSO, multi-tenant isolation.
 * **Argon2id**, OWASP-recommended parameters (m = 19 456 KiB, t = 2, p = 1).
 * **Constant-time** verification path: failed lookups still run a verify against
   a dummy hash to keep timing uniform.
-* **Lockout**: 5 failed attempts per email in 15 min ⇒ generic "Invalid email or
-  password." (no account-existence oracle). Requests that arrive while an
-  account is already locked are **not** counted toward extending the
+* **Lockout**: 5 failed attempts per email *and client* in 15 min ⇒ generic
+  "Invalid email or password." (no account-existence oracle). The client is
+  the IP address (behind Caddy from `X-Real-IP`, which Caddy overwrites;
+  without a proxy the connection's peer address), an IPv6 client by its /64.
+  A guesser therefore locks out only their own client, never the real user
+  elsewhere. A ceiling of 50 failures per email across all clients in 15 min
+  still stops guessing spread over many addresses. Each attempt is counted
+  under a lock per email *before* its password is checked, so a burst of
+  parallel requests gets no more tries than requests sent one by one.
+  Requests that arrive while locked are **not** counted toward extending the
   window — that would let any unauthenticated attacker who knows a target
-  email keep the account locked indefinitely. Lockouts therefore expire
-  after 15 min of attacker silence and the legitimate user can retry.
+  email keep the lock going indefinitely. Lockouts therefore expire after
+  15 min of attacker silence.
+* **Hashing cap**: at most a few Argon2 computations run at once (one per CPU,
+  2–8); further logins wait their turn. Without it a burst of login requests
+  could start hundreds of 19 MiB hashes in parallel and exhaust the host's
+  memory.
 * **Edge rate limiting** in Caddy supplements the per-email lockout with
   per-IP caps so a distributed attacker that varies usernames cannot
   scan at high QPS — see "Transport & HTTP hardening" below.

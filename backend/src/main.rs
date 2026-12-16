@@ -136,6 +136,12 @@ async fn main() -> Result<()> {
         config.enforce_origin
     );
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    // Connection info gives the login lockout the client's address when no
+    // reverse proxy sits in front (`middleware::auth::client_key`).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

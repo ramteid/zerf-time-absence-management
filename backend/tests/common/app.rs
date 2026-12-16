@@ -25,14 +25,21 @@ impl TestApp {
     /// migrates it, seeds initial data, and starts the Axum server on a
     /// random port.
     pub async fn spawn() -> Self {
-        Self::spawn_inner(None).await
+        Self::spawn_inner(None, false).await
+    }
+
+    /// Like [`spawn`] but configured as if behind the reverse proxy
+    /// (`trust_proxy`), so a test can choose each request's client address
+    /// with the `X-Real-IP` header.
+    pub async fn spawn_behind_proxy() -> Self {
+        Self::spawn_inner(None, true).await
     }
 
     /// Like [`spawn`] but with a `public_url` set in the config.
     /// Used to test that the app URL is appended to email bodies but not to
     /// in-app notification bodies.
     pub async fn spawn_with_public_url(public_url: &str) -> Self {
-        Self::spawn_inner(Some(public_url.to_string())).await
+        Self::spawn_inner(Some(public_url.to_string()), false).await
     }
 
     /// Like [`spawn`] but skips the admin seed step, leaving the database
@@ -108,7 +115,12 @@ impl TestApp {
         let server_url = format!("http://{}", addr);
 
         tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .ok();
         });
 
         let client = reqwest::Client::new();
@@ -139,7 +151,7 @@ impl TestApp {
         )
     }
 
-    async fn spawn_inner(public_url: Option<String>) -> Self {
+    async fn spawn_inner(public_url: Option<String>, trust_proxy: bool) -> Self {
         let (admin_database_url, database_url_base) = postgres_endpoint();
 
         let database_name = create_isolated_database(&admin_database_url)
@@ -159,7 +171,7 @@ impl TestApp {
             secure_cookies: false,
             enforce_origin: false,
             enforce_csrf: false,
-            trust_proxy: false,
+            trust_proxy,
         };
 
         let pool = init_test_database(&cfg.database_url)
@@ -210,7 +222,12 @@ impl TestApp {
         let server_url = format!("http://{}", addr);
 
         tokio::spawn(async move {
-            axum::serve(listener, app).await.ok();
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .ok();
         });
 
         // Wait for the server to be ready.

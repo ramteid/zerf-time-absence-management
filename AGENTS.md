@@ -902,7 +902,7 @@ The admin's SMTP test sends no message and needs none.
 | `ZERF_SECURE_COOKIES` | no | !DEV | Require HTTPS for cookies |
 | `ZERF_ENFORCE_CSRF` | no | !DEV | Enforce CSRF double-submit tokens |
 | `ZERF_ENFORCE_ORIGIN` | no | true if origins set | Enforce Origin/Referer checking |
-| `ZERF_TRUST_PROXY` | no | true | Trust X-Forwarded-* headers |
+| `ZERF_TRUST_PROXY` | no | true | Take the client address for the login lockout from `X-Real-IP` (set by Caddy). The local compose file sets it to false, because there a client could forge the header |
 
 `ZERF_SESSION_SECRET` is rejected at startup if it contains placeholder values like `please-change` or `change-me`.
 
@@ -1098,7 +1098,7 @@ Supported languages: `en` (en-US) and `de` (de-DE). Stored in localStorage key `
 
 ## Security model
 
-- **Passwords**: Argon2id; 5 failed attempts per 15 min lockout
+- **Passwords**: Argon2id, at most 2-8 hashes at once (`services::auth::PASSWORD_HASH_SLOTS`); lockout after 5 failed attempts per email and client in 15 min (`middleware::auth::client_key`: `X-Real-IP` behind Caddy, else the peer address, IPv6 by /64), and after 50 per email from all clients together. `SessionDb::start_login_attempt` checks both limits and records the attempt as failed in one step under a per-email advisory lock, *before* the password is checked; `record_successful_login` takes it back. Counting after the check let parallel requests slip past the limit
 - **Sessions**: 256-bit random tokens (HttpOnly/Secure/SameSite=Strict), 4d idle / 14d absolute timeout
 - **CSRF**: SameSite=Strict + Origin/Referer check + X-CSRF-Token double-submit
 - **Database auth**: SCRAM-SHA-256, checksums, internal-only Docker network
