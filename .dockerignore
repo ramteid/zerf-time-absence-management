@@ -24,6 +24,9 @@ data
 # Docker and deployment
 docker/*
 !docker/Dockerfile
+# The SQL that sets up the app's database account; backup.Dockerfile COPYs it
+# into the image the one-shot db-setup service runs.
+!docker/app-role.sql
 Caddyfile
 caddy_data
 caddy_config

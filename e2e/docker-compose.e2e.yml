@@ -9,6 +9,8 @@
 services:
   postgres:
     container_name: zerf-e2e-postgres
+  db-setup:
+    container_name: zerf-e2e-db-setup
   app:
     container_name: zerf-e2e-app
   backup:

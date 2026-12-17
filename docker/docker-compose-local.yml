@@ -102,6 +102,53 @@ services:
       # cannot reach the backup container even though both are on internal nets.
       - backup_net
 
+  # One-shot step before the app starts: gives the app its own database account
+  # with only the rights it needs (docker/app-role.sql) and hands Zerf's tables
+  # to it. Runs on every start and exits; safe to repeat. It is the only
+  # container besides postgres and backup that holds the superuser password,
+  # and it holds it only for the seconds it runs.
+  db-setup:
+    # The small backup image carries psql and the script. Listed with the same
+    # build as the backup service, so a local build never tries to pull it.
+    image: ghcr.io/ramteid/zerf-time-absence-management-backup:${ZERF_VERSION:-latest}
+    build:
+      context: ..
+      dockerfile: docker/backup.Dockerfile
+      args:
+        ZERF_GIT_COMMIT: ${ZERF_GIT_COMMIT:-unknown}
+    container_name: zerf-db-setup
+    restart: "no"
+    # nobody: psql needs no rights of its own.
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - PGHOST=postgres
+      - PGPORT=5432
+      - PGDATABASE=${ZERF_POSTGRES_DB:-zerf}
+      - PGUSER=${ZERF_POSTGRES_USER:-zerf}
+      - PGPASSWORD=${ZERF_POSTGRES_PASSWORD:?ZERF_POSTGRES_PASSWORD must be set in .env (openssl rand -hex 32)}
+      - ZERF_APP_DB_USER=${ZERF_APP_DB_USER:-zerf_app}
+      - ZERF_APP_DB_PASSWORD=${ZERF_APP_DB_PASSWORD:?ZERF_APP_DB_PASSWORD must be set in .env (openssl rand -hex 32; start_local.sh and start_public.sh add it)}
+    # psql reads the connection from the PG* variables and the account's name
+    # and password from ZERF_APP_DB_* (see the file).
+    entrypoint:
+      ["psql", "--no-psqlrc", "--quiet", "-v", "ON_ERROR_STOP=1", "-f", "/usr/local/share/zerf/app-role.sql"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+    networks:
+      - private
+
   app:
     image: ghcr.io/ramteid/zerf-time-absence-management:${ZERF_VERSION:-latest}
     build:
@@ -124,9 +171,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      db-setup:
+        condition: service_completed_successfully
     environment:
-      - ZERF_DATABASE_URL=${ZERF_DATABASE_URL:-postgres://${ZERF_POSTGRES_USER:-zerf}:${ZERF_POSTGRES_PASSWORD:?ZERF_POSTGRES_PASSWORD must be set in .env (openssl rand -hex 32)}@postgres:5432/${ZERF_POSTGRES_DB:-zerf}?sslmode=disable}
-      - ZERF_SESSION_SECRET=${ZERF_SESSION_SECRET:?ZERF_SESSION_SECRET must be set in .env (>=32 chars random)}
+      # The app's own account (see db-setup), never the superuser.
+      - ZERF_DATABASE_URL=${ZERF_DATABASE_URL:-postgres://${ZERF_APP_DB_USER:-zerf_app}:${ZERF_APP_DB_PASSWORD:?ZERF_APP_DB_PASSWORD must be set in .env (openssl rand -hex 32; start_local.sh and start_public.sh add it)}@postgres:5432/${ZERF_POSTGRES_DB:-zerf}?sslmode=disable}
       - ZERF_BIND=0.0.0.0:3333
       - ZERF_PUBLIC_URL=http://localhost:3333
       - ZERF_SECURE_COOKIES=false

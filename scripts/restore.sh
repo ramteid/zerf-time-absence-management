@@ -629,6 +629,40 @@ if [ "$restore_exit" -ne 0 ]; then
     exit 1
 fi
 
+# -- Hand the restored tables to the app's database account --------------------
+#
+# pg_restore --no-owner leaves every restored object owned by the superuser,
+# but the app connects with its own, restricted account (docker/app-role.sql,
+# also run by the db-setup service on every start). Without this step the app
+# could not read its own tables. An installation whose .env has no
+# ZERF_APP_DB_PASSWORD yet still connects the app as the superuser, so there is
+# nothing to hand over. Name and passwords reach the container as environment
+# variables, never on a command line.
+if [ -n "${ZERF_APP_DB_PASSWORD:-}" ]; then
+    echo "Handing the restored tables to the app's database account..."
+    export ZERF_APP_DB_USER="${ZERF_APP_DB_USER:-zerf_app}"
+    handover_exit=0
+    PGPASSWORD="$ZERF_POSTGRES_PASSWORD" docker exec -i \
+        -e PGPASSWORD -e ZERF_APP_DB_USER -e ZERF_APP_DB_PASSWORD \
+        "$POSTGRES_CONTAINER" \
+        psql \
+            --host 127.0.0.1 \
+            --username "$ZERF_POSTGRES_USER" \
+            --dbname "$ZERF_POSTGRES_DB" \
+            --no-psqlrc --quiet \
+            -v ON_ERROR_STOP=1 \
+            -f - \
+        <"$ROOT/docker/app-role.sql" || handover_exit=$?
+    if [ "$handover_exit" -ne 0 ]; then
+        echo ""
+        echo "ERROR: the data was restored, but handing it to the app's database" >&2
+        echo "account failed (status $handover_exit). The app could not read it." >&2
+        echo "Review the output above, then restart the stack with start_local.sh or" >&2
+        echo "start_public.sh, which repeats this step before the app starts." >&2
+        exit 1
+    fi
+fi
+
 echo ""
 echo "Restore complete."
 echo ""

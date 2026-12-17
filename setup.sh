@@ -104,8 +104,8 @@ set_env_value() {
   sed -i "s|^$1=.*$|$1=$2|" "$env_tmp"
 }
 
-set_env_value ZERF_SESSION_SECRET "$(random_hex)"
 set_env_value ZERF_POSTGRES_PASSWORD "$(random_hex)"
+set_env_value ZERF_APP_DB_PASSWORD "$(random_hex)"
 set_env_value ZERF_DB_ENCRYPTION_KEY "$(random_hex)"
 set_env_value ZERF_POSTGRES_USER zerf
 set_env_value ZERF_POSTGRES_DB zerf
@@ -113,7 +113,7 @@ set_env_value ZERF_POSTGRES_DB zerf
 [ -z "$domain" ] || set_env_value ZERF_DOMAIN "$domain"
 
 # Every required value must be set now, otherwise compose would fail later.
-required_keys="ZERF_SESSION_SECRET ZERF_POSTGRES_PASSWORD ZERF_DB_ENCRYPTION_KEY ZERF_POSTGRES_USER ZERF_POSTGRES_DB"
+required_keys="ZERF_POSTGRES_PASSWORD ZERF_APP_DB_PASSWORD ZERF_DB_ENCRYPTION_KEY ZERF_POSTGRES_USER ZERF_POSTGRES_DB"
 [ -z "$domain" ] || required_keys="$required_keys ZERF_DOMAIN"
 for key in $required_keys; do
   if ! grep -Eq "^$key=.+" "$env_tmp"; then

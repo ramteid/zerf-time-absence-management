@@ -280,11 +280,13 @@ SSH, such as VPN access, DNSSEC, DKIM and internal certificate authorities.
 
 ## Secrets & configuration
 
-* `ZERF_SESSION_SECRET` is **required**, ≥ 32 characters, must not be a
-  known placeholder; the app refuses to start otherwise. Generate with
-  `openssl rand -hex 32` and store in `.env` with `chmod 600`.
-* `ZERF_POSTGRES_PASSWORD` is **required** for the bundled database and
-  should likewise be generated with `openssl rand -hex 32`.
+* `ZERF_POSTGRES_PASSWORD` is **required** for the bundled database's
+  superuser. Generate it with `openssl rand -hex 32` and store it in `.env`
+  with `chmod 600`. Only postgres, the backup container and the one-shot
+  `db-setup` step hold it; the app never does.
+* `ZERF_APP_DB_PASSWORD` is the password of the app's own database account
+  (`zerf_app`, see "Database account" below). `setup.sh` generates it, and
+  `start_local.sh` / `start_public.sh` add it to an older `.env` that lacks it.
 * `.env` is git-ignored. `.env.example` documents every variable.
 * `docker-compose.yml` references variables with `:?` so the stack refuses to
   start when a critical secret is missing.
@@ -294,6 +296,24 @@ SSH, such as VPN access, DNSSEC, DKIM and internal certificate authorities.
   responses or `audit_log` snapshots.
 * Internal/database errors return a generic message to the client; SQL text and
   stack details are logged server-side only.
+
+## Database account
+
+The app does not connect as the database superuser. A superuser may do anything
+in PostgreSQL, including reading files and running programs on the database
+server, so a hole in the app would have reached all of that. Instead the app
+uses `zerf_app` (`ZERF_APP_DB_USER`), which is `NOSUPERUSER NOCREATEDB
+NOCREATEROLE NOREPLICATION NOBYPASSRLS` and owns the objects in schema `public`
+(it runs the migrations, so it must be able to change their structure).
+
+`docker/app-role.sql` sets this up and can run any number of times. The
+one-shot `db-setup` service runs it as the superuser before every app start: it
+creates the account, re-asserts its attributes and password, and hands every
+object in `public` that does not belong to an extension (pg_tde's functions
+stay with the superuser) to the account. `scripts/restore.sh` runs the same file
+after a restore, because `pg_restore --no-owner` leaves the restored objects
+owned by the superuser. Account name and passwords reach psql as environment
+variables, never on a command line.
 
 ## Container & runtime
 
@@ -380,7 +400,7 @@ end-to-end tests).
 ## Operational checklist
 
 1. `cp .env.example .env && chmod 600 .env`
-2. Replace `ZERF_SESSION_SECRET` and `ZERF_POSTGRES_PASSWORD` with `openssl rand -hex 32` outputs.
+2. Replace `ZERF_POSTGRES_PASSWORD` and `ZERF_APP_DB_PASSWORD` with `openssl rand -hex 32` outputs.
 3. Set `ZERF_DOMAIN` in `.env`.
 4. `./start_public.sh` — open the application in your browser to create the initial admin account.
 5. Sign in with the credentials you just created, then add real users.

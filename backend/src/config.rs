@@ -3,7 +3,6 @@ use std::env;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub database_url: String,
-    pub session_secret: String,
     pub app_version: String,
     pub git_commit: String,
 
@@ -41,15 +40,6 @@ fn env_bool(key: &str, default: bool) -> bool {
 impl Config {
     pub fn from_env() -> Self {
         let database_url = env::var("ZERF_DATABASE_URL").expect("ZERF_DATABASE_URL must be set");
-        let session_secret = env::var("ZERF_SESSION_SECRET")
-            .expect("ZERF_SESSION_SECRET must be set; generate one with: openssl rand -hex 32");
-        if session_secret.len() < 32 {
-            panic!("ZERF_SESSION_SECRET must be at least 32 characters");
-        }
-        let secret_lower = session_secret.to_lowercase();
-        if secret_lower.contains("please-change") || secret_lower.contains("change-me") {
-            panic!("ZERF_SESSION_SECRET is using a default/placeholder value — replace it with a real random secret");
-        }
 
         let public_url = env::var("ZERF_PUBLIC_URL")
             .ok()
@@ -73,7 +63,6 @@ impl Config {
 
         Self {
             database_url,
-            session_secret,
             app_version: env::var("ZERF_VERSION")
                 .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into()),
             git_commit: env::var("ZERF_GIT_COMMIT").unwrap_or_else(|_| "unknown".into()),
@@ -103,7 +92,6 @@ mod tests {
         let _guard = env_lock().lock().expect("env lock poisoned");
         let keys = [
             "ZERF_DATABASE_URL",
-            "ZERF_SESSION_SECRET",
             "ZERF_VERSION",
             "ZERF_GIT_COMMIT",
             "ZERF_BIND",
@@ -157,10 +145,6 @@ mod tests {
         with_env(
             &[
                 ("ZERF_DATABASE_URL", Some("postgres://localhost/db")),
-                (
-                    "ZERF_SESSION_SECRET",
-                    Some("01234567890123456789012345678901"),
-                ),
                 ("ZERF_PUBLIC_URL", Some("https://zerf.example/")),
                 ("ZERF_ALLOWED_ORIGINS", None),
                 ("ZERF_DEV", Some("false")),
@@ -184,10 +168,6 @@ mod tests {
         with_env(
             &[
                 ("ZERF_DATABASE_URL", Some("postgres://localhost/db")),
-                (
-                    "ZERF_SESSION_SECRET",
-                    Some("01234567890123456789012345678901"),
-                ),
                 ("ZERF_VERSION", Some("dev")),
             ],
             || {
@@ -201,10 +181,6 @@ mod tests {
         with_env(
             &[
                 ("ZERF_DATABASE_URL", Some("postgres://localhost/db")),
-                (
-                    "ZERF_SESSION_SECRET",
-                    Some("01234567890123456789012345678901"),
-                ),
                 ("ZERF_PUBLIC_URL", Some("https://public.example")),
                 (
                     "ZERF_ALLOWED_ORIGINS",

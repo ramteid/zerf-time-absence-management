@@ -40,3 +40,9 @@ RUN apk upgrade --no-cache && \
 # scripts/backup.sh in the build context.
 COPY scripts/backup.sh /usr/local/bin/backup.sh
 RUN chmod 0755 /usr/local/bin/backup.sh
+
+# The same small image (it carries psql) also runs the one-shot db-setup
+# service, which gives the app its own restricted database account. A matching
+# .dockerignore exception keeps the file in the build context.
+COPY docker/app-role.sql /usr/local/share/zerf/app-role.sql
+RUN chmod 0644 /usr/local/share/zerf/app-role.sql

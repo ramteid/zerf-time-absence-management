@@ -893,7 +893,6 @@ The admin's SMTP test sends no message and needs none.
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
 | `ZERF_DATABASE_URL` | yes | - | PostgreSQL connection string |
-| `ZERF_SESSION_SECRET` | yes | - | >= 32 chars random secret (`openssl rand -hex 32`) |
 | `ZERF_BIND` | no | `0.0.0.0:3333` | HTTP listen address |
 | `ZERF_STATIC_DIR` | no | `static` | Frontend asset directory |
 | `ZERF_PUBLIC_URL` | no | - | Public HTTPS URL (password reset links, CORS) |
@@ -903,8 +902,6 @@ The admin's SMTP test sends no message and needs none.
 | `ZERF_ENFORCE_CSRF` | no | !DEV | Enforce CSRF double-submit tokens |
 | `ZERF_ENFORCE_ORIGIN` | no | true if origins set | Enforce Origin/Referer checking |
 | `ZERF_TRUST_PROXY` | no | true | Take the client address for the login lockout from `X-Real-IP` (set by Caddy). The local compose file sets it to false, because there a client could forge the header |
-
-`ZERF_SESSION_SECRET` is rejected at startup if it contains placeholder values like `please-change` or `change-me`.
 
 ### Database schema (key tables)
 
@@ -1101,7 +1098,7 @@ Supported languages: `en` (en-US) and `de` (de-DE). Stored in localStorage key `
 - **Passwords**: Argon2id, at most 2-8 hashes at once (`services::auth::PASSWORD_HASH_SLOTS`); lockout after 5 failed attempts per email and client in 15 min (`middleware::auth::client_key`: `X-Real-IP` behind Caddy, else the peer address, IPv6 by /64), and after 50 per email from all clients together. `SessionDb::start_login_attempt` checks both limits and records the attempt as failed in one step under a per-email advisory lock, *before* the password is checked; `record_successful_login` takes it back. Counting after the check let parallel requests slip past the limit
 - **Sessions**: 256-bit random tokens (HttpOnly/Secure/SameSite=Strict), 4d idle / 14d absolute timeout
 - **CSRF**: SameSite=Strict + Origin/Referer check + X-CSRF-Token double-submit
-- **Database auth**: SCRAM-SHA-256, checksums, internal-only Docker network
+- **Database auth**: SCRAM-SHA-256, checksums, internal-only Docker network. The app connects as `zerf_app`, never as the superuser: `docker/app-role.sql` (run by the one-shot `db-setup` service before every app start, and by `scripts/restore.sh` after a restore) creates that account without superuser rights and hands it every non-extension object in schema `public`. Its password is `ZERF_APP_DB_PASSWORD`; the start scripts add one to an older `.env`
 - **Data at rest**: [pg_tde](https://docs.percona.com/pg-tde/) (Percona Transparent Data Encryption) encrypts all tables and WAL segments at the PostgreSQL storage layer. The pg_tde principal key is auto-generated on first start, then encrypted with `ZERF_DB_ENCRYPTION_KEY` (AES-256-CBC, PBKDF2) and stored as `pg_tde_keyring.enc` in the data volume. On each container start the custom entrypoint decrypts the blob into a Docker-managed in-memory tmpfs (`/var/lib/pg_tde_keyring`); no elevated container capabilities are needed.
 - **Backups**: Each backup is a zip archive (`zerf-<ts>.zip`) whose `dump.enc` entry is AES-256-CBC encrypted (PBKDF2, 100 000 iterations) using the same `ZERF_DB_ENCRYPTION_KEY`. One key governs both layers.
 - **Audit log**: All mutations logged with JSON snapshots; passwords and secrets never logged
@@ -1134,7 +1131,9 @@ once the old certificate is moved away; `SECURITY.md` has the steps and
 > deployment use `start_public.sh`, which terminates TLS at Caddy and re-enables
 > secure cookies and Origin enforcement.
 
-The PostgreSQL container is built from `docker/postgres.Dockerfile` (based on `percona/percona-distribution-postgresql:18`, which bundles pg_tde). A custom entrypoint (`docker/entrypoint-postgres.sh`) decrypts the pg_tde keyring from the data volume into an in-memory tmpfs before handing off to the official postgres entrypoint. The container runs with `cap_drop: [ALL]` and re-adds only the minimal capability set its root→gosu startup needs (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`); `app` and `backup` run with `cap_drop: [ALL]` and no added capabilities. All three set `no-new-privileges`.
+The PostgreSQL container is built from `docker/postgres.Dockerfile` (based on `percona/percona-distribution-postgresql:18`, which bundles pg_tde). A custom entrypoint (`docker/entrypoint-postgres.sh`) decrypts the pg_tde keyring from the data volume into an in-memory tmpfs before handing off to the official postgres entrypoint. The container runs with `cap_drop: [ALL]` and re-adds only the minimal capability set its root→gosu startup needs (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`); `app`, `backup` and `db-setup` run with `cap_drop: [ALL]` and no added capabilities. All of them set `no-new-privileges`.
+
+`db-setup` is a one-shot service on the backup image (it needs only psql and `docker/app-role.sql`, which `backup.Dockerfile` copies in). It runs as the superuser before every app start, sets up the app's restricted database account and exits; the app waits for it (`service_completed_successfully`). It is the only place besides postgres and backup that holds `ZERF_POSTGRES_PASSWORD`, and the app container never sees that password.
 
 ### Docker images
 
@@ -1143,7 +1142,7 @@ The PostgreSQL container is built from `docker/postgres.Dockerfile` (based on `p
 | `zerf-time-absence-management` | `docker/app.Dockerfile` | Rust/Axum backend + frontend assets |
 | `zerf-time-absence-management-postgres` | `docker/postgres.Dockerfile` | Percona PostgreSQL 18 with pg_tde |
 | `zerf-time-absence-management-caddy` | `docker/Caddyfile.Dockerfile` | Caddy reverse proxy (built with the caddy-ratelimit module) |
-| `zerf-time-absence-management-backup` | `docker/backup.Dockerfile` | PostgreSQL 18 client + curl, with `scripts/backup.sh` baked in (self-contained — no host bind-mount). Built from the repo root so the script is in the build context. |
+| `zerf-time-absence-management-backup` | `docker/backup.Dockerfile` | PostgreSQL 18 client + curl, with `scripts/backup.sh` baked in (self-contained — no host bind-mount). Built from the repo root so the script is in the build context. Also runs the one-shot `db-setup` service (`docker/app-role.sql` is copied in). |
 
 The `backup` service in `docker-compose-local.yml` is connected to two networks:
 - `backup_net` — internal network shared with `db`, required for `pg_dump`.
@@ -1154,10 +1153,10 @@ The `backup` service in `docker-compose-local.yml` is connected to two networks:
 | Script | Purpose |
 |--------|---------|
 | `setup.sh` | One-step first install: creates `.env` from `.env.example` with random secrets, then starts the stack via `start_local.sh` (or `start_public.sh` with `--domain`). Does nothing at all if `.env` exists, and refuses when the `zerf_postgres_*` volumes exist without one (a new key could not open them) |
-| `start_local.sh` | Start local stack (set `DEBUG=true` in `.env` for debug build) |
-| `start_public.sh` | Start public stack |
+| `start_local.sh` | Start local stack (set `DEBUG=true` in `.env` for debug build). Adds a generated `ZERF_APP_DB_PASSWORD` to an `.env` that lacks one |
+| `start_public.sh` | Start public stack. Adds a generated `ZERF_APP_DB_PASSWORD` to an `.env` that lacks one |
 | `scripts/backup.sh` | Dump, AES-encrypt, and bundle into a single zip archive (`zerf-<ts>.zip`, or `zerf-<ts>-manual.zip` for an on-demand backup — see `backup_requested_at` below), then optionally upload that archive to a Nextcloud share. The zip contains `dump.enc` (encrypted pg_dump), `metadata` (plaintext provenance), and — when the keyring volume is mounted at `/keyring-src` — `keyring.enc` (already-AES-encrypted pg_tde keyring for physical PGDATA recovery). Backup interval is read from `app_settings` at runtime via `psql`; local retention is a fixed count (the 10 most recent archives), tracked independently for scheduled and manual runs so repeated manual backups can never evict scheduled history. Refactored into sourceable functions (guarded by `BACKUP_LIB_ONLY=1`) for bats unit tests. |
-| `scripts/restore.sh` | Interactive: extract and decrypt a backup archive, then restore it into the live instance. Supports both the new zip format (`zerf-<ts>.zip`) and legacy encrypted dumps (`zerf-<ts>.dump.enc`). `--keyring [DIR]` extracts the `keyring.enc` entry from the selected archive for physical recovery without touching the database. Container names, the backup volume, and the `.env` path default to the production values but are overridable (`ZERF_RESTORE_POSTGRES_CONTAINER`, `ZERF_RESTORE_APP_CONTAINER`, `ZERF_RESTORE_BACKUP_VOLUME`, `ZERF_RESTORE_ENV_FILE`) — used by `e2e/backup-restore-check.sh` to run it non-interactively against the isolated e2e stack. Requires `unzip` on the host. |
+| `scripts/restore.sh` | Interactive: extract and decrypt a backup archive, then restore it into the live instance. Supports both the new zip format (`zerf-<ts>.zip`) and legacy encrypted dumps (`zerf-<ts>.dump.enc`). `--keyring [DIR]` extracts the `keyring.enc` entry from the selected archive for physical recovery without touching the database. Container names, the backup volume, and the `.env` path default to the production values but are overridable (`ZERF_RESTORE_POSTGRES_CONTAINER`, `ZERF_RESTORE_APP_CONTAINER`, `ZERF_RESTORE_BACKUP_VOLUME`, `ZERF_RESTORE_ENV_FILE`) — used by `e2e/backup-restore-check.sh` to run it non-interactively against the isolated e2e stack. Requires `unzip` on the host. After restoring it runs `docker/app-role.sql`, because `--no-owner` leaves the restored objects owned by the superuser and the app connects as `zerf_app`. |
 | `scripts/backup.bats` | bats unit tests for `backup.sh` helper functions (parse_share_url, interval resolution, upload credential handling, 0-byte rejection, zip archive creation with and without keyring, keyring-copy failure handling, retention pruning). Requires `zip` and `unzip` in the test environment. |
 | `e2e/backup-restore-check.sh` | Final step of `e2e/run.sh`: triggers a real backup cycle, verifies the zip archive and its entries (dump.enc, metadata, keyring.enc), mutates the live e2e database, restores via `scripts/restore.sh`, and verifies the mutation is undone, every table's row count matches the pre-backup snapshot, and (via `e2e/post-restore-ui-check.mjs`, a real browser) the restored data renders in the app's UI. |
 
