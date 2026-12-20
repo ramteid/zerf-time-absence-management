@@ -5,6 +5,17 @@ import { defineConfig, devices } from "@playwright/test";
 // stack, BASE_URL falls back to the local-mode default published by start_local.sh.
 const baseURL = process.env.BASE_URL || "http://localhost:3333";
 
+// The suite's "today" must be the app's. The app counts days in the
+// organisation's time zone (Europe/Berlin, the default the e2e stack keeps),
+// but a CI runner's clock runs on UTC. For an hour or two every night the two
+// disagree about the date, and on a Sunday night about the week: the
+// week-by-week dashboard spec (11b) then placed its absences one week off and
+// failed. Setting TZ here, in the config the runner and every worker load,
+// puts every Date the specs create on Berlin time; timezoneId below does the
+// same for the browser.
+const APP_TIME_ZONE = "Europe/Berlin";
+process.env.TZ = APP_TIME_ZONE;
+
 export default defineConfig({
   testDir: "./tests",
   // The full flow (admin setup → user creation → bookings → approvals) is one
@@ -28,6 +39,7 @@ export default defineConfig({
     video: "retain-on-failure",
     // Local mode serves plain HTTP with non-secure cookies; nothing TLS-specific.
     ignoreHTTPSErrors: true,
+    timezoneId: APP_TIME_ZONE,
   },
   projects: [
     {

@@ -70,13 +70,16 @@ export function writeCredential(role, email, password) {
 //     never before the user's start date);
 //   - positive offsets push absence requests safely into the future so they
 //     never collide with each other or with already-booked time entries.
-// The offsets used by callers are large (weeks), so the exact wall-clock
-// time and a one-day timezone skew between the test runner and the app's
-// configured timezone never change which calendar day this lands on.
+// The date is the local one, and playwright.config.js sets the local time
+// zone to the app's, so "today" here is the app's today. toISOString() would
+// give the UTC date instead, which is still yesterday for the first hour or
+// two after midnight in Berlin.
 export function isoOffset(days) {
   const date = new Date();
   date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
 }
 
 // All holiday dates (YYYY-MM-DD) known to the app for the current and next
@@ -111,9 +114,8 @@ async function holidayDates(request) {
 // Walking forward to the first bookable day makes the dates deterministic
 // regardless of when the suite runs. Callers' offsets are spaced ≥ 5 days
 // apart and holidays are sparse, so the small forward shifts can never make
-// two ranges collide. The weekday is derived from the ISO string itself
-// (UTC), matching how isoOffset slices the date, so a runner in a non-UTC
-// timezone cannot misclassify the day around midnight.
+// two ranges collide. The weekday is derived from the ISO string itself, so it
+// is always the weekday of exactly the date returned.
 export async function bookableDateOffset(request, minOffsetDays) {
   const holidays = await holidayDates(request);
   for (let offset = minOffsetDays; offset <= minOffsetDays + 60; offset++) {
