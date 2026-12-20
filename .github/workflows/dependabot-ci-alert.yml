@@ -4,13 +4,15 @@ name: Dependabot CI alert
 # red CI run is the only case that needs a human. The repo is not watched for
 # every PR event any more; instead a failed run opens an issue assigned to the
 # maintainer, which notifies even with "participating" notifications. The issue
-# is closed again when CI turns green or the PR is closed.
+# is closed again when CI turns green or the PR is closed. The closed event
+# comes through plain pull_request: GitHub blocks pull_request_target on public
+# repositories by default.
 
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-  pull_request_target:
+  pull_request:
     types: [closed]
     branches: [main]
 
@@ -55,7 +57,7 @@ jobs:
   pr-closed:
     name: Close alert issue of a closed PR
     if: >-
-      github.event_name == 'pull_request_target'
+      github.event_name == 'pull_request'
       && github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:

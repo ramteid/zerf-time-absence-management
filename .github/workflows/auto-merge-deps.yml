@@ -1,11 +1,13 @@
 name: Auto-merge Dependabot
 
-# NOTE: must use pull_request_target so the GITHUB_TOKEN has write
-# permissions on Dependabot-authored PRs (on plain pull_request events
-# Dependabot PRs receive a read-only token, which would make the
-# approve/merge calls fail with 403).
+# Runs on plain pull_request, not pull_request_target: GitHub blocks
+# pull_request_target on public repositories by default (the run ends in a
+# startup failure). A run Dependabot triggers starts with a read-only token,
+# and the `permissions` block below raises it, so the approve and merge calls
+# work. Dependabot's branches live in this repository, so this is not a fork
+# PR and needs no pull_request_target.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
 
