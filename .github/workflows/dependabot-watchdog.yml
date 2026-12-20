@@ -1,0 +1,70 @@
+name: Dependabot watchdog
+
+# Dependabot PRs merge themselves: CI runs, and auto-merge-deps.yml switches
+# auto-merge on. A Dependabot PR that is still open a day later means that
+# chain broke, and the break can be silent. In December 2026 GitHub stopped
+# starting pull_request_target workflows on public repositories, so the
+# auto-merge workflow never ran and its own failure report never ran either.
+# GitHub only tells the actor of a failed run, which was Dependabot, so nobody
+# heard of it and the PRs sat for six days.
+#
+# This check does not ask why a PR is stuck, only whether one is, so it also
+# catches causes nobody has thought of yet. It runs on a schedule, which no
+# pull-request policy can block. It keeps one issue, assigned to the
+# maintainer: opened when a PR is stuck, updated while any are, closed once
+# none is left.
+
+on:
+  schedule:
+    # Daily. Dependabot opens its PRs on Monday morning (dependabot.yml).
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: read
+
+env:
+  MAINTAINER: ramteid
+  # A Dependabot PR open for longer than this counts as stuck. A healthy one
+  # is merged within an hour or so of being opened or rebased.
+  STUCK_AFTER_HOURS: 24
+  ISSUE_TITLE: Dependabot PRs are not being merged
+
+jobs:
+  stuck-prs:
+    name: Report stuck Dependabot PRs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open, update or close the alert issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          stuck=$(gh pr list --repo "$GITHUB_REPOSITORY" --app dependabot --state open --limit 100 \
+            --json number,title,createdAt \
+            --jq "map(select(now - (.createdAt | fromdateiso8601) > ${STUCK_AFTER_HOURS} * 3600))
+                  | sort_by(.number) | .[]
+                  | \"- #\(.number) \(.title) (open since \(.createdAt[:10]))\"")
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --label dependencies --state open \
+            --json number,title --jq '[.[] | select(.title == env.ISSUE_TITLE) | .number] | first // empty')
+
+          if [ -z "$stuck" ]; then
+            [ -z "$existing" ] || gh issue close "$existing" --repo "$GITHUB_REPOSITORY" \
+              --comment "No Dependabot PR is stuck any more."
+            exit 0
+          fi
+
+          workflow_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/auto-merge-deps.yml"
+          body="These Dependabot PRs have been open for more than ${STUCK_AFTER_HOURS} hours."
+          body+=" They normally merge themselves once CI is green, so something in that chain is broken."
+          body+=" Check each PR's checks and the runs of the auto-merge workflow: ${workflow_url}"
+          body+=$'\n\n'"${stuck}"$'\n\n'"This issue closes itself once no Dependabot PR is stuck."
+
+          if [ -z "$existing" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --label dependencies \
+              --assignee "$MAINTAINER" --title "$ISSUE_TITLE" --body "$body"
+          else
+            # The maintainer was notified when the issue was opened; keeping
+            # the list current is enough, without a daily comment.
+            gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          fi
