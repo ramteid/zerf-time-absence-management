@@ -62,6 +62,18 @@ const adminRows = [
 
 const sampleRows = [adminRows[1]];
 
+// The page orders people by role, not as the server sent them, so a test finds
+// a person's row by their name.
+function rowOf(target, firstName) {
+  return [...target.querySelectorAll(".team-setting-row")].find((row) =>
+    row.textContent.includes(firstName),
+  );
+}
+
+function boxesOf(row) {
+  return [...row.querySelectorAll('input[type="checkbox"]')];
+}
+
 describe("TeamSettings", () => {
   let target;
   let component;
@@ -108,15 +120,10 @@ describe("TeamSettings", () => {
       expect(captions).toEqual(["Weeks", "Edit requests"]);
     }
     // Alice has neither, Bob has both.
-    const ticked = rows.map((row) =>
-      [...row.querySelectorAll('input[type="checkbox"]')].map(
-        (box) => box.checked,
-      ),
-    );
-    expect(ticked).toEqual([
-      [false, false],
-      [true, true],
-    ]);
+    const ticked = (firstName) =>
+      boxesOf(rowOf(target, firstName)).map((box) => box.checked);
+    expect(ticked("Alice")).toEqual([false, false]);
+    expect(ticked("Bob")).toEqual([true, true]);
   });
 
   it("does not let a team lead change their own row", async () => {
@@ -125,15 +132,13 @@ describe("TeamSettings", () => {
     component = mount(TeamSettings, { target });
     await waitForText(target, "Bob");
 
-    const [ownRow, otherRow] = [
-      ...target.querySelectorAll(".team-setting-row"),
-    ];
-    for (const box of ownRow.querySelectorAll('input[type="checkbox"]')) {
-      expect(box.disabled).toBe(true);
-    }
-    for (const box of otherRow.querySelectorAll('input[type="checkbox"]')) {
-      expect(box.disabled).toBe(false);
-    }
+    // The signed-in lead is Alice (user 1); Bob is somebody she approves.
+    const ownBoxes = boxesOf(rowOf(target, "Alice"));
+    const otherBoxes = boxesOf(rowOf(target, "Bob"));
+    expect(ownBoxes).toHaveLength(2);
+    expect(otherBoxes).toHaveLength(2);
+    expect(ownBoxes.every((box) => box.disabled)).toBe(true);
+    expect(otherBoxes.some((box) => box.disabled)).toBe(false);
   });
 
   it("renders each team member's name in the list", async () => {
