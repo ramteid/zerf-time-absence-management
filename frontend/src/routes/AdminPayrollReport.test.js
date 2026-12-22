@@ -131,6 +131,16 @@ function clickButton(target, label) {
   return button;
 }
 
+// Clicks the "i" button that belongs to the field or section called `label`.
+function openExplanation(target, label, prefix = "Show explanation") {
+  const button = target.querySelector(
+    `button[aria-label="${prefix}: ${label}"]`,
+  );
+  expect(button, `info button for "${label}" not found`).toBeTruthy();
+  button.click();
+  return button;
+}
+
 describe("AdminPayrollReport", () => {
   let component;
   let target;
@@ -220,10 +230,48 @@ describe("AdminPayrollReport", () => {
 
     expect(target.textContent).toContain("Lohnmeldung automatisch senden");
     expect(target.textContent).toContain("Versandtag (1-28)");
-    expect(target.textContent).toContain(
-      "Sind noch Arbeitszeiten nicht genehmigt oder Abwesenheiten nicht entschieden",
-    );
     expect(target.textContent).not.toContain("am konfigurierten Tag");
+
+    // The explanation stays off the page until somebody asks for it.
+    expect(target.textContent).not.toContain("geht sie später von selbst raus");
+    openExplanation(
+      target,
+      "Lohnmeldung automatisch senden",
+      "Erklärung anzeigen",
+    );
+    await settle();
+    expect(target.querySelector('[role="note"]').textContent).toContain(
+      "Sind Arbeitszeiten noch nicht genehmigt oder Abwesenheiten noch nicht entschieden",
+    );
+  });
+
+  it("keeps who is in the report behind the info button", async () => {
+    component = mount(AdminPayrollReport, { target });
+    await settle();
+
+    expect(target.textContent).not.toContain("Admins never are.");
+    openExplanation(target, "People included");
+    await settle();
+    expect(target.querySelector('[role="note"]').textContent).toContain(
+      "All employees and assistants are in the report. Admins never are.",
+    );
+
+    // Each part of the form explains itself the same way.
+    for (const label of [
+      "Recipients",
+      "Send day (1-28)",
+      "Absences",
+      "Workdays and hours",
+      "Leave these people out",
+      "Send now",
+    ]) {
+      openExplanation(target, label);
+      await settle();
+      expect(
+        target.querySelector('[role="note"]').textContent.trim().length,
+        label,
+      ).toBeGreaterThan(20);
+    }
   });
 
   it("prefills the recipients field from the stored list", async () => {

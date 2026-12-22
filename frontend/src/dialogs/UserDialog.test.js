@@ -230,7 +230,7 @@ describe("UserDialog", () => {
     expect(target.textContent).toContain("Education leave");
   });
 
-  it("shows the optional hire date field with its explanatory helper text", async () => {
+  it("shows the optional hire date field and explains it behind its info button", async () => {
     // hire_date lets admins anchor leave proration on a real employment start
     // that predates the user's Zerf start_date — e.g. when onboarding someone
     // who already worked the full year before the team adopted Zerf. The field
@@ -243,9 +243,42 @@ describe("UserDialog", () => {
     await waitForText(target, "Add User");
 
     expect(target.textContent).toContain("Hire date");
-    expect(target.textContent).toContain(
+    // The explanation is not on the page until somebody asks for it.
+    expect(target.textContent).not.toContain(
       "Used to calculate the prorated leave-account entitlement",
     );
+
+    target
+      .querySelector('button[aria-label="Show explanation: Hire date"]')
+      .click();
+    await settle();
+
+    expect(target.querySelector('[role="note"]').textContent).toContain(
+      "Used to calculate the prorated leave-account entitlement",
+    );
+  });
+
+  it("keeps the explanations of an admin's switches behind info buttons", async () => {
+    // An admin's dialog carries two switches of its own, each with a sentence
+    // saying what it does. That sentence must not sit on the page.
+    const onClose = vi.fn();
+    component = mount(UserDialog, {
+      target,
+      props: { template: { role: "admin" }, onClose },
+    });
+    await waitForText(target, "Add User");
+    await settle();
+
+    const explained = [
+      ...target.querySelectorAll("button.info-tip-button"),
+    ].map((button) => button.getAttribute("aria-label"));
+    expect(explained).toEqual(
+      expect.arrayContaining([
+        "Show explanation: Enable time tracking",
+        "Show explanation: Receives notifications about technical system errors",
+      ]),
+    );
+    expect(target.textContent).not.toContain("management-only mode");
   });
 
   it("shows a clear button for the hire date only while it has a value", async () => {

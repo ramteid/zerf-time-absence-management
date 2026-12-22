@@ -1,5 +1,5 @@
 // File 4: the team lead's first login (forced password change), their own
-// Team Settings page (where they configure auto-approval for their direct
+// Auto-approval page (where they configure auto-approval for their direct
 // reports), and onboarding an assistant they manage directly.
 //
 // Per docs/user-guide.md, "team lead" is a distinct role from "admin": a
@@ -16,6 +16,7 @@ import {
   isoOffset,
   readCredentials,
   setDate,
+  settingsListRow,
   signIn,
   storageStatePath,
   writeCredential,
@@ -73,16 +74,12 @@ function waitForTeamSettingSave() {
 
 test("team lead: toggle and revert an auto-approval setting", async () => {
   await page.goto("/settings/team");
-  // TeamSettings.svelte lists every user this team lead approves, twice over
-  // — once in a "Time Submissions" section, once in "Edit Requests" — both
-  // rendered with the same `.team-setting-row` class. `.first()` after the
-  // email filter picks the Submissions-section row specifically (it's first
-  // in the template), giving us its "Auto-approve submissions" checkbox.
-  const employeeRow = page
-    .locator(".team-setting-row")
-    .filter({ hasText: EMPLOYEE.email })
-    .first();
-  const checkbox = employeeRow.locator('input[type="checkbox"]');
+  // TeamSettings.svelte lists every user this team lead approves, one row
+  // each, with two boxes: "Weeks" (handed-in weeks are approved without
+  // anybody looking) and "Edit requests". This test uses the first.
+  const checkbox = settingsListRow(page, EMPLOYEE.email).getByLabel("Weeks", {
+    exact: true,
+  });
 
   // Toggled on then immediately back off: this only exercises the
   // PUT /team-settings/{user_id} endpoint and its "Settings saved." toast.
@@ -175,15 +172,11 @@ test.describe(() => {
     page,
   }) => {
     await page.goto("/settings/categories");
-    // Each category list is one `.zf-card` whose rows are direct child
-    // <div>s (see AdminCategories.svelte) — matching on the row text rather
-    // than the whole card targets that one row's Edit button specifically.
     // "Core Duties" is the first seeded work category (see
     // repository/categories.rs's INITIAL_CATEGORIES) — granting just this
     // one is enough for the assistant to book a time entry.
-    await page
-      .locator(".zf-card > div", { hasText: "Core Duties" })
-      .getByRole("button")
+    await settingsListRow(page, "Core Duties")
+      .getByRole("button", { name: "Edit" })
       .click();
     let dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Edit Category")).toBeVisible();
@@ -196,9 +189,8 @@ test.describe(() => {
 
     // Same fix on the absence side — "Vacation" is the first seeded absence
     // category (see migrations/017_absence_categories.sql).
-    await page
-      .locator(".zf-card > div", { hasText: "Vacation" })
-      .getByRole("button")
+    await settingsListRow(page, "Vacation")
+      .getByRole("button", { name: "Edit" })
       .click();
     dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Edit Absence Category")).toBeVisible();
@@ -213,11 +205,9 @@ test.describe(() => {
 
 test("team lead: edit the assistant", async () => {
   await page.goto("/settings/team-users");
-  // Each user row is a direct child <div> of the .zf-card list; within a
-  // row the Edit button comes first (no accessible name), Archive second
-  // (has a title attribute) — so Edit is reached positionally.
-  const row = page.locator(".zf-card > div", { hasText: ASSISTANT.firstName });
-  await row.getByRole("button").first().click();
+  await settingsListRow(page, ASSISTANT.firstName)
+    .getByRole("button", { name: "Edit" })
+    .click();
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();

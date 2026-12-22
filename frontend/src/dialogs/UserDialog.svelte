@@ -9,6 +9,7 @@
   import DatePicker from "../DatePicker.svelte";
   import Icon from "../Icons.svelte";
   import TempPasswordDialog from "./TempPasswordDialog.svelte";
+  import InfoTip from "../lib/ui/InfoTip.svelte";
   import { sortUsersByRoleThenName } from "../lib/domain/users.js";
 
   export let template;
@@ -650,6 +651,12 @@
             <label class="zf-label" for="user-hire-date">
               {$t("Hire date")}
             </label>
+            <InfoTip
+              text={$t(
+                "Used to calculate the prorated leave-account entitlement for employees who already worked before they started using the application. Leave empty to use the start date.",
+              )}
+              label={$t("Hire date")}
+            />
             {#if hire_date}
               <button
                 type="button"
@@ -666,11 +673,6 @@
             bind:value={hire_date}
             container={dlg}
           />
-          <div class="field-hint">
-            {$t(
-              "Used to calculate the prorated leave-account entitlement for employees who already worked before they started using the application. Leave empty to use the start date.",
-            )}
-          </div>
         </div>
       </div>
       {#if !isAssistantRole}
@@ -688,7 +690,15 @@
             />
           </div>
           <fieldset class="weekday-picker">
-            <legend class="zf-label">{$t("Working days")}</legend>
+            <legend class="zf-field-label">
+              <span class="zf-label">{$t("Working days")}</span>
+              <InfoTip
+                text={$t(
+                  "A day that is not ticked carries no target hours, costs no leave day, and any time booked on it counts as overtime.",
+                )}
+                label={$t("Working days")}
+              />
+            </legend>
             <div class="weekday-options">
               {#each WEEKDAY_CHOICES as choice (choice.value)}
                 <label class="weekday-option">
@@ -703,18 +713,21 @@
                 </label>
               {/each}
             </div>
-            <div class="field-hint">
-              {$t(
-                "A day that is not ticked carries no target hours, costs no leave day, and any time booked on it counts as overtime.",
-              )}
-            </div>
           </fieldset>
         </div>
         {#if workingTimeChanged}
           <div class="working-time-change">
-            <label class="zf-label" for="user-changes-from">
-              {$t("Changes apply from")}
-            </label>
+            <div class="zf-field-label">
+              <label class="zf-label" for="user-changes-from">
+                {$t("Changes apply from")}
+              </label>
+              <InfoTip
+                text={$t(
+                  "Weeks before this date keep the hours and working days they were worked with.",
+                )}
+                label={$t("Changes apply from")}
+              />
+            </div>
             <DatePicker
               id="user-changes-from"
               bind:value={changes_from}
@@ -722,11 +735,6 @@
               max={changesFromLatest}
               container={dlg}
             />
-            <div class="field-hint">
-              {$t(
-                "Weeks before this date keep the hours and working days they were worked with.",
-              )}
-            </div>
           </div>
         {/if}
         {#if weeklyHoursHistory.length > 1}
@@ -750,9 +758,17 @@
         {/if}
         {#if showOpeningBalanceField}
           <div>
-            <label class="zf-label" for="user-opening-balance">
-              {$t("Flextime hours brought along")}
-            </label>
+            <div class="zf-field-label">
+              <label class="zf-label" for="user-opening-balance">
+                {$t("Flextime hours brought along")}
+              </label>
+              <InfoTip
+                text={$t(
+                  "Flextime hours this person has already built up elsewhere. Booked once on their start date. Negative means they start with a shortfall.",
+                )}
+                label={$t("Flextime hours brought along")}
+              />
+            </div>
             <input
               id="user-opening-balance"
               class="zf-input"
@@ -760,11 +776,6 @@
               inputmode="decimal"
               bind:value={flextime_opening_balance_hours}
             />
-            <div class="field-hint">
-              {$t(
-                "Flextime hours this person has already built up elsewhere. Booked once on their start date. Negative means they start with a shortfall.",
-              )}
-            </div>
           </div>
         {:else if !isNew}
           <div class="field-hint">
@@ -855,9 +866,12 @@
       {#if !isNew}
         <div class="field-toggle-row">
           <div>
-            <div class="field-toggle-row-title">{$t("Account active")}</div>
-            <div class="field-toggle-row-hint">
-              {$t("Inactive users cannot log in.")}
+            <div class="field-toggle-row-title">
+              {$t("Account active")}
+              <InfoTip
+                text={$t("Inactive users cannot log in.")}
+                label={$t("Account active")}
+              />
             </div>
           </div>
           <button
@@ -875,11 +889,12 @@
           <div>
             <div class="field-toggle-row-title">
               {$t("Enable time tracking")}
-            </div>
-            <div class="field-toggle-row-hint">
-              {$t(
-                "When disabled, this admin works in management-only mode (no time entries or absences).",
-              )}
+              <InfoTip
+                text={$t(
+                  "When disabled, this admin works in management-only mode (no time entries or absences).",
+                )}
+                label={$t("Enable time tracking")}
+              />
             </div>
           </div>
           <button
@@ -895,11 +910,14 @@
           <div>
             <div class="field-toggle-row-title">
               {$t("Receives notifications about technical system errors")}
-            </div>
-            <div class="field-toggle-row-hint">
-              {$t(
-                "When enabled, this admin is alerted in the app and by email about technical errors.",
-              )}
+              <InfoTip
+                text={$t(
+                  "When enabled, this admin is alerted in the app and by email about technical errors.",
+                )}
+                label={$t(
+                  "Receives notifications about technical system errors",
+                )}
+              />
             </div>
           </div>
           <button
@@ -954,7 +972,17 @@
       {/if}
       {#if requiresApprover}
         <div>
-          <div class="zf-label">{$t("Approvers (Team leads / Admins)")}</div>
+          <div class="zf-field-label">
+            <span class="zf-label">
+              {$t("Approvers (Team leads / Admins)")}
+            </span>
+            <InfoTip
+              text={$t(
+                "At least one approver is required for employees and team leads.",
+              )}
+              label={$t("Approvers (Team leads / Admins)")}
+            />
+          </div>
           {#if approvers.length === 0}
             <div class="empty-note">
               {$t("No eligible approvers found.")}
@@ -974,11 +1002,6 @@
               {/each}
             </div>
           {/if}
-          <div class="field-hint">
-            {$t(
-              "At least one approver is required for employees and team leads.",
-            )}
-          </div>
         </div>
       {/if}
       {#if isNew && allCategories.length > 0}

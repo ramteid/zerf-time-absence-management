@@ -28,7 +28,12 @@
   import Layout from "./Layout.svelte";
   import Login from "./routes/Login.svelte";
   import Setup from "./routes/Setup.svelte";
-  import SettingsTabs from "./routes/SettingsTabs.svelte";
+  import SettingsNav from "./routes/SettingsNav.svelte";
+  import {
+    canOpenSettings,
+    firstSettingsPage,
+    settingsRouteAccess,
+  } from "./lib/app/settingsNav.js";
 
   let booting = true;
   let bootNetworkError = false;
@@ -233,18 +238,27 @@
     "/account": () => import("./routes/Account.svelte"),
     "/dashboard": () => import("./routes/Dashboard.svelte"),
     "/reports": () => import("./routes/Reports.svelte"),
+    // Settings pages, in the order of the settings menu
+    // (lib/app/settingsNav.js).
     "/settings/general": () => import("./routes/AdminSettings.svelte"),
-    "/settings/users": () => import("./routes/AdminUsers.svelte"),
-    "/settings/categories": () => import("./routes/AdminCategories.svelte"),
     "/settings/holidays": () => import("./routes/AdminHolidays.svelte"),
-    "/settings/audit-log": () => import("./routes/AdminAuditLog.svelte"),
-    "/settings/system-log": () => import("./routes/AdminSystemLog.svelte"),
-    "/settings/email": () => import("./routes/AdminEmail.svelte"),
-    "/settings/upload": () => import("./routes/AdminUpload.svelte"),
+    "/settings/work-rules": () => import("./routes/AdminWorkRules.svelte"),
+    "/settings/categories": () => import("./routes/AdminCategories.svelte"),
+    "/settings/users": () => import("./routes/AdminUsers.svelte"),
+    "/settings/team-users": () => import("./routes/TeamUsers.svelte"),
+    "/settings/team": () => import("./routes/TeamSettings.svelte"),
     "/settings/payroll-report": () =>
       import("./routes/AdminPayrollReport.svelte"),
-    "/settings/team": () => import("./routes/TeamSettings.svelte"),
-    "/settings/team-users": () => import("./routes/TeamUsers.svelte"),
+    "/settings/timesheets": () => import("./routes/AdminTimesheets.svelte"),
+    "/settings/email": () => import("./routes/AdminEmail.svelte"),
+    "/settings/backups": () => import("./routes/AdminBackups.svelte"),
+    "/settings/audit-log": () => import("./routes/AdminAuditLog.svelte"),
+    "/settings/system-log": () => import("./routes/AdminSystemLog.svelte"),
+  };
+  // Addresses that moved. "/settings/upload" held backups and timesheets on
+  // one page; a bookmark to it now opens the backups page.
+  const movedRoutes = {
+    "/settings/upload": "/settings/backups",
   };
   const notFoundLoader = () => import("./routes/NotFound.svelte");
 
@@ -255,34 +269,19 @@
       user?.tracks_time !== false || !!user?.permissions?.can_view_team_reports,
     "/dashboard": (user) => !!user?.permissions?.can_view_dashboard,
     "/reports": (user) => !!user?.permissions?.can_view_reports,
-    "/settings/general": (user) => !!user?.permissions?.can_manage_settings,
-    "/settings/users": (user) => !!user?.permissions?.can_manage_users,
-    "/settings/categories": (user) =>
-      !!user?.permissions?.can_manage_categories,
-    "/settings/holidays": (user) => !!user?.permissions?.can_manage_holidays,
-    "/settings/audit-log": (user) => !!user?.permissions?.can_view_audit_log,
-    "/settings/system-log": (user) => !!user?.permissions?.can_view_logs,
-    "/settings/email": (user) => !!user?.permissions?.can_manage_settings,
-    "/settings/upload": (user) => !!user?.permissions?.can_manage_settings,
-    "/settings/payroll-report": (user) =>
-      !!user?.permissions?.can_manage_settings,
-    "/settings/team": (user) => !!user?.permissions?.can_manage_team_settings,
-    "/settings/team-users": (user) =>
-      !!user?.permissions?.can_manage_team_users,
+    // One check per settings page, taken from the same list the settings menu
+    // is built from, so the menu and the guard cannot disagree.
+    ...settingsRouteAccess(),
   };
 
   $: routePromise = resolveRoute(pathname, $currentUser);
   $: document.title = $settings?.organization_name
     ? `${$t("Time tracking")} - ${$settings.organization_name}`
     : $t("Time tracking");
-  // Show the settings tab bar whenever the user is in the /settings/* area and
-  // has at least the team-settings permission (covers both admins and leads).
+  // Show the settings menu whenever the user is in the /settings/* area and
+  // may open at least one settings page (admins and team leads).
   $: isSettings =
-    pathname.startsWith("/settings") &&
-    !!(
-      $currentUser?.permissions?.can_manage_settings ||
-      $currentUser?.permissions?.can_manage_team_settings
-    );
+    pathname.startsWith("/settings") && canOpenSettings($currentUser);
 
   function preferredHome(user) {
     const dashboardAvailable = (user?.nav || []).some(
@@ -320,12 +319,9 @@
     // Resolve redirects without side-effects — just return the target component
     // directly so the reactive chain never yields null for a logged-in user.
     if (p === "/" || p === "" || p === "/settings") {
-      // "/settings" (no sub-path) redirects to the first accessible settings tab:
-      // admins land on general settings, leads land on the team tab (the
-      // leftmost tab in their settings tab bar — see SettingsTabs.svelte).
-      const settingsDest = user?.permissions?.can_manage_settings
-        ? "/settings/general"
-        : "/settings/team";
+      // "/settings" (no sub-path) leads to the first page of this person's
+      // settings menu; somebody without any settings page goes home.
+      const settingsDest = firstSettingsPage(user) ?? preferredHome(user);
       const dest = user.must_change_password
         ? "/account"
         : user.must_configure_settings
@@ -353,6 +349,12 @@
       debugLog("route:redirect-configure-settings");
       setTimeout(() => go("/settings/general", false), 0);
       return loadRoute("/settings/general");
+    }
+    if (movedRoutes[p]) {
+      const dest = movedRoutes[p];
+      debugLog("route:redirect-moved", { inputPath: p, dest });
+      setTimeout(() => go(dest, false), 0);
+      return resolveRoute(dest, user);
     }
     if (routeLoaders[p] && !canAccessRoute(p, user)) {
       const dest = preferredHome(user);
@@ -414,15 +416,29 @@
 {:else if routePromise}
   <Layout>
     {#if isSettings}
-      <SettingsTabs />
+      <!-- Settings pages share a frame: their menu and, beside or below it,
+           the page. The menu stays in place while the page changes. -->
+      <div class="settings-shell">
+        <SettingsNav />
+        <div class="settings-main">
+          {#key pathname}
+            {#await routePromise}
+              <p class="zf-loading">{$t("Loading...")}</p>
+            {:then route}
+              <svelte:component this={route} />
+            {/await}
+          {/key}
+        </div>
+      </div>
+    {:else}
+      {#key pathname}
+        {#await routePromise}
+          <p class="zf-loading">{$t("Loading...")}</p>
+        {:then route}
+          <svelte:component this={route} />
+        {/await}
+      {/key}
     {/if}
-    {#key pathname}
-      {#await routePromise}
-        <p class="zf-loading">{$t("Loading...")}</p>
-      {:then route}
-        <svelte:component this={route} />
-      {/await}
-    {/key}
   </Layout>
 {:else}
   <p class="zf-loading">{$t("Loading...")}</p>

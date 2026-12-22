@@ -58,6 +58,7 @@
 <div class="top-bar">
   <div class="top-bar-title">
     <h1>{$t("Audit Log")}</h1>
+    <div class="top-bar-subtitle">{$t("Who changed what, and when.")}</div>
   </div>
 </div>
 

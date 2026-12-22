@@ -3,6 +3,11 @@
   import { toast, currentUser } from "../stores.js";
   import { t, roleLabel } from "../i18n.js";
   import { sortUsersByRoleThenName } from "../lib/domain/users.js";
+  import FormSection from "../lib/ui/FormSection.svelte";
+
+  // "Auto-approval" page of the settings, for admins and team leads alike:
+  // one row per person, with one box for their weeks and one for their edit
+  // requests. A box is saved the moment it is ticked.
 
   let rows = [];
   let loading = true;
@@ -53,7 +58,12 @@
 
 <div class="top-bar page-medium">
   <div class="top-bar-title">
-    <h1>{$t("Team Settings")}</h1>
+    <h1>{$t("Auto-approval")}</h1>
+    <div class="top-bar-subtitle">
+      {$t(
+        "Whose weeks and edit requests are approved without anybody looking.",
+      )}
+    </div>
   </div>
 </div>
 
@@ -61,20 +71,14 @@
   {#if loading}
     <p>{$t("Loading...")}</p>
   {:else}
-    <!-- Submissions section -->
-    <div class="zf-card zf-card-section">
-      <div class="zf-card-title mb-6">
-        {$t("Time Submissions")}
-      </div>
-      <div class="text-hint mb-14">
-        {$t(
-          "When enabled for a user, their submitted weeks are automatically approved. No one is notified and no emails are sent.",
-        )}
-      </div>
-
+    <FormSection
+      title={$t("Approve automatically")}
+      info={$t("info_auto_approval")}
+      flush
+    >
       {#each rows as row (row.user_id)}
-        <div class="team-setting-row">
-          <div class="flex-min0">
+        <div class="zf-list-row team-setting-row">
+          <div class="team-setting-person">
             <div class="zf-item-title">
               {row.first_name}
               {row.last_name}
@@ -82,21 +86,30 @@
                 <span class="text-tertiary fw-400">· {$t("you")}</span>
               {/if}
             </div>
-            <div class="text-hint">
+            <div class="text-hint team-setting-contact">
               {roleLabel(row.role)} · {row.email}
             </div>
           </div>
-          <label class="row-controls">
-            <input
-              type="checkbox"
-              bind:checked={row.allow_submission_without_approval}
-              on:change={() => toggle(row)}
-              disabled={rowDisabled(row)}
-            />
-            <span class="team-setting-checkbox-label">
-              {$t("Auto-approve submissions")}
-            </span>
-          </label>
+          <div class="team-setting-boxes">
+            <label class="zf-check-label">
+              <input
+                type="checkbox"
+                bind:checked={row.allow_submission_without_approval}
+                on:change={() => toggle(row)}
+                disabled={rowDisabled(row)}
+              />
+              <span>{$t("Weeks")}</span>
+            </label>
+            <label class="zf-check-label">
+              <input
+                type="checkbox"
+                bind:checked={row.allow_reopen_without_approval}
+                on:change={() => toggle(row)}
+                disabled={rowDisabled(row)}
+              />
+              <span>{$t("Edit requests")}</span>
+            </label>
+          </div>
         </div>
       {/each}
       {#if rows.length === 0}
@@ -104,84 +117,33 @@
           {$t("No data.")}
         </div>
       {/if}
-    </div>
-
-    <!-- Edit Requests section -->
-    <div class="zf-card zf-card-section">
-      <div class="zf-card-title mb-6">
-        {$t("Edit Requests")}
-      </div>
-      <div class="text-hint mb-14">
-        {$t(
-          "When enabled for a user, their edit requests are automatically approved. No one is notified and no emails are sent.",
-        )}
-      </div>
-
-      {#each rows as row (row.user_id)}
-        <div class="team-setting-row">
-          <div class="flex-min0">
-            <div class="zf-item-title">
-              {row.first_name}
-              {row.last_name}
-              {#if $currentUser?.id === row.user_id}
-                <span class="text-tertiary fw-400">· {$t("you")}</span>
-              {/if}
-            </div>
-            <div class="text-hint">
-              {roleLabel(row.role)} · {row.email}
-            </div>
-          </div>
-          <label class="row-controls">
-            <input
-              type="checkbox"
-              bind:checked={row.allow_reopen_without_approval}
-              on:change={() => toggle(row)}
-              disabled={rowDisabled(row)}
-            />
-            <span class="team-setting-checkbox-label">
-              {$t("Auto-approve edit requests")}
-            </span>
-          </label>
-        </div>
-      {/each}
-      {#if rows.length === 0}
-        <div class="zf-empty">
-          {$t("No data.")}
-        </div>
-      {/if}
-    </div>
+    </FormSection>
+    <p class="zf-form-note">{$t("Changes are saved right away.")}</p>
   {/if}
 </div>
 
 <style>
-  /* Right side of a member row: approver select + controls. */
-  .row-controls {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.84375rem;
-    flex-shrink: 0;
-  }
-
+  /* Name on the left, the two boxes on the right. When the row gets too
+     narrow for both, the boxes move under the name. */
   .team-setting-row {
-    padding: 12px 0;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+  }
+
+  .team-setting-person {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  /* A long e-mail address must not push the boxes out of the card. */
+  .team-setting-contact {
+    overflow-wrap: anywhere;
+  }
+
+  .team-setting-boxes {
     display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .team-setting-row:not(:last-child) {
-    border-bottom: 1px solid var(--border);
-  }
-
-  @media (max-width: 640px) {
-    .team-setting-row {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 8px;
-    }
-    .team-setting-checkbox-label {
-      font-size: 0.78125rem;
-    }
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    gap: 8px 20px;
   }
 </style>

@@ -166,13 +166,12 @@ describe("AdminUsers", () => {
     component = mount(AdminUsers, { target });
     await waitForText(target, "Bob");
 
-    // Row button order: Edit | Shield (reset PW) | Toggle active (titled) | Archive (titled).
-    // Filtering out titled buttons leaves: Add User, Edit-Alice, Shield-Alice, Edit-Bob…
-    // Index 2 is the Shield button for the first user (Alice, user id 1).
-    const noTitleIconBtns = [...target.querySelectorAll("button")].filter(
-      (b) => b.querySelector("svg") && !b.title,
-    );
-    noTitleIconBtns[2]?.click();
+    // Every row button is named; the first one found belongs to the first
+    // user in the list (Alice, user id 1).
+    const resetBtn = target.querySelector('button[title="Reset password"]');
+    expect(resetBtn).not.toBeNull();
+    expect(resetBtn.getAttribute("aria-label")).toBe("Reset password");
+    resetBtn.click();
     await settle();
     await settle();
 
@@ -222,38 +221,109 @@ describe("AdminUsers", () => {
     expect(deleteBtns).toHaveLength(0);
   });
 
-  it("does not send removed global leave settings when saving assistant management", async () => {
-    const settingsResponse = {
-      allow_team_lead_manage_assistants: false,
-      default_weekly_hours: 39,
-    };
-    apiMock.mockImplementation(async (requestPath, options) => {
-      if (requestPath === "/users") return sampleUsers;
-      if (requestPath === "/users/archived") return [];
-      if (requestPath === "/settings" && !options?.method) {
-        return settingsResponse;
-      }
-      if (requestPath === "/settings" && options?.method === "PUT") {
-        return options.body;
-      }
-      return [];
+  describe("letting team leads create their own assistants", () => {
+    const assistantLabel = "Team leads may create their own assistants";
+    let storedSettings;
+    let failNextSave;
+
+    beforeEach(() => {
+      storedSettings = {
+        ui_language: "de",
+        time_format: "24h",
+        timezone: "Europe/Berlin",
+        country: "DE",
+        region: "DE-BW",
+        allow_team_lead_manage_assistants: false,
+        default_weekly_hours: 39,
+        auto_break_enabled: true,
+      };
+      failNextSave = false;
+      apiMock.mockImplementation(async (requestPath, options) => {
+        if (requestPath === "/users") return sampleUsers;
+        if (requestPath === "/users/archived") return [];
+        if (requestPath === "/settings" && !options?.method) {
+          return { ...storedSettings };
+        }
+        if (requestPath === "/settings" && options?.method === "PUT") {
+          if (failNextSave) throw new Error("Error");
+          storedSettings = { ...storedSettings, ...options.body };
+          return { ...storedSettings };
+        }
+        return [];
+      });
     });
-    component = mount(AdminUsers, { target });
-    await waitForText(target, "Allow team leads to create assistant users");
 
-    const checkbox = target.querySelector('input[type="checkbox"]');
-    checkbox.click();
-    const saveButton = [...target.querySelectorAll("button")].find((button) =>
-      button.textContent.includes("Save Changes"),
-    );
-    saveButton.click();
-    await settle();
+    function assistantCheckbox() {
+      const label = [...target.querySelectorAll("label")].find((element) =>
+        element.textContent.includes(assistantLabel),
+      );
+      return label?.querySelector('input[type="checkbox"]') ?? null;
+    }
 
-    const saveCall = apiMock.mock.calls.find(
-      ([requestPath, options]) =>
-        requestPath === "/settings" && options?.method === "PUT",
-    );
-    expect(saveCall[1].body).not.toHaveProperty("default_annual_leave_days");
-    expect(saveCall[1].body).not.toHaveProperty("carryover_expiry_date");
+    function saveCalls() {
+      return apiMock.mock.calls.filter(
+        ([requestPath, options]) =>
+          requestPath === "/settings" && options?.method === "PUT",
+      );
+    }
+
+    it("saves the moment the box is ticked, without a Save button", async () => {
+      component = mount(AdminUsers, { target });
+      await waitForText(target, assistantLabel);
+      await settle();
+
+      const saveButton = [...target.querySelectorAll("button")].find((button) =>
+        button.textContent.includes("Save"),
+      );
+      expect(saveButton).toBeUndefined();
+
+      assistantCheckbox().click();
+      await settle();
+      await settle();
+
+      expect(saveCalls()).toHaveLength(1);
+      expect(saveCalls()[0][1].body.allow_team_lead_manage_assistants).toBe(
+        true,
+      );
+      expect(assistantCheckbox().checked).toBe(true);
+    });
+
+    it("sends only this setting and what the endpoint insists on", async () => {
+      // Everything else on the settings object belongs to other pages. Left
+      // out, the server keeps it — sending it back could overwrite a change
+      // made there in the meantime.
+      component = mount(AdminUsers, { target });
+      await waitForText(target, assistantLabel);
+      await settle();
+
+      assistantCheckbox().click();
+      await settle();
+      await settle();
+
+      const body = saveCalls()[0][1].body;
+      expect(body).toEqual({
+        ui_language: "de",
+        time_format: "24h",
+        timezone: "Europe/Berlin",
+        country: "DE",
+        region: "DE-BW",
+        allow_team_lead_manage_assistants: true,
+      });
+      expect(body).not.toHaveProperty("default_annual_leave_days");
+      expect(body).not.toHaveProperty("carryover_expiry_date");
+    });
+
+    it("puts the box back when saving fails", async () => {
+      component = mount(AdminUsers, { target });
+      await waitForText(target, assistantLabel);
+      await settle();
+
+      failNextSave = true;
+      assistantCheckbox().click();
+      await settle();
+      await settle();
+
+      expect(assistantCheckbox().checked).toBe(false);
+    });
   });
 });

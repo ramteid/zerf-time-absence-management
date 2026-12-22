@@ -148,39 +148,41 @@ describe("AdminHolidays", () => {
     await waitForText(target, "Recurring");
   });
 
-  it("keeps the end-year select hidden until 'Repeats every year' is checked", async () => {
+  it("offers an end year only for a holiday that repeats", async () => {
     apiMock.mockResolvedValue([]);
     component = mount(AdminHolidays, { target });
     await waitForText(target, "Holidays");
 
-    expect(target.querySelector("select.end-year-select")).toBeNull();
+    const checkboxLabelled = (text) =>
+      [...target.querySelectorAll('input[type="checkbox"]')].find((cb) =>
+        cb.closest("label")?.textContent?.includes(text),
+      ) ?? null;
+    const endYearSelect = () => target.querySelector("select.end-year-select");
 
-    const checkboxes = () => [
-      ...target.querySelectorAll('input[type="checkbox"]'),
-    ];
-    const recurringCheckbox = checkboxes().find((cb) =>
-      cb.closest("label")?.textContent?.includes("Repeats every year"),
-    );
-    const endCheckbox = checkboxes().find((cb) =>
-      cb.closest("label")?.textContent?.includes("End"),
-    );
-    expect(recurringCheckbox).not.toBeNull();
-    expect(endCheckbox).not.toBeNull();
-    expect(endCheckbox.disabled).toBe(true);
+    // A holiday that happens once has no end, so nothing about it is shown.
+    expect(checkboxLabelled("Ends in year")).toBeNull();
+    expect(endYearSelect()).toBeNull();
 
-    recurringCheckbox.click();
+    checkboxLabelled("Repeats every year").click();
     await settle();
-    expect(endCheckbox.disabled).toBe(false);
+    expect(checkboxLabelled("Ends in year")).not.toBeNull();
+    expect(checkboxLabelled("Ends in year").checked).toBe(false);
+    expect(endYearSelect()).toBeNull();
 
-    endCheckbox.click();
+    checkboxLabelled("Ends in year").click();
     await settle();
-    expect(target.querySelector("select.end-year-select")).not.toBeNull();
+    expect(endYearSelect()).not.toBeNull();
 
-    // Unchecking "Repeats every year" hides the end-year option again.
-    recurringCheckbox.click();
+    // Unchecking "Repeats every year" hides the end again and forgets it.
+    checkboxLabelled("Repeats every year").click();
     await settle();
-    expect(target.querySelector("select.end-year-select")).toBeNull();
-    expect(endCheckbox.checked).toBe(false);
+    expect(checkboxLabelled("Ends in year")).toBeNull();
+    expect(endYearSelect()).toBeNull();
+
+    checkboxLabelled("Repeats every year").click();
+    await settle();
+    expect(checkboxLabelled("Ends in year").checked).toBe(false);
+    expect(endYearSelect()).toBeNull();
   });
 
   it("sends recurring and recurrence_end_year in the add payload", async () => {
@@ -213,7 +215,7 @@ describe("AdminHolidays", () => {
       .click();
     await settle();
     checkboxes()
-      .find((cb) => cb.closest("label")?.textContent?.includes("End"))
+      .find((cb) => cb.closest("label")?.textContent?.includes("Ends in year"))
       .click();
     await settle();
 

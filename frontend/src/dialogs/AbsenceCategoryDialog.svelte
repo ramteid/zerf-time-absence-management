@@ -3,7 +3,7 @@
   import { api } from "../api.js";
   import { t } from "../i18n.js";
   import Dialog from "../Dialog.svelte";
-  import Icon from "../Icons.svelte";
+  import InfoTip from "../lib/ui/InfoTip.svelte";
   import { sortUsersByRoleThenName } from "../lib/domain/users.js";
 
   export let template;
@@ -72,15 +72,6 @@
       enabledUserIds = [];
     }
   });
-
-  // Which of the behavior options currently has its help text expanded.
-  // Following the same toggle-on-click info-icon pattern used in the dashboard
-  // and report cards, but applied per-option since each flag/choice has its
-  // own independent explanation.
-  let openHelp = null;
-  function toggleHelp(key) {
-    openHelp = openHelp === key ? null : key;
-  }
 
   function validCarryoverExpiry(value) {
     if (!/^\d{2}-\d{2}$/.test(value)) return false;
@@ -205,83 +196,68 @@
   <div class="mt-10 choice-list">
     <!--
       Each behavior option pairs its control (radio for cost_type, checkbox
-      for auto_approve_past) with a small info button that toggles a help
-      paragraph below the row. Mirrors the click-to-expand pattern in
-      EmployeeReport/StatCards so users have one consistent mental model:
-      click the (i) for context, click again to hide.
+      for auto_approve_past) with a small info button that shows the
+      explanation in a popup, like every settings page does.
     -->
     <div>
-      <label class="zf-check-label">
-        <input
-          type="radio"
-          name="cost_type"
-          value="none"
-          bind:group={cost_type}
-          disabled={existingLeaveAccount}
-        />
-        <span>{$t("label_cost_type_none")}</span>
-        <button
-          type="button"
-          class="zf-btn-icon-sm zf-btn-ghost zf-help-btn"
-          aria-expanded={openHelp === "cost_type_none"}
-          aria-label={$t("Show explanation")}
-          on:click={() => toggleHelp("cost_type_none")}
-        >
-          <Icon name="Info" size={14} />
-        </button>
-      </label>
-      {#if openHelp === "cost_type_none"}
-        <div class="abscat-help">{$t("help_cost_type_none")}</div>
-      {/if}
-      {#if cost_type === "none"}
-        <label class="zf-check-label abscat-suboption">
-          <input type="checkbox" bind:checked={unpaid} />
-          <span>{$t("label_unpaid")}</span>
-          <button
-            type="button"
-            class="zf-btn-icon-sm zf-btn-ghost zf-help-btn"
-            aria-expanded={openHelp === "unpaid"}
-            aria-label={$t("Show explanation")}
-            on:click={() => toggleHelp("unpaid")}
-          >
-            <Icon name="Info" size={14} />
-          </button>
+      <div class="zf-check-row">
+        <label class="zf-check-label">
+          <input
+            type="radio"
+            name="cost_type"
+            value="none"
+            bind:group={cost_type}
+            disabled={existingLeaveAccount}
+          />
+          <span>{$t("label_cost_type_none")}</span>
         </label>
-        {#if openHelp === "unpaid"}
-          <div class="abscat-help">{$t("help_unpaid")}</div>
-        {/if}
+        <InfoTip
+          text={$t("help_cost_type_none")}
+          label={$t("label_cost_type_none")}
+        />
+      </div>
+      {#if cost_type === "none"}
+        <div class="zf-check-row abscat-suboption">
+          <label class="zf-check-label">
+            <input type="checkbox" bind:checked={unpaid} />
+            <span>{$t("label_unpaid")}</span>
+          </label>
+          <InfoTip text={$t("help_unpaid")} label={$t("label_unpaid")} />
+        </div>
       {/if}
     </div>
     <div>
-      <label class="zf-check-label">
-        <input
-          id="abscat-cost-type-vacation"
-          type="radio"
-          name="cost_type"
-          value="vacation"
-          bind:group={cost_type}
-          disabled={!isNew}
+      <div class="zf-check-row">
+        <label class="zf-check-label">
+          <input
+            id="abscat-cost-type-vacation"
+            type="radio"
+            name="cost_type"
+            value="vacation"
+            bind:group={cost_type}
+            disabled={!isNew}
+          />
+          <span>{$t("label_cost_type_vacation")}</span>
+        </label>
+        <InfoTip
+          text={$t("help_cost_type_vacation")}
+          label={$t("label_cost_type_vacation")}
         />
-        <span>{$t("label_cost_type_vacation")}</span>
-        <button
-          type="button"
-          class="zf-btn-icon-sm zf-btn-ghost zf-help-btn"
-          aria-expanded={openHelp === "cost_type_vacation"}
-          aria-label={$t("Show explanation")}
-          on:click={() => toggleHelp("cost_type_vacation")}
-        >
-          <Icon name="Info" size={14} />
-        </button>
-      </label>
-      {#if openHelp === "cost_type_vacation"}
-        <div class="abscat-help">{$t("help_cost_type_vacation")}</div>
-      {/if}
+      </div>
       {#if hasLeaveAccount}
         <div class="abscat-leave-account-fields">
           <div>
-            <label class="zf-label" for="abscat-leave-account-default-days">
-              {$t("Leave account default days")}
-            </label>
+            <div class="zf-field-label">
+              <label class="zf-label" for="abscat-leave-account-default-days">
+                {$t("Leave account default days")}
+              </label>
+              <InfoTip
+                text={$t(
+                  "Changes to this default apply only to users created in the future. Existing individual values stay unchanged.",
+                )}
+                label={$t("Leave account default days")}
+              />
+            </div>
             <input
               id="abscat-leave-account-default-days"
               class="zf-input"
@@ -291,16 +267,22 @@
               required
               bind:value={leave_account_default_days}
             />
-            <div class="field-hint">
-              {$t(
-                "Changes to this default apply only to users created in the future. Existing individual values stay unchanged.",
-              )}
-            </div>
           </div>
           <div>
-            <label class="zf-label" for="abscat-leave-account-carryover-expiry">
-              {$t("Carryover expiry date (MM-DD)")}
-            </label>
+            <div class="zf-field-label">
+              <label
+                class="zf-label"
+                for="abscat-leave-account-carryover-expiry"
+              >
+                {$t("Carryover expiry date (MM-DD)")}
+              </label>
+              <InfoTip
+                text={$t(
+                  "Changing this date recalculates carryover balances immediately, including for past years.",
+                )}
+                label={$t("Carryover expiry date (MM-DD)")}
+              />
+            </div>
             <input
               id="abscat-leave-account-carryover-expiry"
               class="zf-input"
@@ -310,83 +292,60 @@
               required
               bind:value={leave_account_carryover_expiry}
             />
-            <div class="field-hint">
-              {$t(
-                "Changing this date recalculates carryover balances immediately, including for past years.",
-              )}
-            </div>
           </div>
         </div>
       {/if}
     </div>
     <div>
-      <label class="zf-check-label">
-        <input
-          type="radio"
-          name="cost_type"
-          value="flextime"
-          bind:group={cost_type}
-          disabled={existingLeaveAccount}
+      <div class="zf-check-row">
+        <label class="zf-check-label">
+          <input
+            type="radio"
+            name="cost_type"
+            value="flextime"
+            bind:group={cost_type}
+            disabled={existingLeaveAccount}
+          />
+          <span>{$t("label_cost_type_flextime")}</span>
+        </label>
+        <InfoTip
+          text={$t("help_cost_type_flextime")}
+          label={$t("label_cost_type_flextime")}
         />
-        <span>{$t("label_cost_type_flextime")}</span>
-        <button
-          type="button"
-          class="zf-btn-icon-sm zf-btn-ghost zf-help-btn"
-          aria-expanded={openHelp === "cost_type_flextime"}
-          aria-label={$t("Show explanation")}
-          on:click={() => toggleHelp("cost_type_flextime")}
-        >
-          <Icon name="Info" size={14} />
-        </button>
-      </label>
-      {#if openHelp === "cost_type_flextime"}
-        <div class="abscat-help">{$t("help_cost_type_flextime")}</div>
-      {/if}
+      </div>
     </div>
     <div>
-      <label class="zf-check-label">
-        <input
-          id="abscat-auto-approve-past"
-          type="checkbox"
-          bind:checked={auto_approve_past}
-          disabled={hasLeaveAccount}
+      <div class="zf-check-row">
+        <label class="zf-check-label">
+          <input
+            id="abscat-auto-approve-past"
+            type="checkbox"
+            bind:checked={auto_approve_past}
+            disabled={hasLeaveAccount}
+          />
+          <span>{$t("Auto-approve past dates")}</span>
+        </label>
+        <InfoTip
+          text={$t("help_auto_approve_past")}
+          label={$t("Auto-approve past dates")}
         />
-        <span>{$t("Auto-approve past dates")}</span>
-        <button
-          type="button"
-          class="zf-btn-icon-sm zf-btn-ghost zf-help-btn"
-          aria-expanded={openHelp === "auto_approve_past"}
-          aria-label={$t("Show explanation")}
-          on:click={() => toggleHelp("auto_approve_past")}
-        >
-          <Icon name="Info" size={14} />
-        </button>
-      </label>
-      {#if openHelp === "auto_approve_past"}
-        <div class="abscat-help">{$t("help_auto_approve_past")}</div>
-      {/if}
+      </div>
     </div>
     <div>
-      <label class="zf-check-label">
-        <input
-          id="abscat-medical-certificate-relevant"
-          type="checkbox"
-          bind:checked={medical_certificate_relevant}
+      <div class="zf-check-row">
+        <label class="zf-check-label">
+          <input
+            id="abscat-medical-certificate-relevant"
+            type="checkbox"
+            bind:checked={medical_certificate_relevant}
+          />
+          <span>{$t("label_medical_certificate_relevant")}</span>
+        </label>
+        <InfoTip
+          text={$t("help_medical_certificate_relevant")}
+          label={$t("label_medical_certificate_relevant")}
         />
-        <span>{$t("label_medical_certificate_relevant")}</span>
-        <button
-          type="button"
-          class="zf-btn-icon-sm zf-btn-ghost zf-help-btn"
-          aria-expanded={openHelp === "medical_certificate_relevant"}
-          aria-label={$t("Show explanation")}
-          on:click={() => toggleHelp("medical_certificate_relevant")}
-        >
-          <Icon name="Info" size={14} />
-        </button>
-      </label>
-      {#if openHelp === "medical_certificate_relevant"}
-        <div class="abscat-help">{$t("help_medical_certificate_relevant")}</div>
-      {/if}
+      </div>
     </div>
     <!--
       "Active" is kept inside the same flex column as the cost_type radios
@@ -451,22 +410,6 @@
      as a sub-option nested under it rather than a sibling choice. */
   .abscat-suboption {
     margin-left: 26px;
-  }
-
-  /*
-    Help text appears directly below its option, indented under the checkbox
-    so it visually attaches to the option above. Muted color and reduced
-    font size keep it secondary to the form itself.
-  */
-  .abscat-help {
-    margin: 4px 0 4px 26px;
-    padding: 8px 10px;
-    font-size: 0.8125rem;
-    line-height: 1.4;
-    color: var(--text-secondary, #475569);
-    background: var(--surface-muted, #f1f5f9);
-    border-left: 3px solid var(--border, #cbd5e1);
-    border-radius: 4px;
   }
 
   .abscat-leave-account-fields {

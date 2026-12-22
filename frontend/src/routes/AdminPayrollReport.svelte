@@ -5,6 +5,10 @@
   import { t, roleLabel } from "../i18n.js";
   import { fmtMonthLabel } from "../format.js";
   import { sortUsersByRoleThenName } from "../lib/domain/users.js";
+  import FormSection from "../lib/ui/FormSection.svelte";
+  import FormField from "../lib/ui/FormField.svelte";
+  import CheckField from "../lib/ui/CheckField.svelte";
+  import InfoTip from "../lib/ui/InfoTip.svelte";
 
   let settings = {};
   // Everyone who can appear in the report, for the exclusion list below.
@@ -219,206 +223,144 @@
 <div class="top-bar page-medium">
   <div class="top-bar-title">
     <h1>{$t("Payroll Report")}</h1>
+    <div class="top-bar-subtitle">
+      {$t(
+        "Monthly PDF by email for payroll: sick days, unpaid days and hours.",
+      )}
+    </div>
   </div>
 </div>
 
 <div class="content-area page-medium">
-  <div class="zf-card zf-card-section">
-    <div class="field-card-title">{$t("Automatic delivery")}</div>
-    <div class="field-group">
-      <div class="field-row">
-        <div>
-          <label class="zf-label zf-row">
-            <input
-              type="checkbox"
-              bind:checked={settings.payroll_report_enabled}
-            />
-            {$t("Send the payroll report automatically")}
-          </label>
-          <div class="field-hint">
-            {$t(
-              "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.",
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div class="field-row">
-        <div>
-          <label class="zf-label" for="payroll-recipients">
-            {$t("Recipients")}
-          </label>
-          <textarea
-            id="payroll-recipients"
-            class="zf-textarea"
-            rows="1"
-            bind:this={recipientsTextarea}
-            bind:value={recipientsInput}
-            on:input={resizeRecipientsTextarea}
-            placeholder="lohn@steuerbuero.example
+  <FormSection title={$t("Automatic delivery")}>
+    <CheckField
+      label={$t("Send the payroll report automatically")}
+      info={$t("info_payroll_auto")}
+      bind:checked={settings.payroll_report_enabled}
+    />
+    <div class="zf-form-grid">
+      <FormField
+        label={$t("Recipients")}
+        forId="payroll-recipients"
+        info={$t("info_payroll_recipients")}
+        wide
+      >
+        <textarea
+          id="payroll-recipients"
+          class="zf-textarea"
+          rows="1"
+          bind:this={recipientsTextarea}
+          bind:value={recipientsInput}
+          on:input={resizeRecipientsTextarea}
+          placeholder="lohn@steuerbuero.example
 buchhaltung@example.com"
-            disabled={!settings.payroll_report_enabled}></textarea>
-          <div class="field-hint">
-            {$t(
-              "Enter one email address per line. Everyone receives the same report.",
-            )}
-          </div>
-        </div>
-        <div>
-          <label class="zf-label" for="payroll-day">
-            {$t("Send day (1-28)")}
-          </label>
-          <input
-            id="payroll-day"
-            class="zf-input"
-            type="number"
-            min="1"
-            max="28"
-            bind:value={settings.payroll_report_day_of_month}
-            placeholder="5"
-            disabled={!settings.payroll_report_enabled}
-          />
-        </div>
-      </div>
+          disabled={!settings.payroll_report_enabled}></textarea>
+      </FormField>
+      <FormField
+        label={$t("Send day (1-28)")}
+        forId="payroll-day"
+        info={$t("info_payroll_day")}
+      >
+        <input
+          id="payroll-day"
+          class="zf-input zf-input-short"
+          type="number"
+          min="1"
+          max="28"
+          bind:value={settings.payroll_report_day_of_month}
+          placeholder="5"
+          disabled={!settings.payroll_report_enabled}
+        />
+      </FormField>
     </div>
-  </div>
+  </FormSection>
 
-  <div class="zf-card zf-card-section">
-    <div class="field-card-title">{$t("Content")}</div>
-    <div class="field-group">
-      <div class="field-row">
-        <div>
-          <span class="zf-label">{$t("Absences")}</span>
-          <div class="field-hint">
-            {$t("Shows each absence and its number of workdays.")}
-          </div>
-          <div class="field-hint">
-            {$t(
-              "Sick and unpaid categories are included automatically. You can change this under Categories.",
-            )}
-          </div>
-          {#if includedCategories.length > 0}
-            <div class="category-list">
-              {#each includedCategories as category (category.slug)}
-                <span class="category-chip">
-                  <span class="cat-dot" style:background={category.color}
-                  ></span>
-                  {$t(category.name)}
-                  {#if !category.active}
-                    <span class="zf-label-hint">({$t("inactive")})</span>
-                  {/if}
-                </span>
-              {/each}
-            </div>
-          {/if}
+  <FormSection title={$t("Content")}>
+    <FormField label={$t("Absences")} info={$t("info_payroll_absences")}>
+      {#if includedCategories.length > 0}
+        <div class="category-list">
+          {#each includedCategories as category (category.slug)}
+            <span class="category-chip">
+              <span class="cat-dot" style:background={category.color}></span>
+              {$t(category.name)}
+              {#if !category.active}
+                <span class="zf-label-hint">({$t("inactive")})</span>
+              {/if}
+            </span>
+          {/each}
         </div>
-      </div>
+      {:else}
+        <div class="zf-form-note">{$t("No category is included.")}</div>
+      {/if}
+    </FormField>
 
-      <div class="field-row">
-        <div>
-          <span class="zf-label">{$t("Workdays and hours")}</span>
-          <div class="field-hint">
-            {$t(
-              "Shows each person's workdays and approved hours. Hours are also shown as a decimal.",
-            )}
-          </div>
-          <label class="zf-label zf-row">
-            <input
-              type="checkbox"
-              bind:checked={settings.payroll_report_include_assistant_hours}
-            />
-            {$t("Assistants")}
-          </label>
-          <label class="zf-label zf-row">
-            <input
-              type="checkbox"
-              bind:checked={settings.payroll_report_include_employee_hours}
-            />
-            {$t("All other employees")}
-          </label>
+    <FormField label={$t("Workdays and hours")} info={$t("info_payroll_hours")}>
+      <CheckField
+        label={$t("Assistants")}
+        bind:checked={settings.payroll_report_include_assistant_hours}
+      />
+      <CheckField
+        label={$t("All other employees")}
+        bind:checked={settings.payroll_report_include_employee_hours}
+      />
+    </FormField>
+  </FormSection>
+
+  <FormSection title={$t("People included")} info={$t("info_payroll_people")}>
+    <FormField
+      label={$t("Leave these people out")}
+      info={$t("info_payroll_except")}
+    >
+      {#if selectableUsers.length === 0}
+        <div class="zf-form-note">{$t("No people to select.")}</div>
+      {:else}
+        <div class="check-list">
+          {#each selectableUsers as person (person.id)}
+            <label class="zf-check-label">
+              <input
+                type="checkbox"
+                value={person.id}
+                bind:group={excludedUserIds}
+              />
+              {person.first_name}
+              {person.last_name}
+              <span class="zf-label-hint">({roleLabel(person.role)})</span>
+            </label>
+          {/each}
         </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="zf-card zf-card-section">
-    <div class="field-card-title">{$t("People included")}</div>
-    <div class="field-group">
-      <div class="field-row">
-        <div>
-          <span class="zf-label">{$t("All employees and assistants")}</span>
-          <div class="field-hint">
-            {$t("Administrators never appear in the payroll report.")}
-          </div>
-
-          <span class="zf-label except-label">{$t("except")}</span>
-          <div class="field-hint">
-            {$t(
-              "Anyone ticked here is left out of the report and does not hold up its delivery.",
-            )}
-          </div>
-          {#if selectableUsers.length === 0}
-            <div class="field-hint">{$t("No people to select.")}</div>
-          {:else}
-            <div class="check-list">
-              {#each selectableUsers as person (person.id)}
-                <label class="zf-check-label">
-                  <input
-                    type="checkbox"
-                    value={person.id}
-                    bind:group={excludedUserIds}
-                  />
-                  {person.first_name}
-                  {person.last_name}
-                  <span class="zf-label-hint">({roleLabel(person.role)})</span>
-                </label>
-              {/each}
-            </div>
-            <div class="field-hint">
-              {$t("{included} of {total} people included")
-                .replace("{included}", includedCount)
-                .replace("{total}", selectableUsers.length)}
-            </div>
-          {/if}
+        <div class="zf-form-note mt-8">
+          {$t("{included} of {total} people included")
+            .replace("{included}", includedCount)
+            .replace("{total}", selectableUsers.length)}
         </div>
-      </div>
-    </div>
-  </div>
+      {/if}
+    </FormField>
+  </FormSection>
 
-  <div class="zf-card zf-card-section">
-    <div class="form-actions">
-      <div class="field-hint form-actions-hint">
-        {$t(
-          "Sends the current state of the named month right away, with the times approved so far. It does not replace the automatic delivery — the complete report is still sent on the selected day.",
-        )}
-      </div>
-      <div class="form-actions-buttons">
-        <button
-          class="zf-btn zf-btn-accent-soft"
-          on:click={sendNow}
-          disabled={sending || saving || !settings.payroll_report_enabled}
-        >
-          {#if sending}
-            {$t("Sending...")}
-          {:else if sendNowMonth}
-            {$t("Send {month} now").replace("{month}", sendNowMonth)}
-          {:else}
-            {$t("Send now")}
-          {/if}
-        </button>
-        <button
-          class="zf-btn zf-btn-primary"
-          on:click={save}
-          disabled={saving || sending}
-        >
-          {#if saving}
-            {$t("Saving...")}
-          {:else}
-            {$t("Save")}
-          {/if}
-        </button>
-      </div>
-    </div>
+  <div class="zf-form-actions">
+    <span class="zf-action-with-info">
+      <button
+        class="zf-btn zf-btn-accent-soft"
+        on:click={sendNow}
+        disabled={sending || saving || !settings.payroll_report_enabled}
+      >
+        {#if sending}
+          {$t("Sending...")}
+        {:else if sendNowMonth}
+          {$t("Send {month} now").replace("{month}", sendNowMonth)}
+        {:else}
+          {$t("Send now")}
+        {/if}
+      </button>
+      <InfoTip text={$t("info_payroll_send_now")} label={$t("Send now")} />
+    </span>
+    <button
+      class="zf-btn zf-btn-primary"
+      on:click={save}
+      disabled={saving || sending}
+    >
+      {saving ? $t("Saving...") : $t("Save")}
+    </button>
   </div>
 </div>
 
@@ -435,7 +377,6 @@ buchhaltung@example.com"
     display: flex;
     flex-wrap: wrap;
     gap: 8px 20px;
-    margin-top: 8px;
   }
 
   .category-chip {
@@ -444,12 +385,6 @@ buchhaltung@example.com"
     gap: 6px;
     font-size: 0.8125rem;
     color: var(--text-secondary);
-  }
-
-  /* "except" introduces the exclusion list below it, so it needs air above
-     but stays tight to its own hint text. */
-  .except-label {
-    margin-top: 14px;
   }
 
   /* Scrollable checkbox list of people, same shape as the team/permission
@@ -463,38 +398,5 @@ buchhaltung@example.com"
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     padding: 8px;
-    margin-top: 8px;
-  }
-
-  /* Matches the Nextcloud Backups page's form-actions spacing (gap,
-     padding-top); the explanatory text sits beside the buttons. */
-  .form-actions {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 16px;
-    padding-top: 16px;
-  }
-
-  .form-actions-hint {
-    margin-top: 0;
-  }
-
-  .form-actions-buttons {
-    display: flex;
-    flex-shrink: 0;
-    gap: 8px;
-  }
-
-  /* Too narrow for hint text and both buttons on one line — stack them. */
-  @media (max-width: 768px) {
-    .form-actions {
-      flex-direction: column;
-      align-items: stretch;
-    }
-
-    .form-actions-buttons {
-      justify-content: flex-end;
-    }
   }
 </style>

@@ -17,24 +17,20 @@
 // archived doesn't approve anyone (only team leads/admins can be approvers).
 
 import { test, expect } from "@playwright/test";
-import { freeHolidayDate, isoOffset, setDate, storageStatePath } from "./helpers.js";
+import {
+  freeHolidayDate,
+  isoOffset,
+  setDate,
+  settingsListRow,
+  storageStatePath,
+} from "./helpers.js";
 import { EMPLOYEE, TEAM_LEAD } from "./users.js";
 
 test.use({ storageState: storageStatePath("admin") });
 
-// AdminUsers.svelte renders both the active and archived rosters as direct
-// child <div> elements of `.zf-card` list containers, so this one locator
-// works for either section — just filter by the visible name text.
-function userRow(page, fullName) {
-  return page.locator(".zf-card > div", { hasText: fullName });
-}
-
 test("admin: archive the employee", async ({ page }) => {
   await page.goto("/settings/users");
-  const row = userRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
-  // Edit and "Reset PW" carry no `title`, so Archive is reachable by its
-  // accessible name while they are not. (The "Flextime account" button next to
-  // it has a title too, but a different one.)
+  const row = settingsListRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
   await row.getByRole("button", { name: "Archive" }).click();
 
   const dialog = page.getByRole("dialog");
@@ -58,7 +54,7 @@ test("admin: archive the employee", async ({ page }) => {
 
 test("admin: restore the employee with a reset start date", async ({ page }) => {
   await page.goto("/settings/users");
-  const row = userRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
+  const row = settingsListRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
   await row.getByRole("button", { name: "Restore" }).click();
 
   const dialog = page.getByRole("dialog");
@@ -95,11 +91,8 @@ test("admin: restore the employee with a reset start date", async ({ page }) => 
 
 test("admin: reset the employee's password", async ({ page }) => {
   await page.goto("/settings/users");
-  const row = userRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
-  // Row buttons in DOM order: Edit, Reset password (Shield icon), Archive.
-  // Edit and Reset have no accessible name (icon-only, no title attribute),
-  // so they're targeted positionally rather than by role name.
-  await row.getByRole("button").nth(1).click();
+  const row = settingsListRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
+  await row.getByRole("button", { name: "Reset password" }).click();
 
   const confirm = page.getByRole("dialog");
   await expect(confirm.getByText("Reset password?")).toBeVisible();

@@ -114,13 +114,6 @@ input[type="radio"]:disabled {
   margin-bottom: 24px;
 }
 
-/* Inline "?" help toggle sitting at the right edge of a label row. */
-.zf-help-btn {
-  color: var(--text-tertiary);
-  cursor: help;
-  margin-left: auto;
-}
-
 /* De-emphasized suffix inside a field label, e.g. "(optional)". */
 .zf-label-hint {
   font-size: 0.75rem;
@@ -146,4 +139,156 @@ input[type="radio"]:disabled {
 .zf-color-input {
   height: 36px;
   padding: 4px;
+}
+
+/* ── Settings forms ──
+   Building blocks shared by every settings page and the dialogs opened from
+   them (lib/ui/FormSection, FormField, CheckField, InfoTip), so they all have
+   the same headings, spacing and place for explanations. */
+
+/* One card of a settings page. */
+.form-section {
+  margin-bottom: 16px;
+}
+
+.form-section-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 16px 20px 0;
+}
+
+.form-section-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+/* Action of a section (e.g. "Add"), pushed to the right edge of its heading. */
+.form-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.form-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 20px 20px;
+}
+
+/* A section holding a list or table: rows reach the card's edges. */
+.form-section-flush .form-section-head {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.form-section-flush .form-section-body {
+  gap: 0;
+  padding: 0;
+}
+
+/* Fields side by side while there is room, one below the other when there is
+   not. `auto-fill` (not `auto-fit`) keeps a lone field at column width instead
+   of stretching a small number input across the whole card. */
+.zf-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 14px 16px;
+  align-items: start;
+}
+
+/* Two fields that belong together (a limit and what follows from it): each
+   gets half the row, so their longer labels stay on one line. */
+.zf-form-grid-pair {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+}
+
+.zf-field {
+  min-width: 0;
+}
+
+/* A field that needs the whole row (long text, lists). */
+.zf-field-wide {
+  grid-column: 1 / -1;
+}
+
+/* Label and its "i" button in one line of text, so the button follows the
+   label's last word even when a long label wraps. */
+.zf-field-label {
+  margin-bottom: 6px;
+}
+
+.zf-field-label .zf-label {
+  display: inline;
+  margin-bottom: 0;
+}
+
+/* Checkbox, its caption and its "i" button on one line. */
+.zf-check-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 24px;
+}
+
+.zf-check-row .zf-check-label {
+  min-width: 0;
+}
+
+/* Fields that only matter while the checkbox above them is ticked: indented
+   under it with a line, so it is plain what they belong to. */
+.zf-form-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-left: 6px;
+  padding-left: 16px;
+  border-left: 2px solid var(--border);
+}
+
+/* Short inputs for small numbers (a day of the month, minutes). */
+.zf-input-short {
+  max-width: 8rem;
+}
+
+/* A fact shown beside the fields, not an explanation: status of the last
+   backup, how many people are included. */
+.zf-form-note {
+  font-size: 0.8125rem;
+  color: var(--text-tertiary);
+  line-height: 1.4;
+}
+
+/* Buttons of a form, right-aligned under its last section. The button that
+   saves comes last. */
+.zf-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+/* A button together with its "i" explanation. */
+.zf-action-with-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Rows of a list inside a flush section (people, categories, holidays). */
+.zf-list-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px;
+}
+
+.zf-list-row:not(:last-child) {
+  border-bottom: 1px solid var(--border);
 }

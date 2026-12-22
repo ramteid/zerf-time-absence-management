@@ -6,6 +6,9 @@
   import Icon from "../Icons.svelte";
   import { confirmDialog } from "../confirm.js";
   import DatePicker from "../DatePicker.svelte";
+  import FormSection from "../lib/ui/FormSection.svelte";
+  import FormField from "../lib/ui/FormField.svelte";
+  import CheckField from "../lib/ui/CheckField.svelte";
 
   let holidays = [];
   let year = appTodayDate($settings?.timezone).getFullYear();
@@ -92,14 +95,18 @@
   }
 </script>
 
-<div class="top-bar page-narrow">
+<div class="top-bar page-medium">
   <div class="top-bar-title">
     <h1>{$t("Holidays")}</h1>
+    <div class="top-bar-subtitle">
+      {$t("Days on which nobody has to work.")}
+    </div>
   </div>
   <div class="top-bar-actions">
     <div class="zf-nav-slider">
       <button
         class="zf-btn zf-btn-ghost"
+        aria-label={$t("Previous year")}
         on:click={() => {
           yearTouched = true;
           year--;
@@ -111,6 +118,7 @@
       <span class="nav-label tab-num year-label">{year}</span>
       <button
         class="zf-btn zf-btn-ghost"
+        aria-label={$t("Next year")}
         on:click={() => {
           yearTouched = true;
           year++;
@@ -123,49 +131,54 @@
   </div>
 </div>
 
-<div class="content-area page-narrow">
-  <!-- Add form -->
-  <div class="zf-card form-card mb-16">
-    <div class="zf-toolbar-row">
-      <div class="flex-1">
-        <label class="zf-label" for="holiday-date">{$t("Date")}</label>
+<div class="content-area page-medium">
+  <FormSection title={$t("Add a holiday")} info={$t("info_holiday_add")}>
+    <div class="zf-form-grid">
+      <FormField label={$t("Date")} forId="holiday-date">
         <DatePicker id="holiday-date" bind:value={newDate} />
-      </div>
-      <div class="grow-2">
-        <label class="zf-label" for="holiday-name">{$t("Name")}</label>
+      </FormField>
+      <FormField label={$t("Name")} forId="holiday-name">
         <input
           id="holiday-name"
           class="zf-input"
           bind:value={newName}
           placeholder={$t("Holiday name")}
         />
+      </FormField>
+    </div>
+    <CheckField label={$t("Repeats every year")} bind:checked={recurring} />
+    {#if recurring}
+      <div class="zf-form-sub">
+        <div class="end-row">
+          <CheckField label={$t("Ends in year")} bind:checked={hasEnd} />
+          {#if hasEnd}
+            <select
+              class="zf-select end-year-select"
+              aria-label={$t("Ends in year")}
+              bind:value={recurrenceEndYear}
+            >
+              {#each endYearOptions as optionYear (optionYear)}
+                <option value={optionYear}>{optionYear}</option>
+              {/each}
+            </select>
+          {/if}
+        </div>
       </div>
-      <button class="zf-btn zf-btn-primary zf-btn-sm" on:click={add}>
+    {/if}
+    <div class="zf-form-actions section-actions">
+      <button class="zf-btn zf-btn-primary" on:click={add}>
         <Icon name="Plus" size={13} />{$t("Add")}
       </button>
     </div>
-    <div class="recurrence-row mt-8">
-      <label class="zf-check-label">
-        <input type="checkbox" bind:checked={recurring} />
-        <span>{$t("Repeats every year")}</span>
-      </label>
-      <label class="zf-check-label">
-        <input type="checkbox" bind:checked={hasEnd} disabled={!recurring} />
-        <span>{$t("End")}</span>
-      </label>
-      {#if recurring && hasEnd}
-        <select class="zf-input end-year-select" bind:value={recurrenceEndYear}>
-          {#each endYearOptions as optionYear (optionYear)}
-            <option value={optionYear}>{optionYear}</option>
-          {/each}
-        </select>
-      {/if}
-    </div>
-  </div>
+  </FormSection>
 
-  <div class="zf-card zf-table-wrap">
+  <FormSection
+    title={$t("Holidays in {year}", { year })}
+    info={$t("info_holiday_list")}
+    flush
+  >
     {#each holidays as h (h.id)}
-      <div class="holiday-row">
+      <div class="zf-list-row">
         <span class="tab-num holiday-date">{fmtDate(h.holiday_date)}</span>
         <span class="holiday-name">{h.name}</span>
         {#if h.is_auto}
@@ -183,6 +196,8 @@
         {/if}
         <button
           class="zf-btn zf-btn-ghost zf-btn-sm zf-btn-danger"
+          aria-label={$t("Delete")}
+          title={$t("Delete")}
           on:click={() => del(h)}
         >
           <Icon name="Trash" size={13} />
@@ -194,7 +209,7 @@
         {$t("No holidays for {year}.", { year })}
       </div>
     {/if}
-  </div>
+  </FormSection>
 </div>
 
 <style>
@@ -203,19 +218,11 @@
     min-width: 60px;
   }
 
-  .form-card {
-    padding: 16px;
-  }
-
-  /* Name field gets twice the width of the date field in the add-row. */
-  .grow-2 {
-    flex: 2;
-  }
-
-  .recurrence-row {
+  /* "Ends in year" and its year on one line. */
+  .end-row {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 12px;
     flex-wrap: wrap;
   }
 
@@ -223,15 +230,9 @@
     width: auto;
   }
 
-  .holiday-row {
-    padding: 10px 16px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .holiday-row:not(:last-child) {
-    border-bottom: 1px solid var(--border);
+  /* The button belongs to this section's fields, not to the page. */
+  .section-actions {
+    margin-bottom: 0;
   }
 
   .holiday-date {
@@ -243,6 +244,7 @@
     font-size: 0.875rem;
     font-weight: 500;
     flex: 1;
+    min-width: 0;
   }
 
   /* Small "API" pill marking holidays imported from the holiday service. */

@@ -87,6 +87,22 @@ describe("AdminEmail", () => {
     target.remove();
   });
 
+  const submissionRemindersLabel = "Remind people of weeks not handed in";
+  const approvalRemindersLabel = "Remind approvers of open requests";
+
+  function checkboxLabelled(text) {
+    const label = [...target.querySelectorAll("label")].find((element) =>
+      element.textContent.includes(text),
+    );
+    return label?.querySelector('input[type="checkbox"]') ?? null;
+  }
+
+  function buttonLabelled(text) {
+    return [...target.querySelectorAll("button")].find(
+      (button) => button.textContent.trim() === text,
+    );
+  }
+
   it("renders submission reminders checkbox as checked when setting is true", async () => {
     mockState.settings = {
       ...mockState.settings,
@@ -95,10 +111,7 @@ describe("AdminEmail", () => {
     component = mount(AdminEmail, { target });
     await settle();
 
-    const checkboxes = target.querySelectorAll('input[type="checkbox"]');
-    const remindersCheckbox = [...checkboxes].find((cb) =>
-      cb.closest("label")?.textContent?.includes("reminders"),
-    );
+    const remindersCheckbox = checkboxLabelled(submissionRemindersLabel);
     expect(remindersCheckbox).not.toBeNull();
     expect(remindersCheckbox.checked).toBe(true);
   });
@@ -111,10 +124,7 @@ describe("AdminEmail", () => {
     component = mount(AdminEmail, { target });
     await settle();
 
-    const checkboxes = target.querySelectorAll('input[type="checkbox"]');
-    const remindersCheckbox = [...checkboxes].find((cb) =>
-      cb.closest("label")?.textContent?.includes("reminders"),
-    );
+    const remindersCheckbox = checkboxLabelled(submissionRemindersLabel);
     expect(remindersCheckbox).not.toBeNull();
     expect(remindersCheckbox.checked).toBe(false);
   });
@@ -207,6 +217,76 @@ describe("AdminEmail", () => {
     expect(toastMock).toHaveBeenCalledWith(
       "Automatic sending of the payroll report is now off.",
       "info",
+    );
+  });
+
+  it("offers the reminders only while email is switched on", async () => {
+    mockState.settings = { ...mockState.settings, smtp_enabled: true };
+    component = mount(AdminEmail, { target });
+    await settle();
+
+    expect(checkboxLabelled(submissionRemindersLabel).disabled).toBe(false);
+    expect(checkboxLabelled(approvalRemindersLabel).disabled).toBe(false);
+
+    checkboxLabelled("Send emails").click();
+    await settle();
+
+    expect(checkboxLabelled(submissionRemindersLabel).disabled).toBe(true);
+    expect(checkboxLabelled(approvalRemindersLabel).disabled).toBe(true);
+  });
+
+  it("saves a reminder that was switched off", async () => {
+    mockState.settings = {
+      ...mockState.settings,
+      smtp_enabled: true,
+      approval_reminders_enabled: true,
+    };
+    component = mount(AdminEmail, { target });
+    await settle();
+
+    checkboxLabelled(approvalRemindersLabel).click();
+    await settle();
+    buttonLabelled("Save").click();
+    await settle();
+
+    const saveCall = apiMock.mock.calls.find(
+      ([path, opts]) => path === "/settings/smtp" && opts?.method === "PUT",
+    );
+    expect(saveCall[1].body.approval_reminders_enabled).toBe(false);
+    expect(saveCall[1].body.submission_reminders_enabled).toBe(true);
+  });
+
+  // The connection is also tested quietly when the page opens. A test the
+  // admin asked for has to answer out loud.
+  it("reports the result of a connection test the admin started", async () => {
+    mockState.settings = { ...mockState.settings, smtp_enabled: true };
+    component = mount(AdminEmail, { target });
+    await settle();
+    expect(toastMock).not.toHaveBeenCalled();
+
+    buttonLabelled("Test Connection").click();
+    await settle();
+
+    expect(toastMock).toHaveBeenCalledWith("SMTP connection successful.", "ok");
+    expect(target.textContent).toContain("Connection OK");
+  });
+
+  it("explains the mail server fields behind an info button", async () => {
+    component = mount(AdminEmail, { target });
+    await settle();
+
+    const infoButton = [...target.querySelectorAll("button")].find(
+      (button) =>
+        button.getAttribute("aria-label") === "Show explanation: Mail server",
+    );
+    expect(infoButton).toBeTruthy();
+    expect(target.querySelector('[role="note"]')).toBeNull();
+
+    infoButton.click();
+    await settle();
+
+    expect(target.querySelector('[role="note"]').textContent).toContain(
+      "mailbox the app sends from",
     );
   });
 });

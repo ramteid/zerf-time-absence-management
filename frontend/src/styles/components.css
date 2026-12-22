@@ -410,9 +410,9 @@ dialog.dialog-huge {
 }
 
 /* ── Tab bar ──
-   Shared by route-driven tab strips (SettingsTabs) and local-state tab
-   strips (Reports' Employee/Team scope switch) so both look identical.
-   Desktop: horizontal link/button row. Mobile: a single select dropdown. */
+   Used by the Reports page's Employee/Team scope switch.
+   Desktop: horizontal link/button row. Mobile: a single select dropdown.
+   The dropdown look is shared with the settings menu below. */
 .desktop-tabs {
   display: flex;
   gap: 2px;
@@ -450,7 +450,8 @@ dialog.dialog-huge {
   background: var(--bg-surface);
 }
 
-.mobile-tabs select {
+.mobile-tabs select,
+.settings-nav-select select {
   width: 100%;
   padding: 9px 36px 9px 12px;
   font-size: 0.9375rem;
@@ -467,7 +468,8 @@ dialog.dialog-huge {
   cursor: pointer;
 }
 
-.mobile-tabs select:focus {
+.mobile-tabs select:focus,
+.settings-nav-select select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
@@ -479,5 +481,121 @@ dialog.dialog-huge {
   }
   .mobile-tabs {
     display: block;
+  }
+}
+
+/* ── Settings area ──
+   App.svelte wraps every /settings page in .settings-shell: the settings menu
+   (routes/SettingsNav.svelte) and, in .settings-main, the page itself.
+   Wide screens put the menu beside the page; from tablet width down it turns
+   into a dropdown above it, because the main menu already takes a column. */
+.settings-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* Same scrolling model as .main-content: the page's .content-area scrolls,
+   the title bar above it stays put. */
+.settings-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-nav {
+  flex: 0 0 auto;
+  display: flex;
+}
+
+.settings-nav-list {
+  width: 208px;
+  padding: 14px 10px 20px;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+.settings-nav-heading {
+  padding: 14px 10px 6px;
+  font-size: 0.71875rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-tertiary);
+}
+
+.settings-nav-group:first-child .settings-nav-heading {
+  padding-top: 6px;
+}
+
+.settings-nav-link {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  margin: 1px 0;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  text-decoration: none;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+
+.settings-nav-link:hover {
+  background: var(--bg-muted);
+  color: var(--text-primary);
+}
+
+.settings-nav-link.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.settings-nav-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.settings-nav-select {
+  display: none;
+  flex: 1;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+/* Beside the menu, a page starts right next to it instead of being centered
+   in the remaining space: menu and page read as one block. The right padding
+   still caps the page at its --page-max-width. */
+@media (min-width: 1025px) {
+  .settings-nav + .settings-main .top-bar,
+  .settings-nav + .settings-main .content-area {
+    padding-left: 28px;
+    padding-right: max(28px, calc(100% - var(--page-max-width) - 28px));
+  }
+}
+
+@media (max-width: 1024px) {
+  .settings-shell {
+    flex-direction: column;
+  }
+
+  .settings-nav-list {
+    display: none;
+  }
+
+  .settings-nav-select {
+    display: block;
+  }
+}
+
+@media (max-width: 768px) {
+  .settings-nav-select {
+    padding: 10px 14px;
   }
 }

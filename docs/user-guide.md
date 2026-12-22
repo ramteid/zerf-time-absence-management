@@ -258,7 +258,7 @@ dashboards). The colors are pastel and consistent:
 | Assistant | Light green |
 | Admin | Red |
 
-Wherever a list of users is shown — the admin Users tab, Team Settings, the
+Wherever a list of users is shown — the Users page in Settings, the Auto-approval page, the
 approver pickers when creating/archiving/restoring a user, the report
 employee dropdowns, and the dashboard "Who is absent" list — users are grouped
 by role in the order **team leads, employees, assistants, admins**, and sorted
@@ -266,7 +266,7 @@ alphabetically by name within each group. The combined "all employees"
 timesheet PDF export (see [Viewing team reports](#viewing-team-reports)) orders
 its sections the same way.
 
-One deliberate exception: on the scoped **Users** tab a non-admin team lead
+One deliberate exception: on the **Users** page a non-admin team lead
 sees (the optional assistant-management view), colleagues who are not the
 lead's assistants have their role hidden by the server, so that list stays in
 plain alphabetical order and those avatars use the neutral default color.
@@ -341,7 +341,7 @@ Nobody has to remember this on their own:
 
 - **Every third day from the 1st** (so the 1st, 4th, 7th …), at 08:00:
   assistants who still hold days of the month that just ended are asked to hand
-  them in, naming the deadline day from the general settings. They get their own
+  them in, naming the deadline day set under Settings → Rules. They get their own
   message because the week rule does not apply to them.
 - On the same days, everyone with a fixed working-time contract is reminded of
   the weeks of that month that are still missing, listed by name, with the same
@@ -433,7 +433,7 @@ does nothing. The only way to make corrections is to reopen the whole week.
   is rejected with a message that the week has no submitted, approved, or
   rejected entries.
 - Reopen requests can be pending review or auto-approved, depending on the
-  requester's configuration (see Settings → Team Settings → "Auto-approve edit requests").
+  requester's configuration (see Settings → Auto-approval → "Edit requests").
 
 ## Absence workflow
 
@@ -468,7 +468,7 @@ shows up right in the request dialog once you pick dates:
   Friday and Monday with no working day in between, that's treated as one
   four-day period, not two separate ones.
 - Once that connected period reaches the number of days configured by your
-  admin (Settings → General, default: 4), a prominent warning appears telling
+  admin (Settings → Rules, default: 4), a prominent warning appears telling
   you to have your doctor issue an eAU and to inform your employer. This is
   informational only — you cannot change it yourself.
 
@@ -645,7 +645,7 @@ switched off) have no balance to correct, so the account view simply says so.
 
 ### Automatic break deduction
 
-When the feature is enabled in Settings → General, Zerf automatically deducts a configured number of break minutes from a day's credited work once your **total work time for that day** exceeds a configured threshold. The threshold is exclusive: a day totalling exactly 6 hours of work does not trigger a 6-hour rule, only 6 hours and 1 minute or more does (matching German labor law, ArbZG §4, which requires a break only for a day's work of *more than* six hours in total).
+When the feature is enabled in Settings → Rules, Zerf automatically deducts a configured number of break minutes from a day's credited work once your **total work time for that day** exceeds a configured threshold. The threshold is exclusive: a day totalling exactly 6 hours of work does not trigger a 6-hour rule, only 6 hours and 1 minute or more does (matching German labor law, ArbZG §4, which requires a break only for a day's work of *more than* six hours in total).
 
 **How much is deducted:**
 
@@ -672,28 +672,28 @@ The time tracking page applies the break deduction as a preview for all non-reje
 
 - When your day's work is split by a gap and that gap doesn't cover what the day requires, a **"Break too short"** badge appears under the day's header instead, showing how many minutes you took versus how many are required. This lets you notice and, if you want to, log a longer break before submitting the week — rather than finding out only afterwards. A day whose gap already covers the requirement shows no badge.
 
-**Configuration (Settings → General):**
+**Configuration (Settings → Rules, section "Breaks"):**
 
 | Setting | Description |
 | --- | --- |
-| Enable automatic break deduction | Enables or disables the feature. When disabled, all stored values are cleared. |
-| Break threshold (hours) | Tier-1 minimum total daily crediting work duration that triggers a break (must be greater than 0, up to 24 h). Must be strictly exceeded — a day totalling exactly this duration does not trigger a deduction. |
-| Break deduction (minutes) | Tier-1 total minutes deducted once the threshold is exceeded (1–480 min). |
-| Second threshold (hours) | Optional tier-2 threshold. Must be greater than tier-1. Once a day's total work exceeds this threshold, the tier-2 deduction replaces tier-1. |
-| Second deduction (minutes) | Tier-2 total minutes deducted (1–480 min). This is the total, not additional — e.g. configure 45 min here, not 15 min, to achieve a 45-minute break at the tier-2 threshold. |
-| Forbid entries with too long work time in a row | Off by default. When on, a time entry is refused if creating it, or later changing its date, times or category, would leave more work in a row than the break threshold without a break. Entries booked before the option existed are not affected. See [Refusing too much work in a row](#refusing-too-much-work-in-a-row). |
-| Minimum break length (minutes) | Shown while the option above is on. How long a pause must last to count as a break and end a stretch of work (1–480 min). Default: 15, the shortest part the Working Hours Act (ArbZG §4) allows a break to be split into. Switching off the automatic break deduction resets it. |
+| Deduct breaks automatically | Switches the feature on or off. Switching it off clears the values below. |
+| Break after more than (hours) | A day with more work than this needs a break (above 0, up to 24 h). A day with exactly this much work does not. |
+| Break length (minutes) | How long that break is (1–480 min). |
+| Longer break after more than (hours) | Optional second step. Must be higher than the first. Once a day has more work than this, the longer break applies instead of the first one. |
+| Longer break (minutes) | The full length of the longer break (1–480 min), not what is added to the first one — enter 45, not 15, for a 45-minute break. |
+| Refuse too much work in a row | Off by default. When on, a time entry is refused if creating it, or later changing its date, times or category, would leave more work in a row than the first step allows without a break. Entries booked before the option existed are not affected. See [Refusing too much work in a row](#refusing-too-much-work-in-a-row). |
+| Shortest pause that counts as a break (minutes) | Shown while the option above is on. How long a pause must last to count as a break and end a stretch of work (1–480 min). Default: 15, the shortest part the Working Hours Act (ArbZG §4) allows a break to be split into. Switching off the break deduction resets it. |
 
 ### Refusing too much work in a row
 
 The break deduction only checks the day's total, so it does not notice
 work stretches that run past the break threshold before the break starts —
-for example 07:45–14:00 followed by a 30-minute pause. Switching on **Forbid
-entries with too long work time in a row** (Settings → General, below the
-break tiers) closes that gap: a new time entry is refused if it would leave you
-with more work in a row than the **Break threshold (hours)** without a break.
+for example 07:45–14:00 followed by a 30-minute pause. Switching on **Refuse
+too much work in a row** (Settings → Rules, section "Breaks") closes that gap:
+a new time entry is refused if it would leave you with more work in a row than
+**Break after more than (hours)** allows without a break.
 
-- **What counts as a break:** a pause of at least the **Minimum break length**
+- **What counts as a break:** a pause of at least the **Shortest pause that counts as a break**
   — 15 minutes unless your admin chose another length. A shorter pause does not
   interrupt the work around it — the work before and after it counts as one
   stretch, pause included. A length below 15 minutes accepts pauses the law does
@@ -1007,13 +1007,14 @@ the week or the dates it covers. Comments are not included.
 
 ### Reminder toggles (admin)
 
-Admins can manage reminder behavior in Settings → General:
+Admins switch the reminders on or off in Settings → Email, section
+"Reminders":
 
-- submission reminders enabled/disabled,
-- approval reminders enabled/disabled.
+- **Remind people of weeks not handed in**
+- **Remind approvers of open requests**
 
-These toggles control whether the corresponding reminder background task sends
-notifications/emails.
+Each box switches the whole reminder, in the app and by email. Both need
+working email, so they cannot be ticked while **Send emails** is off.
 
 ### System error notifications (admin)
 
@@ -1216,7 +1217,7 @@ Use this checklist after initial deployment or major configuration changes.
 
 1. Set app timezone in settings (Settings → General).
 2. Assign explicit active approvers for all non-admin users.
-3. Review reminder toggles (submission and approval reminders).
+3. Review the two reminders (Settings → Email).
 4. Confirm holiday data is loaded for current/next year.
 5. Validate one end-to-end flow:
 	 employee submits week -> approver receives notification -> approver reviews.
@@ -1320,7 +1321,7 @@ After submission, all your explicitly assigned approvers receive a notification
 identifying the submitted weeks by their week labels.
 
 **Auto-approval:** If your team lead or admin has enabled auto-approval of
-submissions for you (Settings → Team Settings → "Auto-approve submissions"), submitted
+submissions for you (Settings → Auto-approval → "Weeks"), submitted
 weeks skip the approval queue entirely and go straight to `approved`. This is
 silent by design: neither you nor your approvers receive any notification or
 email about it.
@@ -1580,7 +1581,10 @@ reopen already happened at request time, silently.
 
 ### Team settings: reopen policy
 
-Team leads and admins access these settings via Settings → Team Settings.
+Team leads and admins find these settings under Settings → Auto-approval. The
+page lists each person once, with two boxes: **Weeks** (see the submission
+policy below) and **Edit requests** (this section). A box is saved the moment
+it is ticked or unticked.
 
 Team leads can enable or disable auto-approval of reopen requests for their
 direct reports. They only see users for whom they are assigned as approver.
@@ -1653,10 +1657,11 @@ themselves.
 
 ### Scoped assistant user management (optional)
 
-An admin can enable **Allow team leads to create assistant users** in Settings
-→ General (see [System settings](#system-settings)). This is off by default.
+An admin can tick **Team leads may create their own assistants** at the top of
+Settings → Users (see [System settings](#system-settings)). This is off by
+default. The box is saved the moment it is ticked.
 
-When enabled, every non-admin team lead gets an additional **Users** tab under
+When enabled, every non-admin team lead gets an additional **Users** page under
 Settings, scoped strictly to their own assigned users:
 
 - The list shows everyone assigned to the lead as approver, plus the lead
@@ -1669,11 +1674,11 @@ Settings, scoped strictly to their own assigned users:
 - Only users with role "Assistant" who are assigned to the lead can be viewed
   in detail, edited, archived, or restored.
 - There is no delete action here. A team lead can never delete a user — only
-  an admin can, via the regular Users tab.
+  an admin can, via the regular Users page.
 - The **Add User** button only lets the lead create a new "Assistant" user.
   The role field is fixed and cannot be changed, and the new user's approver is
   always the creating lead — no other role or approver can be chosen.
-- Admins are unaffected: they continue to use the full Users tab and can
+- Admins are unaffected: they continue to use the full Users page and can
   create, manage, or delete users with any role, as described under [Admin
   workflow reference](#admin-workflow-reference).
 
@@ -2034,21 +2039,52 @@ admins revoke.
 
 ### System settings
 
-Admins configure system-wide behavior in the Settings panel (Settings → General):
+Settings are split into pages. On a wide screen the pages are listed in a menu
+beside the page; on a narrow screen the same menu is a dropdown at the top.
 
-| Setting | Description |
-| --- | --- |
-| App timezone | Timezone name (e.g. `Europe/Berlin`). All date logic uses this timezone. |
-| Submission deadline day | Day of the month (1–28) when the monthly submission reminder is sent. |
-| Submission reminders enabled | Enable or disable the monthly submission reminder. |
-| Approval reminders enabled | Enable or disable the weekly approval reminder. |
-| Automatic break deduction | When enabled, deducts a configured break from each day where total crediting work exceeds a threshold. Optionally also refuses new entries that would mean too much work in a row. See [Automatic break deduction](#automatic-break-deduction). |
-| Consecutive sick days before a certificate is required | How many consecutive calendar days of illness trigger an eAU (electronic certificate of incapacity for work) requirement. Default: 4. Only applies to absence categories marked accordingly on the [Managing categories](#managing-categories) page. See [Medical certificate (eAU) requirement](#medical-certificate-eau-requirement). |
-| SMTP configuration | Server, port, and credentials for outgoing email. Required for registration emails and email reminders. |
-| Public URL | Used to construct login links in registration emails. |
-| Nextcloud Upload | Configure automatic upload of encrypted DB backups and monthly timesheet PDFs to a Nextcloud public share. See [Nextcloud Upload](#nextcloud-upload). |
-| Payroll Report | Email a monthly PDF with absence days and working hours to your payroll accountant or tax office. See [Payroll Report](#payroll-report). |
-| Allow team leads to create assistant users | Off by default. Only an admin can change it. When on, non-admin team leads get a scoped Users tab limited to creating/managing "Assistant" users assigned to them. See [Scoped assistant user management (optional)](#scoped-assistant-user-management-optional). |
+| Group | Page | What it holds |
+| --- | --- | --- |
+| Organization | General | Organization name, country and region (they decide the public holidays), language, time format, timezone, and the weekly hours a new user starts with. |
+| Organization | Holidays | The public holidays of each year, and your own additional days off. |
+| Working time | Rules | Automatic break deduction, the deadline day for handing in times, and from how many sick days in a row a medical certificate is needed. |
+| Working time | Categories | The categories for time entries and for absences. See [Managing categories](#managing-categories). |
+| Team | Users | Everybody's account, and the box that lets team leads create their own assistants. |
+| Team | Auto-approval | Whose weeks and edit requests are approved without anybody looking. |
+| Monthly reports | Payroll Report | The monthly email to your payroll accountant or tax office. See [Payroll Report](#payroll-report). |
+| Monthly reports | Timesheets | The monthly upload of everybody's timesheet PDF to Nextcloud. See [Nextcloud Upload](#nextcloud-upload). |
+| System | Email | Whether Zerf sends emails, the mail server, and the two reminders. |
+| System | Backups | How often the data is backed up, and the copy in Nextcloud. See [Nextcloud Upload](#nextcloud-upload). |
+| System | Audit Log | Who changed what. |
+| System | System Log | Warnings and errors of the application. |
+
+Admins see all of it. A team lead sees only the **Team** group: the
+Auto-approval page for the people they approve and, if an admin allowed it, a
+Users page for their own assistants. With a single page there is no menu.
+
+Every page is built the same way. Related fields sit together in a box with a
+heading. A form with fields has one **Save** button at the bottom right, and
+nothing changes before it is pressed. A box that stands alone — a person's
+auto-approval, or the permission for team leads — is saved the moment it is
+ticked. Explanations are not printed on the page: a small **ⓘ** next to a field
+or heading opens them, and a click anywhere else or the Escape key closes them
+again.
+
+The settings in detail:
+
+| Setting | Page | Description |
+| --- | --- | --- |
+| Timezone | General | Timezone name (e.g. `Europe/Berlin`). All date logic uses this timezone. |
+| Language | General | The language of the app, its emails and its PDFs, for everybody. |
+| Deadline (day of the month) | Rules | Day of the month (1–28) on which everybody who has not handed in all weeks of earlier months is reminded. Leave it empty for no such day. |
+| Remind people of weeks not handed in | Email | Switches the submission reminders on or off. |
+| Remind approvers of open requests | Email | Switches the approval reminders on or off. |
+| Deduct breaks automatically | Rules | Deducts a break from each day whose work exceeds a set length. Optionally also refuses entries that would mean too much work in a row. See [Automatic break deduction](#automatic-break-deduction). |
+| Sick days in a row before a certificate is needed | Rules | How many consecutive calendar days of illness trigger an eAU (electronic certificate of incapacity for work) requirement. Default: 4. Only applies to absence categories marked accordingly on the [Managing categories](#managing-categories) page. See [Medical certificate (eAU) requirement](#medical-certificate-eau-requirement). |
+| Send emails, mail server | Email | Server, port, and credentials for outgoing email. Required for registration emails and email reminders. **Test Connection** tries the values on the page without saving them. |
+| Team leads may create their own assistants | Users | Off by default. Only an admin can change it. When on, non-admin team leads get a Users page limited to creating and managing "Assistant" users assigned to them. See [Scoped assistant user management (optional)](#scoped-assistant-user-management-optional). |
+
+The public address used for links in emails is not a setting in the app; it is
+part of the server configuration.
 
 Scheduled reminders and reports follow the app timezone, including summer and winter time. If a scheduled local time occurs twice, it is used once; if it does not exist, the job waits until the next valid local time. Changes to the app timezone take effect within one minute.
 
@@ -2065,18 +2101,18 @@ a bounce message in the mailbox of the sender address. Zerf does not show it.
 
 ### Nextcloud Upload
 
-Zerf can automatically upload two types of files to Nextcloud shared folders using public share links.
+Zerf can automatically upload two types of files to Nextcloud shared folders using public share links. Each has its own settings page: **Settings → Backups** for the database backups and **Settings → Timesheets** for the monthly timesheet PDFs.
 
 #### DB Backup Upload
 
-When enabled, the backup container uploads the backup archive (a `.zip` file) to a Nextcloud public share immediately after it is created. Each archive bundles the encrypted database dump, a plaintext metadata record, and (where available) the encrypted pg_tde keyring into a single file for easy off-site storage.
+Backups are always kept on the server. When the upload is enabled as well, the backup container uploads the backup archive (a `.zip` file) to a Nextcloud public share immediately after it is created. Each archive bundles the encrypted database dump, a plaintext metadata record, and (where available) the encrypted pg_tde keyring into a single file for easy off-site storage.
 
-| Setting | Description |
+| Setting (Settings → Backups) | Description |
 | --- | --- |
-| Enable DB backup upload | Activates the upload step in the backup container. |
-| Share link | A Nextcloud public share URL in the form `https://cloud.example.com/s/<token>`. Only `https` links are accepted. |
-| Share password | Optional password protecting the share. Stored securely; never returned by the API. |
-| Backup interval (days) | How often the backup container runs a backup cycle. Default: 1 (daily). Changes take effect within one hour. |
+| Days between backups | How often the backup container runs a backup cycle. Default: 1 (daily). Changes take effect within one hour. |
+| Upload database backups | Activates the upload step in the backup container. |
+| Nextcloud share link | A Nextcloud public share URL in the form `https://cloud.example.com/s/<token>`. Only `https` links are accepted. |
+| Password | Optional password protecting the share. Stored securely and never shown again; tick **Clear stored password** to remove it. |
 
 You can also create a backup immediately with **Back up now**, without waiting for the scheduled interval. It runs in the background and usually starts within a few seconds; a large database may take a few minutes to finish. The time of the last backup is shown next to the button so you can confirm it completed. A manual backup does not change the automatic schedule.
 
@@ -2096,14 +2132,14 @@ If the feature was disabled for several months and is then re-enabled, or if the
 
 If a past month is changed after the PDF was already uploaded - for example an entry is approved or rejected, an approved entry is corrected by an admin, a week is reopened and re-submitted, or an absence is approved, cancelled, or revoked - Zerf automatically re-queues the affected employee's timesheet for that month. If a start-date change would make a re-upload hide part of that month, if the user's current start date would hide stored rows in that month, or if an archived/tracking-disabled user still has draft, submitted, or unresolved rejected entries, the upload waits and admins who opted in to technical error notifications are alerted in the app and by email. Older months are uploaded on the next daily run once they are ready. The just-finished previous month waits until the configured upload day unless an admin clicks **Upload now**.
 
-| Setting | Description |
+| Setting (Settings → Timesheets) | Description |
 | --- | --- |
-| Enable report PDF upload | Activates the monthly automatic upload. |
-| Share link | A Nextcloud public share URL. Only `https` links are accepted. The share must allow uploading **and editing**: when a past month is corrected, the new PDF replaces the one already stored there. |
-| Share password | Optional password protecting the share. |
-| Upload day of month (1–28) | The day of the month on which the previous month's PDFs are queued. Default: 5. Set this after your team's submission deadline to maximise how many employees are already submitted when the queue is first processed. |
+| Upload timesheets | Activates the monthly automatic upload. |
+| Nextcloud share link | A Nextcloud public share URL. Only `https` links are accepted. The share must allow uploading **and editing**: when a past month is corrected, the new PDF replaces the one already stored there. |
+| Password | Optional password protecting the share. |
+| Upload day (1-28) | The day of the month on which the previous month's PDFs are queued. Default: 5. Set this after your team's submission deadline to maximise how many employees are already submitted when the queue is first processed. |
 
-**Upload now** queues the previous month's PDFs for all employees immediately and uploads those whose month is already final. Employees who are not yet ready are uploaded on subsequent daily checks. This does not prevent the scheduled monthly run from processing remaining entries.
+**Upload now** queues the previous month's PDFs for all employees immediately and uploads those whose month is already final. It uses the settings as they were last saved, so save a new share link first. Employees who are not yet ready are uploaded on subsequent daily checks. This does not prevent the scheduled monthly run from processing remaining entries.
 
 If an upload fails - for example because the share does not allow replacing a PDF that is already there - or a queued PDF cannot be safely generated yet, admins who opted in to technical error notifications are alerted in the app and by email. The scheduled upload retries automatically on the next daily check.
 
@@ -2121,12 +2157,12 @@ configured under Settings → Email, so email must be set up first.
 
 | Setting | Description |
 | --- | --- |
-| Send the payroll report by email | Activates the monthly report. |
-| Recipient email addresses | One or more addresses the report is sent to, one address per line. |
-| Send day of month (1–28) | The day on which the previous month is prepared. Default: 5. Set it after your submission deadline so most months are already complete on the first attempt. |
-| Absence days per employee | Which categories appear is decided automatically — there is nothing to tick. Sick-like categories and any category marked **Unpaid** are included, because those are exactly the days that change what payroll has to file: sick days are needed for health-insurance reimbursement, unpaid days reduce the salary payout. Categories that don't affect pay — such as paid special leave or paid training — are left out even if they don't count as vacation or flextime either. The categories currently included are listed for reference. To change what appears, mark or unmark categories as Unpaid on the [Managing categories](#managing-categories) page. |
-| Working days and hours | Tick whose working days and hours are listed: assistants, all other employees, or both. |
-| People included | Everyone is included by default. Tick people under **except** to leave them out. |
+| Send the payroll report automatically | Activates the monthly report. |
+| Recipients | One or more addresses the report is sent to, one address per line. |
+| Send day (1-28) | The day on which the previous month is prepared. Default: 5. Set it after your submission deadline so most months are already complete on the first attempt. |
+| Absences | Which categories appear is decided automatically — there is nothing to tick. Sick-like categories and any category marked **Unpaid** are included, because those are exactly the days that change what payroll has to file: sick days are needed for health-insurance reimbursement, unpaid days reduce the salary payout. Categories that don't affect pay — such as paid special leave or paid training — are left out even if they don't count as vacation or flextime either. The categories currently included are listed for reference. To change what appears, mark or unmark categories as Unpaid on the [Managing categories](#managing-categories) page. |
+| Workdays and hours | Tick whose working days and hours are listed: assistants, all other employees, or both. |
+| People included | Everyone is included by default. Tick people under **Leave these people out** to leave them out. |
 
 At least one recipient is required before the report can be switched on, and
 the report must have at least one section with content (an absence category
@@ -2157,7 +2193,7 @@ By default the report covers every employee. An assistant is included only if
 they recorded at least one time entry in the reported month. An assistant with
 no booked hours is irrelevant for that month: they do not appear in the PDF or
 dashboard status and cannot hold up delivery. Under **People included** you can
-tick individual people under **except** - they are then left out of the report
+tick individual people under **Leave these people out** - they are then left out of the report
 entirely and no longer hold up its delivery.
 
 Administrators never appear in the payroll report and are not offered in the
@@ -2450,7 +2486,7 @@ Absence categories define what types of absences employees can request. Each cat
 | **Cost type** | A single 3-state field that determines the balance impact of approved days. `none` — no balance impact (e.g. unpaid leave, general absence): the day is removed from the daily work target but neither leave account nor flextime is debited. `vacation` — creates a separate leave account for this category and deducts from that account, using its own per-user entitlements, carryover, and expiry. `flextime` — keeps the daily work target intact so the absence costs flextime balance. The flextime balance is checked at BOTH request and approval time against the configured floor (default 0 minutes; admin can override via the `flextime_min_balance_min` setting); the check accounts for other already-pending/approved flextime-cost absences so multiple requests that each individually fit cannot together breach the floor, and the approver's re-check catches the case where the user spent balance between request and approval. A `none` category can be a paid day off (special leave, paid training) or an unpaid one — that distinction is what the **Unpaid** field below is for. |
 | **Auto-approve past dates** | Absences with a start date on or before today are approved automatically. Approvers receive an informational notice, in-app and by email. This flag also disables the time-entry conflict check at creation, so partial-day overlaps are allowed (e.g. employee worked the morning and then called in sick). Auto-approved absences that start today may extend at most 60 days into the future; longer ongoing absences require a new submission. |
 | **Unpaid** | Only available when cost type is `none`. Marks days in this category as actually reducing the employee's salary — as opposed to a `none`-cost category that is still fully paid, such as special leave or paid training. This is what drives which categories show up automatically in the monthly [Payroll Report](#payroll-report): sick-like categories and anything marked Unpaid. Unlike Cost type and Auto-approve past dates, this field is not locked once the category has existing absences — it can be changed at any time. |
-| **Counts toward the medical certificate (eAU) threshold** | Marks this category as sick-like for the [medical certificate (eAU) requirement](#medical-certificate-eau-requirement): its absences count toward the consecutive-sick-days threshold configured under Settings → General. Independent of the other fields — a category can behave like sick leave without this, or vice versa. Can be changed at any time. |
+| **Counts toward the medical certificate (eAU) threshold** | Marks this category as sick-like for the [medical certificate (eAU) requirement](#medical-certificate-eau-requirement): its absences count toward the consecutive-sick-days threshold configured under Settings → Rules. Independent of the other fields — a category can behave like sick leave without this, or vice versa. Can be changed at any time. |
 
 Constraints:
 - A category slug is auto-generated from the name and must be unique. Existing absences are not affected when a category is deactivated or renamed.

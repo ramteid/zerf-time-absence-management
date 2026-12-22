@@ -15,3 +15,11 @@ export function updateUploadSettings(body) {
 export function runReportUploadNow() {
   return api("/settings/uploads/report/run-now", { method: "POST" });
 }
+
+// What to send for a password that is stored on the server and never shown:
+// an empty string removes it, a typed value replaces it, and `undefined`
+// (left out of the request) keeps it.
+export function passwordPayload(typedPassword, clearStored) {
+  if (clearStored) return "";
+  return typedPassword || undefined;
+}

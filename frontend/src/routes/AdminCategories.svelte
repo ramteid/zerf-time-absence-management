@@ -4,6 +4,7 @@
   import Icon from "../Icons.svelte";
   import CategoryDialog from "../dialogs/CategoryDialog.svelte";
   import AbsenceCategoryDialog from "../dialogs/AbsenceCategoryDialog.svelte";
+  import FormSection from "../lib/ui/FormSection.svelte";
 
   let showDialog = null;
   let showAbsenceDialog = null;
@@ -28,33 +29,38 @@
     categories.reduce((max, cat) => Math.max(max, cat.sort_order ?? 0), 0) + 1;
 </script>
 
-<div class="top-bar page-narrow">
+<div class="top-bar page-medium">
   <div class="top-bar-title">
     <h1>{$t("Categories")}</h1>
+    <div class="top-bar-subtitle">
+      {$t("What working time and absences can be booked as.")}
+    </div>
   </div>
 </div>
 
-<div class="content-area page-narrow">
-  <div class="section-head">
-    <h2 class="section-title">
-      {$t("Time Categories")}
-    </h2>
-    <button
-      class="zf-btn zf-btn-sm"
-      on:click={() =>
-        (showDialog = { sort_order: nextSortOrder(adminCategories) })}
-    >
-      <Icon name="Plus" size={13} />{$t("Add")}
-    </button>
-  </div>
+<div class="content-area page-medium">
   <!--
-    Match the absence-category card layout: drop overflow-x:auto and let
-    the name truncate with an ellipsis so the row stays inside the mobile
-    viewport even when the category name is very long.
+    Both lists show only the color, the name, an "Inactive" badge and the edit
+    button. An absence category carries up to four behavior flags; as chips
+    they would push the row past a phone's width, so they stay in the edit
+    dialog. Long names are cut with an ellipsis for the same reason.
   -->
-  <div class="zf-card mb-24">
+  <FormSection
+    title={$t("Time Categories")}
+    info={$t("info_time_categories")}
+    flush
+  >
+    <svelte:fragment slot="actions">
+      <button
+        class="zf-btn zf-btn-sm"
+        on:click={() =>
+          (showDialog = { sort_order: nextSortOrder(adminCategories) })}
+      >
+        <Icon name="Plus" size={13} />{$t("Add")}
+      </button>
+    </svelte:fragment>
     {#each adminCategories as cat (cat.id)}
-      <div class="cat-row" class:inactive={!cat.active}>
+      <div class="zf-list-row cat-row" class:inactive={!cat.active}>
         <span class="cat-dot" style:background={cat.color}></span>
         <span class="cat-name">{$t(cat.name)}</span>
         {#if !cat.active}
@@ -62,39 +68,33 @@
         {/if}
         <button
           class="zf-btn zf-btn-ghost zf-btn-sm"
+          aria-label={$t("Edit")}
           on:click={() => (showDialog = cat)}
         >
           <Icon name="Edit" size={13} />
         </button>
       </div>
     {/each}
-  </div>
+  </FormSection>
 
-  <div class="section-head">
-    <h2 class="section-title">
-      {$t("Absence Categories")}
-    </h2>
-    <button
-      class="zf-btn zf-btn-sm"
-      on:click={() =>
-        (showAbsenceDialog = {
-          sort_order: nextSortOrder(adminAbsenceCategories),
-        })}
-    >
-      <Icon name="Plus" size={13} />{$t("Add")}
-    </button>
-  </div>
-  <!--
-    Each absence category carries up to four behavior flags that, when
-    rendered as inline chips, push the row past mobile viewport width.
-    They are intentionally NOT surfaced in this overview — the edit dialog
-    shows them in full. The list keeps the row narrow with just the color
-    swatch, name, optional "Inactive" status badge, and edit button so it
-    fits on a phone screen without horizontal scrolling.
-  -->
-  <div class="zf-card">
+  <FormSection
+    title={$t("Absence Categories")}
+    info={$t("info_absence_categories")}
+    flush
+  >
+    <svelte:fragment slot="actions">
+      <button
+        class="zf-btn zf-btn-sm"
+        on:click={() =>
+          (showAbsenceDialog = {
+            sort_order: nextSortOrder(adminAbsenceCategories),
+          })}
+      >
+        <Icon name="Plus" size={13} />{$t("Add")}
+      </button>
+    </svelte:fragment>
     {#each adminAbsenceCategories as cat (cat.id)}
-      <div class="cat-row" class:inactive={!cat.active}>
+      <div class="zf-list-row cat-row" class:inactive={!cat.active}>
         <span class="cat-dot" style:background={cat.color}></span>
         <span class="cat-name">{$t(cat.name)}</span>
         {#if !cat.active}
@@ -102,13 +102,14 @@
         {/if}
         <button
           class="zf-btn zf-btn-ghost zf-btn-sm"
+          aria-label={$t("Edit")}
           on:click={() => (showAbsenceDialog = cat)}
         >
           <Icon name="Edit" size={13} />
         </button>
       </div>
     {/each}
-  </div>
+  </FormSection>
 </div>
 
 {#if showDialog}
@@ -132,28 +133,8 @@
 {/if}
 
 <style>
-  .section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 8px;
-  }
-
-  .section-title {
-    margin: 0;
-    font-size: 1rem;
-    font-weight: 600;
-  }
-
   .cat-row {
-    padding: 10px 16px;
-    display: flex;
-    align-items: center;
     gap: 10px;
-  }
-
-  .cat-row:not(:last-child) {
-    border-bottom: 1px solid var(--border);
   }
 
   /* Deactivated categories stay listed but visually recede. */

@@ -166,180 +166,64 @@ describe("AdminSettings", () => {
     expect(saveCall).toBeTruthy();
   });
 
-  describe("forbidding too much work in a row", () => {
-    const breakDeductionLabel = "Enable automatic break deduction";
-    const forbidLabel = "Forbid entries with too long work time in a row";
+  it("sends only the fields of this page", async () => {
+    // Breaks, deadline and sick notes belong to the "Rules" page. Leaving them
+    // out is what keeps a save here from overwriting them: the server only
+    // touches the fields it is sent.
+    mockState.settings = {
+      ...mockState.settings,
+      organization_name: "Forest Kindergarten",
+      auto_break_enabled: true,
+      auto_break_threshold_hours: 6,
+      auto_break_deduction_minutes: 30,
+      medical_certificate_threshold_days: 4,
+      submission_deadline_day: 5,
+      allow_team_lead_manage_assistants: true,
+    };
 
-    function withBreakDeduction(overrides = {}) {
-      mockState.settings = {
-        ...mockState.settings,
-        auto_break_enabled: true,
-        auto_break_threshold_hours: 6,
-        auto_break_deduction_minutes: 30,
-        auto_break_threshold_hours_2: null,
-        auto_break_deduction_minutes_2: null,
-        auto_break_forbid_long_stretch: false,
-        auto_break_min_rest_minutes: 15,
-        ...overrides,
-      };
+    component = mount(AdminSettings, { target });
+    await settle();
+    await settle();
+
+    target.querySelector(".zf-btn-primary").click();
+    await settle();
+
+    const saveCall = apiMock.mock.calls.find(
+      ([path, opts]) => path === "/settings" && opts?.method === "PUT",
+    );
+    expect(saveCall).toBeTruthy();
+    expect(Object.keys(saveCall[1].body).sort()).toEqual([
+      "country",
+      "default_weekly_hours",
+      "organization_name",
+      "region",
+      "time_format",
+      "timezone",
+      "ui_language",
+    ]);
+    expect(saveCall[1].body.organization_name).toBe("Forest Kindergarten");
+    expect(saveCall[1].body.default_weekly_hours).toBe(40);
+  });
+
+  it("shows every field with its label", async () => {
+    component = mount(AdminSettings, { target });
+    await settle();
+    await settle();
+
+    for (const id of [
+      "settings-org-name",
+      "settings-country",
+      "settings-region",
+      "settings-language",
+      "settings-time-format",
+      "settings-timezone",
+      "settings-default-hours",
+    ]) {
+      expect(target.querySelector(`#${id}`), id).not.toBeNull();
+      expect(target.querySelector(`label[for="${id}"]`), id).not.toBeNull();
     }
-
-    function minimumBreakInput() {
-      return target.querySelector("#settings-break-min-rest");
-    }
-
-    function enter(input, value) {
-      input.value = value;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-
-    function saveWasSent() {
-      return apiMock.mock.calls.some(
-        ([path, opts]) => path === "/settings" && opts?.method === "PUT",
-      );
-    }
-
-    function checkboxLabelled(text) {
-      const label = [...target.querySelectorAll("label")].find((element) =>
-        element.textContent.includes(text),
-      );
-      return label?.querySelector("input[type='checkbox']") ?? null;
-    }
-
-    function toggle(checkbox) {
-      checkbox.checked = !checkbox.checked;
-      checkbox.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-
-    function savedBody() {
-      const saveCall = apiMock.mock.calls.find(
-        ([path, opts]) => path === "/settings" && opts?.method === "PUT",
-      );
-      expect(saveCall).toBeTruthy();
-      return saveCall[1].body;
-    }
-
-    async function mountAndSave(change) {
-      component = mount(AdminSettings, { target });
-      await settle();
-      await settle();
-      change();
-      await settle();
-      target.querySelector(".zf-btn-primary").click();
-      await settle();
-      return savedBody();
-    }
-
-    it("offers the option only while the automatic break deduction is on", async () => {
-      component = mount(AdminSettings, { target });
-      await settle();
-      await settle();
-      expect(checkboxLabelled(forbidLabel)).toBeNull();
-
-      toggle(checkboxLabelled(breakDeductionLabel));
-      await settle();
-      expect(checkboxLabelled(forbidLabel)).not.toBeNull();
-    });
-
-    it("saves the option as chosen", async () => {
-      withBreakDeduction();
-      const body = await mountAndSave(() =>
-        toggle(checkboxLabelled(forbidLabel)),
-      );
-
-      expect(body.auto_break_enabled).toBe(true);
-      expect(body.auto_break_forbid_long_stretch).toBe(true);
-    });
-
-    it("shows the stored choice", async () => {
-      withBreakDeduction({ auto_break_forbid_long_stretch: true });
-      component = mount(AdminSettings, { target });
-      await settle();
-      await settle();
-
-      expect(checkboxLabelled(forbidLabel).checked).toBe(true);
-    });
-
-    it("clears the option when the automatic break deduction is switched off", async () => {
-      withBreakDeduction({ auto_break_forbid_long_stretch: true });
-      const body = await mountAndSave(() =>
-        toggle(checkboxLabelled(breakDeductionLabel)),
-      );
-
-      expect(body.auto_break_enabled).toBe(false);
-      expect(body.auto_break_forbid_long_stretch).toBe(false);
-    });
-
-    it("does not bring the option back when the deduction is switched off and on again", async () => {
-      withBreakDeduction({ auto_break_forbid_long_stretch: true });
-      component = mount(AdminSettings, { target });
-      await settle();
-      await settle();
-
-      toggle(checkboxLabelled(breakDeductionLabel));
-      await settle();
-      toggle(checkboxLabelled(breakDeductionLabel));
-      await settle();
-
-      expect(checkboxLabelled(forbidLabel).checked).toBe(false);
-    });
-
-    it("asks for the minimum break length only while the option is on", async () => {
-      withBreakDeduction({ auto_break_forbid_long_stretch: false });
-      component = mount(AdminSettings, { target });
-      await settle();
-      await settle();
-      expect(minimumBreakInput()).toBeNull();
-
-      toggle(checkboxLabelled(forbidLabel));
-      await settle();
-      expect(minimumBreakInput()).not.toBeNull();
-    });
-
-    it("shows the stored minimum break length", async () => {
-      withBreakDeduction({
-        auto_break_forbid_long_stretch: true,
-        auto_break_min_rest_minutes: 20,
-      });
-      component = mount(AdminSettings, { target });
-      await settle();
-      await settle();
-
-      expect(minimumBreakInput().value).toBe("20");
-    });
-
-    it("saves the minimum break length as entered", async () => {
-      withBreakDeduction({ auto_break_forbid_long_stretch: true });
-      const body = await mountAndSave(() => enter(minimumBreakInput(), "10"));
-
-      expect(body.auto_break_forbid_long_stretch).toBe(true);
-      expect(body.auto_break_min_rest_minutes).toBe(10);
-    });
-
-    it("does not save an empty or unusable minimum break length", async () => {
-      withBreakDeduction({ auto_break_forbid_long_stretch: true });
-      component = mount(AdminSettings, { target });
-      await settle();
-      await settle();
-
-      for (const unusable of ["", "0", "481", "12.5"]) {
-        enter(minimumBreakInput(), unusable);
-        await settle();
-        target.querySelector(".zf-btn-primary").click();
-        await settle();
-        expect(saveWasSent(), `"${unusable}" must not be sent`).toBe(false);
-      }
-    });
-
-    it("leaves the minimum break length out of a save while the option is off", async () => {
-      withBreakDeduction({
-        auto_break_forbid_long_stretch: false,
-        auto_break_min_rest_minutes: 20,
-      });
-      const body = await mountAndSave(() => {});
-
-      expect(body.auto_break_forbid_long_stretch).toBe(false);
-      expect(body.auto_break_min_rest_minutes).toBeUndefined();
-    });
+    // The working time rules moved to their own page.
+    expect(target.querySelector("#settings-submission-deadline")).toBeNull();
+    expect(target.textContent).not.toContain("Deduct breaks automatically");
   });
 });

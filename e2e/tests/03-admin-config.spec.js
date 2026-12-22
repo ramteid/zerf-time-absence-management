@@ -11,6 +11,7 @@ import {
   fillSmtpSettings,
   freeHolidayDate,
   setDate,
+  settingsListRow,
   storageStatePath,
 } from "./helpers.js";
 // 05-employee-workflows.spec.js selects this exact category by name when
@@ -116,10 +117,9 @@ test("admin: add a second leave-account category", async ({ page }) => {
   );
   expect(account?.base_days).toBe(5);
 
-  const row = page.locator(".zf-card > div", {
-    hasText: LEAVE_ACCOUNT_CATEGORY,
-  });
-  await row.getByRole("button").first().click();
+  await settingsListRow(page, LEAVE_ACCOUNT_CATEGORY)
+    .getByRole("button", { name: "Edit" })
+    .click();
   await expect(dialog.locator("#abscat-cost-type-vacation")).toBeDisabled();
   await expect(
     dialog.locator("#abscat-leave-account-default-days"),
@@ -140,7 +140,9 @@ test("admin: add a manual holiday", async ({ page }) => {
   const holidayDate = await freeHolidayDate(page.request, 60);
   await setDate(page, "holiday-date", holidayDate);
   await page.locator("#holiday-name").fill("E2E Company Holiday");
-  await page.getByRole("button", { name: "Add" }).click();
+  // `exact`: the section's info button is named "Show explanation: Add a
+  // holiday", which a loose match on "Add" would hit as well.
+  await page.getByRole("button", { name: "Add", exact: true }).click();
 
   await expect(page.getByText("Holiday added.")).toBeVisible();
   // The list shows one calendar year at a time. 60 days out lands in the next
@@ -233,7 +235,7 @@ test("admin: configure and test SMTP settings", async ({ page }) => {
   // later files assert against (the "deliver this password in person" notice
   // in 12-admin-user-lifecycle). 13-payroll-report turns it on for real, and
   // runs last precisely so that switch cannot affect anything before it.
-  await page.locator('input[type="checkbox"]').first().uncheck();
+  await page.getByLabel("Send emails", { exact: true }).uncheck();
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("SMTP settings saved.")).toBeVisible();
 });
@@ -242,8 +244,9 @@ test("admin: enable team lead assistant management", async ({ page }) => {
   // The `allow_team_lead_manage_assistants` setting is off by default.
   // 04-team-lead-onboarding.spec.js relies on it being enabled so the team
   // lead can access /settings/team-users and create an assistant. This test
-  // enables the setting through the admin Users page (above the user list),
-  // where it was moved to be more contextually relevant.
+  // enables the setting through the admin Users page (above the user list).
+  // The box stands alone there, so it saves the moment it is ticked — there
+  // is no Save button to press.
   const settingsLoaded = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/v1/settings") &&
@@ -252,14 +255,16 @@ test("admin: enable team lead assistant management", async ({ page }) => {
   await page.goto("/settings/users");
   await settingsLoaded;
 
-  // Locate the checkbox by the text of its wrapping label.
-  const label = page.locator("label", {
-    hasText: "Allow team leads to create assistant users",
-  });
-  await label.locator('input[type="checkbox"]').check();
-
-  const saveButton = page.getByRole("button", { name: "Save Changes" });
-  await expect(saveButton).toBeEnabled();
-  await saveButton.click();
+  // Armed before the tick, so the save it triggers cannot be missed.
+  const settingSaved = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/settings") &&
+      response.request().method() === "PUT" &&
+      response.ok(),
+  );
+  await page
+    .getByLabel("Team leads may create their own assistants", { exact: true })
+    .check();
+  await settingSaved;
   await expect(page.getByText("Settings saved.")).toBeVisible();
 });

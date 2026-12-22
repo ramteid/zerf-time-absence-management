@@ -17,6 +17,7 @@ import {
   changeTempPassword,
   createUserViaAdminUi,
   enableSmtpForE2E,
+  openExplanation,
   readCredentials,
   signIn,
   storageStatePath,
@@ -67,8 +68,10 @@ test.describe("payroll report configuration", () => {
   test("admin: turn the payroll report on", async ({ page }) => {
     await page.goto("/settings/payroll-report");
 
+    // `exact`: the box's info button carries the same words in its own
+    // label ("Show explanation: ...").
     await page
-      .getByLabel("Send the payroll report automatically")
+      .getByLabel("Send the payroll report automatically", { exact: true })
       .check({ force: true });
     await page.locator("#payroll-recipients").fill("payroll@e2e.test");
     await page.locator("#payroll-day").fill("5");
@@ -93,7 +96,9 @@ test.describe("payroll report configuration", () => {
     ).toBeVisible();
     // ...but never the admin, who is excluded from the report unconditionally.
     await expect(list.locator("label", { hasText: ADMIN_NAME })).toHaveCount(0);
-    await expect(page.getByText("Administrators never appear")).toBeVisible();
+    // Why the admin is missing is explained behind the section's info button.
+    const explanation = await openExplanation(page, "People included");
+    await expect(explanation).toContainText("Admins never are.");
   });
 
   test("admin: excluding someone survives a reload", async ({ page }) => {

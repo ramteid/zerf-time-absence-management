@@ -11,6 +11,7 @@
   import UserDialog from "../dialogs/UserDialog.svelte";
   import ArchiveUserDialog from "../dialogs/ArchiveUserDialog.svelte";
   import RestoreUserDialog from "../dialogs/RestoreUserDialog.svelte";
+  import FormSection from "../lib/ui/FormSection.svelte";
 
   // Active (non-archived) entries shown in the main list.
   let users = [];
@@ -71,9 +72,9 @@
 </div>
 
 <div class="content-area page-medium">
-  <div class="zf-card zf-table-wrap">
+  <FormSection title={$t("Active users")} flush>
     {#each users as u (u.id)}
-      <div class="user-row">
+      <div class="zf-list-row">
         <div
           class="avatar avatar-sm {userAvatarClass(u)}"
           class:dimmed={!u.can_manage}
@@ -95,6 +96,8 @@
           <div class="zf-actions">
             <button
               class="zf-btn zf-btn-ghost zf-btn-sm"
+              title={$t("Edit")}
+              aria-label={$t("Edit")}
               on:click={() => editUser(u)}
             >
               <Icon name="Edit" size={13} />
@@ -102,6 +105,7 @@
             <button
               class="zf-btn zf-btn-ghost zf-btn-sm zf-btn-danger"
               title={$t("Archive")}
+              aria-label={$t("Archive")}
               on:click={() => (archiveTarget = u)}
             >
               <Icon name="Archive" size={13} />
@@ -110,15 +114,12 @@
         {/if}
       </div>
     {/each}
-  </div>
+  </FormSection>
 
   {#if archivedUsers.length > 0}
-    <h2 class="zf-list-heading">
-      {$t("Archived Users")}
-    </h2>
-    <div class="zf-card zf-table-wrap">
+    <FormSection title={$t("Archived Users")} flush>
       {#each archivedUsers as u (u.id)}
-        <div class="user-row">
+        <div class="zf-list-row">
           <div class="avatar {userAvatarClass(u)} avatar-sm">
             {userInitials(u)}
           </div>
@@ -136,6 +137,7 @@
             <button
               class="zf-btn zf-btn-ghost zf-btn-sm"
               title={$t("Restore")}
+              aria-label={$t("Restore")}
               on:click={() => (restoreTarget = u)}
             >
               <Icon name="Check" size={13} />
@@ -143,7 +145,7 @@
           </div>
         </div>
       {/each}
-    </div>
+    </FormSection>
   {/if}
 </div>
 
@@ -182,17 +184,6 @@
 {/if}
 
 <style>
-  .user-row {
-    padding: 10px 16px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .user-row:not(:last-child) {
-    border-bottom: 1px solid var(--border);
-  }
-
   /* Members this team lead cannot manage stay listed but visually recede. */
   .dimmed {
     opacity: 0.5;

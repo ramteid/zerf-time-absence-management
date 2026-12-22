@@ -18,6 +18,7 @@ import {
   isoOffset,
   pastBookableDateOffset,
   setDate,
+  settingsListRow,
   storageStatePath,
 } from "./helpers.js";
 import { ASSISTANT, EMPLOYEE, TEAM_LEAD } from "./users.js";
@@ -28,12 +29,6 @@ import { ASSISTANT, EMPLOYEE, TEAM_LEAD } from "./users.js";
 // shared safely across describe blocks.
 let correctionDate;
 let balanceBefore;
-
-// AdminUsers renders each roster entry as a direct child <div> of the
-// `.zf-card` list container.
-function userRow(page, fullName) {
-  return page.locator(".zf-card > div", { hasText: fullName });
-}
 
 // The signed HH:MM balance shown at the top right of the dialog.
 async function readBalance(dialog) {
@@ -56,7 +51,7 @@ async function resolveUserId(request, email) {
 // the dialog goes through this instead of repeating the roster navigation.
 async function openFlextimeAccount(page, fullName) {
   await page.goto("/settings/users");
-  const row = userRow(page, fullName);
+  const row = settingsListRow(page, fullName);
   await row.getByRole("button", { name: "Flextime account" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -131,7 +126,7 @@ test.describe("admin enters a carry-in balance while onboarding a new employee",
     // button that opens one must not appear for their row — offering it would
     // only lead to the "no flextime account" dead end the dialog itself shows.
     await page.goto("/settings/users");
-    const row = userRow(page, `${ASSISTANT.firstName} ${ASSISTANT.lastName}`);
+    const row = settingsListRow(page, `${ASSISTANT.firstName} ${ASSISTANT.lastName}`);
     await expect(row).toBeVisible();
     await expect(row.getByTitle("Flextime account")).toHaveCount(0);
   });
@@ -292,10 +287,8 @@ test.describe("admin corrects an employee's flextime balance", () => {
     // profile any more, because doing so used to move every balance ever
     // reported for this person at once.
     await page.goto("/settings/users");
-    const row = userRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
-    // Edit is the first action button in the row and carries no title, so it
-    // is addressed by position rather than by accessible name.
-    await row.locator("button").first().click();
+    const row = settingsListRow(page, `${EMPLOYEE.firstName} ${EMPLOYEE.lastName}`);
+    await row.getByRole("button", { name: "Edit" }).click();
 
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Edit User")).toBeVisible();

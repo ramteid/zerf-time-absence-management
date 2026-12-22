@@ -39,6 +39,9 @@
 <div class="top-bar">
   <div class="top-bar-title">
     <h1>{$t("System Log")}</h1>
+    <div class="top-bar-subtitle">
+      {$t("Warnings and errors of the app itself.")}
+    </div>
   </div>
 </div>
 

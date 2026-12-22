@@ -86,10 +86,54 @@ describe("TeamSettings", () => {
     target.remove();
   });
 
-  it("renders the Team Settings heading", async () => {
+  it("renders the Auto-approval heading", async () => {
     apiMock.mockResolvedValue(sampleRows);
     component = mount(TeamSettings, { target });
-    await waitForText(target, "Team Settings");
+    await waitForText(target, "Bob");
+    expect(target.querySelector("h1").textContent).toBe("Auto-approval");
+  });
+
+  it("gives every person one box for weeks and one for edit requests", async () => {
+    apiMock.mockResolvedValue(adminRows);
+    currentUser.set({ id: 1, role: "admin", permissions: { is_admin: true } });
+    component = mount(TeamSettings, { target });
+    await waitForText(target, "Bob");
+
+    const rows = [...target.querySelectorAll(".team-setting-row")];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const captions = [...row.querySelectorAll("label")].map((label) =>
+        label.textContent.trim(),
+      );
+      expect(captions).toEqual(["Weeks", "Edit requests"]);
+    }
+    // Alice has neither, Bob has both.
+    const ticked = rows.map((row) =>
+      [...row.querySelectorAll('input[type="checkbox"]')].map(
+        (box) => box.checked,
+      ),
+    );
+    expect(ticked).toEqual([
+      [false, false],
+      [true, true],
+    ]);
+  });
+
+  it("does not let a team lead change their own row", async () => {
+    // Only somebody above them may let a lead approve their own weeks.
+    apiMock.mockResolvedValue(adminRows);
+    component = mount(TeamSettings, { target });
+    await waitForText(target, "Bob");
+
+    const [ownRow, otherRow] = [
+      ...target.querySelectorAll(".team-setting-row"),
+    ];
+    for (const box of ownRow.querySelectorAll('input[type="checkbox"]')) {
+      expect(box.disabled).toBe(true);
+    }
+    for (const box of otherRow.querySelectorAll('input[type="checkbox"]')) {
+      expect(box.disabled).toBe(false);
+    }
   });
 
   it("renders each team member's name in the list", async () => {
@@ -141,13 +185,12 @@ describe("TeamSettings", () => {
     component = mount(TeamSettings, { target });
     await waitForText(target, "Bob");
 
-    // The page renders two cards (Submissions, then Edit Requests), each with
-    // one row per returned team member. Checkbox 0 is Bob's
-    // "auto-approve submissions" toggle in the first card.
+    // One row per person with two boxes: "Weeks" first, then "Edit requests".
+    // Bob is the only row here, and both of his boxes start ticked.
     const checkboxes = target.querySelectorAll('input[type="checkbox"]');
-    const bobCheckbox = checkboxes[0];
-    expect(bobCheckbox).not.toBeNull();
-    bobCheckbox.click();
+    expect(checkboxes).toHaveLength(2);
+    const bobWeeksCheckbox = checkboxes[0];
+    bobWeeksCheckbox.click();
     await settle();
     await settle();
 
@@ -158,5 +201,11 @@ describe("TeamSettings", () => {
         opts?.method === "PUT",
     );
     expect(putCall).toBeTruthy();
+    expect(putCall[0]).toBe("/team-settings/2");
+    // Both values travel together; only the one that was clicked changed.
+    expect(putCall[1].body).toEqual({
+      allow_submission_without_approval: false,
+      allow_reopen_without_approval: true,
+    });
   });
 });

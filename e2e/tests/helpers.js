@@ -545,6 +545,24 @@ export async function createUserViaAdminUi(
   return password;
 }
 
+// Every list on a settings page (users, categories, the people on the
+// auto-approval page) renders one `.zf-list-row` per entry. Returns the row
+// that shows `text`, so a spec can reach that entry's own buttons and boxes by
+// their accessible name ("Edit", "Archive", ...).
+export function settingsListRow(page, text) {
+  return page.locator(".zf-list-row", { hasText: text });
+}
+
+// Explanations on the settings pages are not on the page itself: each sits
+// behind a small info button named after the thing it explains. Opens the one
+// belonging to `label` and returns the popup that appears.
+export async function openExplanation(page, label) {
+  await page
+    .getByRole("button", { name: `Show explanation: ${label}`, exact: true })
+    .click();
+  return page.getByRole("note");
+}
+
 // Hostname and port of the SMTP server the e2e stack runs (see
 // docker-compose.e2e.yml). The app reaches it over the internal `private`
 // network, so this is a container name, not a host address.
@@ -572,11 +590,9 @@ export async function fillSmtpSettings(
   await page.goto("/settings/email");
   await settingsLoaded;
 
-  // Three checkboxes exist on this page in DOM order: Enable SMTP, Enable
-  // reminders, Enable approval reminders. The latter two start disabled until
-  // SMTP is enabled, so ".first()" unambiguously targets "Enable SMTP"
-  // regardless of their disabled state.
-  const enableSmtp = page.locator('input[type="checkbox"]').first();
+  // `exact` matters: the box's info button is labelled "Show explanation:
+  // Send emails", which a loose label match would pick up as well.
+  const enableSmtp = page.getByLabel("Send emails", { exact: true });
   if (enabled) {
     await enableSmtp.check();
   } else {

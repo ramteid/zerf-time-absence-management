@@ -1042,7 +1042,37 @@ npm run lint
 | `src/apiMappers.js` | Response-to-domain object mapping |
 | `src/dialogs/` | Modal dialogs (AbsenceDialog, EntryDialog, CategoryDialog, etc.) |
 | `src/routes/` | Page components (Time, Absences, Calendar, Reports, Admin*, Account) |
+| `src/lib/app/settingsNav.js` | The settings menu: pages, groups and the permission each page needs. Menu and route guards both read it |
+| `src/lib/ui/` | Shared form parts: `FormSection`, `FormField`, `CheckField`, `InfoTip`, `StoredPasswordField` |
 | `src/styles/` | Global stylesheet modules, imported in order by `index.css` |
+
+### Settings pages
+
+The settings menu is defined once, in `lib/app/settingsNav.js`. `SettingsNav.svelte`
+draws it (a link column beside the page above 1024px, one grouped dropdown below)
+and `App.svelte` takes its route guards from the same list, so a page is never
+offered to somebody who is then turned away. Admins see five groups; a team lead
+sees only "Team". A new settings page is added there and nowhere else.
+
+Every settings page has the same anatomy, and a new one must follow it:
+
+- `top-bar page-medium` with the `<h1>` and a one-line subtitle, then
+  `content-area page-medium`.
+- One `FormSection` (a card with a heading) per topic. Fields are `FormField`s
+  inside `.zf-form-grid`; checkboxes are `CheckField`s; fields that only matter
+  while a box is ticked sit in `.zf-form-sub` below it.
+- A form with fields ends in one right-aligned `.zf-form-actions` row whose last
+  button is the primary **Save**. A box that stands alone (a person's
+  auto-approval, the team-lead permission) saves when it is ticked instead.
+- Each page sends only its own fields. `PUT /settings` leaves everything it is
+  not sent untouched, which is what lets General and Rules share it.
+- **Explanations are never printed on the page.** They go into the `info` prop
+  of `FormSection` / `FormField` / `CheckField` (or a bare `InfoTip`), which
+  shows them in a popup behind a small info button. Their texts are the `info_*`
+  keys in `i18n.js`. Only facts and status stay visible (`.zf-form-note`), such
+  as when the last backup ran. Dialogs follow the same rule.
+- Texts are short and plain, and say what a setting does for the people using
+  the app, not how it is stored.
 
 ### Styling
 
@@ -1186,7 +1216,7 @@ data volume can still be recovered with `scripts/restore.sh --keyring`.
 
 ### Backup and upload settings (app_settings)
 
-Backup frequency, Nextcloud upload, and payroll report settings are stored in `app_settings` (not in `.env`) and are editable in the Admin UI under **Nextcloud Backups** and **Payroll Report**. The backup container reads them via `psql` at the start of each cycle. Local retention is not configurable — the 10 most recent backups are always kept, tracked separately for scheduled and manual runs (see `backup_requested_at` below).
+Backup frequency, Nextcloud upload, and payroll report settings are stored in `app_settings` (not in `.env`) and are editable in the Admin UI under Settings → **Backups**, **Timesheets** and **Payroll Report**. The backup container reads them via `psql` at the start of each cycle. Local retention is not configurable — the 10 most recent backups are always kept, tracked separately for scheduled and manual runs (see `backup_requested_at` below).
 
 | Key | Default | Description |
 |-----|---------|-------------|

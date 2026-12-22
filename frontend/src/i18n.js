@@ -38,32 +38,27 @@ const TRANSLATIONS = {
     "Show explanation": "Show explanation",
     label_cost_type_none: "Uses nothing (no vacation, no flextime)",
     help_cost_type_none:
-      "The day is excused: no time has to be logged and the work target for that day falls away. No leave account or flextime is used, so the hours never have to be made up. If time is logged on such a day anyway (possible for categories with auto-approval, e.g. worked the morning and called in sick at noon), those hours count in full as a flextime gain. Whether the day is paid is decided in payroll, not by the application: training is normally paid, unpaid leave is not.",
+      "The day is off. No time has to be booked and no hours are missing afterwards. It costs neither leave nor flextime. Hours booked on such a day anyway are added to the flextime account in full, for example after working the morning and calling in sick at noon. That only works for categories that are approved automatically. Whether the day is paid is up to payroll, not the app.",
     label_cost_type_vacation: "Uses a leave account",
     help_cost_type_vacation:
-      "Every approved day is deducted from this category's leave account, including any carryover from the previous year and its expiry date. The work target for that day falls away, so the flextime balance is unaffected.",
+      "Every approved day is taken from this category's leave account. Days left over from last year count too, until they expire. No hours are due for the day, so the flextime account stays as it is.",
     label_cost_type_flextime: "Uses flextime hours",
     help_cost_type_flextime:
-      "Employees have the day off, but the work target for that day stays in place. The day therefore lowers the flextime balance by one daily target — this is how time off in lieu is taken. No leave-account days are used. The application checks the flextime balance when the request is made and again when it is approved, so the balance cannot drop below the configured minimum.",
+      "The day is off, but it is paid for with flextime: the hours due on that day are taken from the flextime account. It costs no leave days. The request only goes through while enough flextime is there. The app checks this when the request is made and again when it is approved.",
     help_auto_approve_past:
-      'Requests with a start date on or before today are approved automatically (no approver review). Time entries can coexist with the absence on the same day (allows partial-day overlap like "worked the morning, called in sick at noon"). Backdating is limited to 30 days. Typical use: sick leave.',
+      "Requests that start today or earlier are approved right away. Nobody has to sign them off. Time can still be booked on such a day, for example after working the morning and calling in sick at noon. Going back is limited to 30 days. Typical for sick leave.",
     label_unpaid: "Unpaid (reduces salary)",
     help_unpaid:
-      "Only available when the category uses nothing: marks days in this category as unpaid, so they reduce the salary payout. Leave unchecked for paid days off that happen to use neither vacation nor flextime, such as special leave or paid training — those don't affect pay and must not appear in the monthly payroll report. Sick leave is always included in the payroll report regardless of this setting, since it needs separate handling for health-insurance reimbursement.",
+      "For days without pay, like unpaid leave. These days show up in the payroll report and reduce the salary. Leave it off for paid days off such as special leave or paid training: they do not belong in the payroll report. Categories that are approved automatically, like sick leave, always show up in the payroll report, whatever is chosen here.",
     label_medical_certificate_relevant:
       "Counts toward the medical certificate (eAU) threshold",
     help_medical_certificate_relevant:
-      "Absences in this category count toward the consecutive-sick-days threshold configured under Admin Settings. Once a continuous illness period reaches that threshold, affected requests are marked as requiring an electronic certificate of incapacity for work (eAU). Independent of the other options above — a category can behave like sick leave without this, or vice versa.",
+      "Days in this category count as sick days in a row. From how many days a medical certificate (eAU) is needed is set under Settings → Rules. Once that number is reached, the request shows a note to get one. This has nothing to do with the other options here.",
     medical_certificate_chain_days_hint:
       "Continuous sick period: {days} day(s). An eAU is required from {threshold} day(s).",
     medical_certificate_required_warning_title: "Please obtain an eAU",
     medical_certificate_required_warning_body:
       "Your continuous sick period has reached {days} day(s). Please have your doctor issue an electronic certificate of incapacity for work (eAU) and inform your employer.",
-    "Medical certificate (AU)": "Medical certificate (eAU)",
-    "Consecutive sick days before a certificate is required":
-      "Consecutive sick days before an eAU is required",
-    "Applies only to absence categories marked accordingly under Categories. Counts consecutive calendar days, bridging weekends and public holidays.":
-      "Applies only to absence categories marked accordingly under Categories. Counts consecutive calendar days, bridging weekends and public holidays.",
     "e.g. 4": "e.g. 4",
     "Leave accounts": "Leave accounts",
     "Leave account default days": "Leave account default days",
@@ -250,10 +245,6 @@ const TRANSLATIONS = {
     "Expired on {date}": "Expired on {date}",
     "Expires on {date}": "Expires on {date}",
     "Carryover expiry date (MM-DD)": "Carryover expiry date (MM-DD)",
-    "Shown on the login screen and in the navigation.":
-      "Shown on the login screen and in the navigation.",
-    "Users will be notified on this day of each month if they have unsubmitted time entries for previous months. Leave empty to disable. (1\u201328)":
-      "Users will be notified on this day of each month if they have unsubmitted weeks from previous months. Leave empty to disable. (1\u201328)",
     "All draft entries of this week will be submitted for approval.":
       "All draft days of this week will be submitted for approval.",
     Override: "Override",
@@ -354,17 +345,11 @@ const TRANSLATIONS = {
     Week: "Week",
     Timezone: "Timezone",
     "Please select a timezone.": "Please select a timezone.",
-    "Enable approval reminders": "Enable approval reminders",
-    "When enabled, approvers are reminded by email about pending approvals every Monday.":
-      "When enabled, approvers are reminded by email about pending approvals every Monday.",
     // --- Nextcloud upload settings ---
-    "Nextcloud Backups": "Nextcloud Backups",
-    "Database backups": "Database backups",
     Timesheets: "Timesheets",
     "Upload database backups": "Upload database backups",
     "Upload timesheets": "Upload timesheets",
     "Nextcloud share link": "Nextcloud share link",
-    "Password (optional)": "Password (optional)",
     "Upload day (1-28)": "Upload day (1-28)",
     "Days between backups": "Days between backups",
     "Upload now": "Upload now",
@@ -377,39 +362,21 @@ const TRANSLATIONS = {
     "Backup request failed.": "Backup request failed.",
     "Last backup: {time}": "Last backup: {time}",
     "No backup has run yet.": "No backup has run yet.",
-    "The backup runs in the background and usually starts within a few seconds.":
-      "The backup runs in the background and usually starts within a few seconds.",
-    "The 10 latest backups stay on this server; older ones are deleted. Files in Nextcloud are not deleted automatically.":
-      "The 10 latest backups stay on this server; older ones are deleted. Files in Nextcloud are not deleted automatically.",
-    "Uploads the previous month's timesheets on the selected day. If submissions or approvals are missing, the upload happens later automatically.":
-      "Uploads the previous month's timesheets on the selected day. If submissions or approvals are missing, the upload happens later automatically.",
     // --- Payroll report settings ---
     "Payroll Report": "Payroll Report",
     "Automatic delivery": "Automatic delivery",
     "Send the payroll report automatically":
       "Send the payroll report automatically",
-    "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.":
-      "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.",
     Recipients: "Recipients",
-    "Enter one email address per line. Everyone receives the same report.":
-      "Enter one email address per line. Everyone receives the same report.",
     "Send day (1-28)": "Send day (1-28)",
     Content: "Content",
     Absences: "Absences",
-    "Shows each absence and its number of workdays.":
-      "Shows each absence and its number of workdays.",
-    "Sick and unpaid categories are included automatically. You can change this under Categories.":
-      "Sick and unpaid categories are included automatically. You can change this under Categories.",
     "Workdays and hours": "Workdays and hours",
-    "Shows each person's workdays and approved hours. Hours are also shown as a decimal.":
-      "Shows each person's workdays and approved hours. Hours are also shown as a decimal.",
     Assistants: "Assistants",
     "All other employees": "All other employees",
     inactive: "inactive",
     "Send now": "Send now",
     "Send {month} now": "Send {month} now",
-    "Sends the current state of the named month right away, with the times approved so far. It does not replace the automatic delivery — the complete report is still sent on the selected day.":
-      "Sends the current state of the named month right away, with the times approved so far. It does not replace the automatic delivery — the complete report is still sent on the selected day.",
     "{month} sent.": "{month} sent.",
     "Nothing to send for {month} — no approved times yet.":
       "Nothing to send for {month} — no approved times yet.",
@@ -427,11 +394,7 @@ const TRANSLATIONS = {
     // --- Payroll report: people included ---
     "People included": "People included",
     "All employees and assistants": "All employees and assistants",
-    "Administrators never appear in the payroll report.":
-      "Administrators never appear in the payroll report.",
     except: "except",
-    "Anyone ticked here is left out of the report and does not hold up its delivery.":
-      "Anyone ticked here is left out of the report and does not hold up its delivery.",
     "No people to select.": "No people to select.",
     "{included} of {total} people included":
       "{included} of {total} people included",
@@ -476,10 +439,6 @@ const TRANSLATIONS = {
     "Unknown category id.": "Unknown category id.",
     "Unknown absence category id.": "Unknown absence category id.",
     "Team leads": "Team leads",
-    "Allow team leads to create assistant users":
-      "Allow team leads to create assistant users",
-    'When enabled, team leads get a restricted Users tab where they may only create and manage "Assistant" users assigned to them. No other role can be created there. Disabled by default.':
-      'When enabled, team leads get a restricted Users tab where they may only create and manage "Assistant" users assigned to them. No other role can be created there. Disabled by default.',
     "You can only manage assistants assigned to you.":
       "You can only manage assistants assigned to you.",
     "You will be set as their approver.": "You will be set as their approver.",
@@ -521,6 +480,86 @@ const TRANSLATIONS = {
     Previous: "Previous",
     Next: "Next",
     "Page {page} of {count}": "Page {page} of {count}",
+
+    // --- Settings: explanations shown in the info popups ---
+    info_organization_name: "Shown on the sign-in page and in the menu.",
+    info_location:
+      "The app enters the public holidays of this country by itself. Pick the region too where holidays differ within the country.",
+    info_language:
+      "The language of the app, the emails and the PDFs. It is the same for everybody.",
+    info_timezone:
+      "Decides when a day starts and ends, and when reminders and reports go out.",
+    info_default_weekly_hours:
+      "Already filled in when a new user is added. It can be changed for each person.",
+    info_auto_break:
+      "On a day with more work than the limit below, the app takes the break off the hours by itself. Gaps between two entries already count as a break. Only what is still missing is taken off.",
+    info_break_threshold:
+      "The break is only taken off when the day adds up to more work than this. With 6, a day of exactly 6 hours keeps all its hours.",
+    info_break_deduction: "How long the break has to be on such a day.",
+    info_break_threshold_2:
+      "For long days. Above this many hours, the longer break applies instead of the first one. Leave both fields empty if one break rule is enough.",
+    info_break_deduction_2:
+      "The whole break on a long day. It is not added to the first one.",
+    info_long_stretch:
+      "An entry cannot be saved if it means more work in one go than is allowed before the first break. This is checked for new entries and when a date, time or category is changed. What is already booked stays as it is.",
+    info_min_rest:
+      "A gap between two entries only counts as a break from this length. Shorter gaps count as work in one go. German law (ArbZG §4) says 15 minutes.",
+    info_submission_deadline:
+      "On this day of each month (1 to 28), the app reminds everybody who has not handed in all weeks of earlier months. Leave empty if there should be no such day.",
+    info_medical_certificate:
+      "From this many sick days in a row, the app says that a medical certificate is needed. Weekends and public holidays in between count too. Only for absence categories that are marked for it under Categories.",
+    info_holiday_add:
+      "For days off that are not in the official calendar, such as a company outing. A day that repeats is entered for every year by itself.",
+    info_holiday_list:
+      "The app enters the official holidays of the chosen country and region by itself. They are marked API. On a holiday nobody has to work: the day asks for no hours and costs no leave.",
+    info_time_categories:
+      "One of these is picked whenever working time is booked. A category that is switched off can no longer be picked. What was booked on it stays.",
+    info_absence_categories:
+      "The kinds of absence that can be requested, such as vacation or sickness. Each one has its own rules, for example whether it uses up vacation days. They are shown when editing it.",
+    info_team_lead_assistants:
+      "Team leads then get a Users page of their own in the settings. There they can add, edit and archive assistants who are assigned to them. Nothing else is possible there.",
+    info_auto_approval:
+      "With a tick, things are approved at once and nobody checks them.\nWeeks: a week that is handed in counts as approved right away.\nEdit requests: a week the person wants to change is opened again right away.\nNobody is notified and no email goes out. Team leads cannot change their own row.",
+    info_payroll_auto:
+      "Sends last month's report as a PDF on the send day. If hours are not approved yet or absences are not decided yet, it goes out later by itself. Email has to be set up first.",
+    info_payroll_recipients:
+      "One email address per line. Everybody gets the same report.",
+    info_payroll_day:
+      "On this day of the month, the report for the month before goes out.",
+    info_payroll_absences:
+      "The report lists each of these absences with its number of working days. Sick and unpaid categories are in it by themselves. This can be changed under Categories.",
+    info_payroll_hours:
+      "For the groups ticked here, the report shows the days worked and the approved hours. Hours are also given as a decimal number.",
+    info_payroll_people:
+      "All employees and assistants are in the report. Admins never are.",
+    info_payroll_except:
+      "Anybody ticked here is left out of the report and does not hold it up.",
+    info_payroll_send_now:
+      "Sends the named month right away as it stands now, with the hours approved so far. The automatic delivery stays: the complete report still goes out on the send day.",
+    info_timesheet_upload:
+      "Puts last month's timesheets into the Nextcloud folder on the upload day, one PDF per person. A timesheet is only uploaded once everything is handed in and approved. Until then it follows later by itself.",
+    info_timesheet_day:
+      "On this day of the month, the timesheets of the month before are uploaded.",
+    info_timesheet_now:
+      "Uploads right away what is still due, without waiting for the upload day. Timesheets with something not handed in or not approved yet are skipped and follow later. The saved settings are used, so save first.",
+    info_share_link:
+      "In Nextcloud, share a folder by link and allow uploads. Paste the link here. It looks like https://…/s/…",
+    info_backup_interval:
+      "How often the app saves all data by itself. With 1 that is every day. The 10 newest backups stay on this server, older ones are deleted.",
+    info_backup_now:
+      "Makes a backup right away. It runs in the background and usually starts within a few seconds. The regular backups go on as planned.",
+    info_backup_upload:
+      "Puts every backup into a Nextcloud folder as well, so there is a copy outside this server. Backups are encrypted. The app never deletes files in Nextcloud.",
+    info_email_enabled:
+      "When this is on, notifications also arrive by email, for example about approvals, rejections and edit requests. Switched off, they only show up in the app, and the payroll report is switched off too.",
+    info_mail_server:
+      "The access data of the mailbox the app sends from. The email provider has them.",
+    info_from_address:
+      "The sender shown on every email, for example Zerf <noreply@example.com>.",
+    info_submission_reminders:
+      "Anybody with weeks not handed in gets a reminder, in the app and by email: on the deadline day (see Rules), and at the start of a month for the month before. Switched off, there are no such reminders at all.",
+    info_approval_reminders:
+      "Every Monday, approvers get a reminder of everything waiting for their decision, in the app and by email. Switched off, there is no such reminder at all.",
   },
   de: {
     "Loading...": "Wird geladen...",
@@ -867,7 +906,6 @@ const TRANSLATIONS = {
     "No pending requests": "Keine ausstehenden Anträge",
     "Team hours overview": "Teamstunden-Übersicht",
     "Your profile & preferences": "Ihr Profil & Einstellungen",
-    "Manage your team": "Team verwalten",
     "Add User": "Benutzer hinzufügen",
     "Edit User": "Benutzer bearbeiten",
     "Delete user?": "Benutzer löschen?",
@@ -893,12 +931,6 @@ const TRANSLATIONS = {
     medical_certificate_required_warning_title: "Bitte eAU einholen",
     medical_certificate_required_warning_body:
       "Ihr durchgehender Krankheitszeitraum hat {days} Tag(e) erreicht. Bitte lassen Sie sich von Ihrer Ärztin oder Ihrem Arzt eine elektronische Arbeitsunfähigkeitsbescheinigung (eAU) ausstellen und informieren Sie Ihren Arbeitgeber.",
-    "Medical certificate (AU)":
-      "Elektronische Arbeitsunfähigkeitsbescheinigung (eAU)",
-    "Consecutive sick days before a certificate is required":
-      "Durchgehende Krankheitstage, ab denen eine eAU erforderlich ist",
-    "Applies only to absence categories marked accordingly under Categories. Counts consecutive calendar days, bridging weekends and public holidays.":
-      "Gilt nur für Abwesenheitskategorien, die entsprechend unter Kategorien markiert sind. Zählt durchgehende Kalendertage, wobei Wochenenden und Feiertage überbrückt werden.",
     "e.g. 4": "z.B. 4",
     "Auto-approve past dates": "Vergangene Daten automatisch genehmigen",
     "Type is required.": "Typ ist erforderlich.",
@@ -946,23 +978,10 @@ const TRANSLATIONS = {
     Organization: "Organisation",
     "Organization name": "Organisationsname",
     "e.g. My Company": "z.B. Mein Unternehmen",
-    "Shown on the login screen and in the navigation.":
-      "Wird auf dem Anmeldebildschirm und in der Navigation angezeigt.",
-    "Save Changes": "Änderungen speichern",
     "Saving...": "Speichert...",
     "Signing in…": "Anmeldung läuft…",
     "Settings saved.": "Einstellungen gespeichert.",
     "SMTP settings saved.": "SMTP-Einstellungen gespeichert.",
-    "Email (SMTP)": "E-Mail (SMTP)",
-    "Enable SMTP": "SMTP aktivieren",
-    "When enabled, notification emails are sent for approvals, rejections, and edit requests.":
-      "Wenn aktiviert, werden Benachrichtigungs-E-Mails bei Genehmigungen, Ablehnungen und Bearbeitungsanfragen gesendet.",
-    "Enable reminders": "Erinnerungen aktivieren",
-    "When enabled, users who have not submitted all time entries are reminded by email on the configured deadline day.":
-      "Wenn aktiviert, werden Benutzer, die noch nicht alle Wochen eingereicht haben, am konfigurierten Stichtag per E-Mail erinnert.",
-    "Enable approval reminders": "Genehmigungs-Erinnerungen aktivieren",
-    "When enabled, approvers are reminded by email about pending approvals every Monday.":
-      "Wenn aktiviert, werden Genehmiger jeden Montag per E-Mail an ausstehende Genehmigungen erinnert.",
     "SMTP Host": "SMTP-Host",
     "SMTP Port": "SMTP-Port",
     Username: "Benutzername",
@@ -1086,7 +1105,6 @@ const TRANSLATIONS = {
     "Week edit requests": "Bearbeitungsanfragen",
     "Edit request": "Bearbeitungsanfrage",
     "wants to edit {week_label}": "möchte {week_label} wieder bearbeiten",
-    "Team Settings": "Team-Einstellungen",
     "Allow employees to submit edit requests without approval":
       "Mitarbeitende dürfen Bearbeitungsanfragen ohne Genehmigung stellen",
     Notifications: "Benachrichtigungen",
@@ -1233,7 +1251,6 @@ const TRANSLATIONS = {
     Submissions: "Einreichungen",
     "Could not check submission status.":
       "Einreichungen konnte nicht geprüft werden.",
-    "Auto-approve edit requests": "Bearbeitungsanfragen automatisch genehmigen",
     // Flextime chart
     "Flextime balance": "Gleitzeitkontostand",
     "Flextime opening balance": "Gleitzeitkontostand Anfang",
@@ -1356,17 +1373,17 @@ const TRANSLATIONS = {
       "Verlauf deines kumulierten Gleitzeitkontostands über den gewählten Zeitraum. Gezählt werden nur genehmigte Stunden bis zum Ende deiner letzten vollständig genehmigten Woche — danach verläuft die Kurve flach.",
     "Show explanation": "Erklärung anzeigen",
     help_cost_type_none:
-      "Der Tag ist entschuldigt: Es muss keine Zeit erfasst werden, das Arbeitssoll für den Tag entfällt. Es wird weder ein Tageskonto noch Gleitzeit verbraucht — die Stunden müssen also nicht nachgearbeitet werden. Wird an einem solchen Tag trotzdem Zeit gebucht (möglich bei Kategorien mit automatischer Genehmigung, z. B. vormittags gearbeitet, mittags krankgemeldet), zählen diese Stunden voll als Plus auf dem Gleitzeitkonto. Ob der Tag bezahlt wird, entscheidet die Lohnabrechnung und nicht die Anwendung: Fortbildung ist normalerweise bezahlt, unbezahlter Urlaub nicht.",
+      "Der Tag ist frei. Es muss keine Zeit gebucht werden und es fehlen danach keine Stunden. Der Tag kostet weder Urlaub noch Gleitzeit. Wird an so einem Tag trotzdem Zeit gebucht, kommen diese Stunden voll aufs Gleitzeitkonto, z.B. vormittags gearbeitet, mittags krankgemeldet. Das geht nur bei Kategorien, die automatisch genehmigt werden. Ob der Tag bezahlt wird, entscheidet die Lohnabrechnung, nicht die App.",
     help_cost_type_vacation:
-      "Jeder genehmigte Tag wird vom Tageskonto dieser Kategorie abgezogen — einschließlich eines Übertrags aus dem Vorjahr und dessen Verfallsfrist. Das Arbeitssoll für den Tag entfällt, der Gleitzeitstand bleibt unverändert.",
+      "Jeder genehmigte Tag wird vom Tageskonto dieser Kategorie abgezogen. Resttage aus dem Vorjahr zählen mit, bis sie verfallen. Für den Tag sind keine Stunden zu leisten, das Gleitzeitkonto bleibt also, wie es ist.",
     help_cost_type_flextime:
-      "Mitarbeitende haben frei, das Arbeitssoll für den Tag bleibt aber bestehen. Der Tag senkt den Gleitzeitstand dadurch um ein Tagessoll — so wird Gleitzeit abgebaut. Es werden keine Tage eines Tageskontos verbraucht. Die Anwendung prüft den Gleitzeitstand bei der Beantragung und noch einmal bei der Genehmigung, damit der eingestellte Mindeststand nicht unterschritten wird.",
+      "Der Tag ist frei, wird aber mit Gleitzeit bezahlt: Die Stunden, die an dem Tag zu leisten wären, werden vom Gleitzeitkonto abgezogen. Urlaubstage kostet das keine. Der Antrag geht nur durch, solange genug Gleitzeit da ist. Die App prüft das beim Beantragen und noch einmal beim Genehmigen.",
     help_auto_approve_past:
-      "Anträge mit Startdatum heute oder in der Vergangenheit werden automatisch genehmigt (ohne Freigabe durch eine vorgesetzte Person). Zeitbuchungen am selben Tag bleiben erlaubt (z. B. „vormittags gearbeitet, mittags krankgemeldet“). Rückdatieren ist auf 30 Tage begrenzt. Typische Verwendung: Krankmeldung.",
+      "Anträge, die heute oder früher beginnen, sind sofort genehmigt. Niemand muss sie freigeben. An so einem Tag darf trotzdem Zeit gebucht werden, z.B. vormittags gearbeitet, mittags krankgemeldet. Zurück geht das höchstens 30 Tage. Typisch für Krankmeldungen.",
     help_unpaid:
-      "Nur verfügbar, wenn die Kategorie nichts verbraucht: markiert Tage dieser Kategorie als unbezahlt, sodass sie das Gehalt mindern. Bei bezahlten freien Tagen, die zufällig weder Urlaub noch Gleitzeit verbrauchen — etwa Sonderurlaub oder bezahlte Fortbildung —, bitte nicht aktivieren: Diese wirken sich nicht aufs Gehalt aus und dürfen nicht in der monatlichen Lohnmeldung erscheinen. Krankmeldungen erscheinen unabhängig von dieser Einstellung immer in der Lohnmeldung, da sie für die Krankenkassen-Erstattung gesondert behandelt werden müssen.",
+      "Für Tage ohne Lohn, z.B. unbezahlten Urlaub. Diese Tage stehen in der Lohnmeldung und mindern das Gehalt. Bei bezahlten freien Tagen wie Sonderurlaub oder bezahlter Fortbildung bitte nicht anhaken: Sie gehören nicht in die Lohnmeldung. Kategorien, die automatisch genehmigt werden (z.B. Krankmeldung), stehen immer in der Lohnmeldung, egal was hier gewählt ist.",
     help_medical_certificate_relevant:
-      "Abwesenheiten dieser Kategorie zählen für die Schwelle durchgehender Krankheitstage, die in den Admin-Einstellungen konfiguriert ist. Sobald ein durchgehender Krankheitszeitraum diese Schwelle erreicht, werden die betroffenen Anträge als eAU-pflichtig markiert. Unabhängig von den obigen Optionen — eine Kategorie kann sich wie eine Krankmeldung verhalten, ohne dies zu zählen, oder umgekehrt.",
+      "Tage dieser Kategorie zählen als Krankheitstage am Stück. Ab wie vielen Tagen eine Krankschreibung (eAU) nötig ist, steht unter Einstellungen → Regeln. Ist die Zahl erreicht, zeigt der Antrag den Hinweis, eine eAU zu besorgen. Mit den anderen Optionen hier hat das nichts zu tun.",
     help_submission_status:
       "Zeigt, wie viele Wochen des gewählten Zeitraums eingereicht sind. Eine Woche zählt als eingereicht, egal an wie vielen Tagen gebucht wurde; eine Woche, die über Anfang oder Ende des Zeitraums hinausragt, zählt als ganze Woche. Wochen, in denen nichts einzureichen war, zählen nicht mit, etwa wenn von der Woche nur ein Wochenende in den Zeitraum fällt oder wenn Feiertage und Abwesenheiten alle ihre Arbeitstage abdecken. Die laufende Woche zählt ab ihrem Freitag mit, wenn sie praktisch vorbei ist und eingereicht werden kann.",
     Approvals: "Genehmigungen",
@@ -1480,56 +1497,20 @@ const TRANSLATIONS = {
     "Password reset.": "Passwort zurückgesetzt.",
     "Temporary password:": "Temporäres Passwort:",
     // Team Settings
-    "Edit Requests": "Bearbeitungsanfragen",
-    "When enabled for a user, their edit requests are automatically approved. No one is notified and no emails are sent.":
-      "Wenn aktiviert, werden die Bearbeitungsanfragen des Benutzers automatisch genehmigt. Niemand wird benachrichtigt und es werden keine E-Mails versendet.",
-    "Time Submissions": "Zeiteinreichungen",
-    "When enabled for a user, their submitted weeks are automatically approved. No one is notified and no emails are sent.":
-      "Wenn aktiviert, werden die eingereichten Wochen des Benutzers automatisch genehmigt. Niemand wird benachrichtigt und es werden keine E-Mails versendet.",
-    "Auto-approve submissions": "Einreichungen automatisch genehmigen",
     // Notification polling
     // (no new keys needed)
     "Carryover from {year}": "Übertrag aus {year}",
     "Expired on {date}": "Verfallen am {date}",
     "Expires on {date}": "Verfällt am {date}",
     "Carryover expiry date (MM-DD)": "Verfallsdatum für den Übertrag (MM-TT)",
-    "Time submission deadline": "Einreichungsfrist",
-    "Submission deadline day of month": "Stichtag (Tag des Monats)",
     "e.g. 5": "z.B. 5",
-    "Users will be notified on this day of each month if they have unsubmitted time entries for previous months. Leave empty to disable. (1\u201328)":
-      "Benutzer werden an diesem Tag jedes Monats benachrichtigt, wenn sie noch nicht eingereichte Wochen aus Vormonaten haben. Leer lassen zum Deaktivieren. (1\u201328)",
     // Auto break deduction settings
-    "Automatic break deduction": "Automatischer Pausenabzug",
-    "Enable automatic break deduction": "Automatischen Pausenabzug aktivieren",
-    "When enabled, a break is automatically deducted from time entries that form a continuous work block meeting or exceeding the configured threshold.":
-      "Wenn aktiviert, wird automatisch eine Pause von Zeiteintr\u00e4gen abgezogen, die einen zusammenh\u00e4ngenden Arbeitsblock bilden, der die konfigurierte Schwelle erreicht oder \u00fcberschreitet.",
-    "Break threshold (hours)": "Pausenschwelle (Stunden)",
-    "After how many consecutive hours a break is deducted.":
-      "Nach wie vielen zusammenh\u00e4ngenden Arbeitsstunden eine Pause abgezogen wird.",
-    "Break deduction (minutes)": "Pausenabzug (Minuten)",
-    "How many minutes are deducted per qualifying work block.":
-      "Wie viele Minuten pro qualifizierendem Arbeitsblock abgezogen werden.",
     "e.g. 6": "z.B. 6",
     "e.g. 30": "z.B. 30",
     "Please enter the break threshold.": "Bitte Pausenschwelle eingeben.",
     "Please enter the break deduction minutes.": "Bitte Pausenabzug eingeben.",
-    "Second threshold (hours)": "Zweite Schwelle (Stunden)",
-    "Optional. If the work block reaches this duration, the second deduction applies instead of the first.":
-      "Optional. Wird diese Dauer erreicht, gilt der zweite Abzug anstelle des ersten.",
-    "Second deduction (minutes)": "Zweiter Abzug (Minuten)",
-    "Total minutes deducted when the second threshold is reached.":
-      "Gesamte Minuten, die beim Erreichen der zweiten Schwelle abgezogen werden.",
-    "e.g. 9 (optional)": "z. B. 9 (optional)",
-    "e.g. 45 (optional)": "z. B. 45 (optional)",
     "Please enter both second threshold and second deduction, or leave both empty.":
       "Bitte beide Felder der zweiten Stufe ausfüllen oder beide leer lassen.",
-    "Forbid entries with too long work time in a row":
-      "Einträge mit zu langer Arbeitszeit am Stück verbieten",
-    "When enabled, a time entry cannot be saved if it would mean more work in a row than the break threshold without a break. This applies to new entries and to later changes of their times.":
-      "Wenn aktiviert, kann ein Zeiteintrag nicht gespeichert werden, wenn dadurch mehr Arbeitszeit am Stück als die Pausenschwelle ohne Pause entstünde.",
-    "Minimum break length (minutes)": "Mindestlänge einer Pause (Minuten)",
-    "A pause counts as a break only from this length. Shorter pauses are part of the work in a row. The Working Hours Act (ArbZG §4) sets 15 minutes.":
-      "Eine Unterbrechung gilt erst ab dieser Länge als Pause. Kürzere Unterbrechungen zählen zur Arbeitszeit am Stück. Das Arbeitszeitgesetz (§ 4 ArbZG) sieht 15 Minuten vor.",
     "e.g. 15": "z.B. 15",
     "Please enter the minimum break length as a whole number of minutes between 1 and 480.":
       "Bitte die Mindestlänge einer Pause als ganze Minutenzahl zwischen 1 und 480 eingeben.",
@@ -1599,15 +1580,12 @@ const TRANSLATIONS = {
     Empty: "Leer",
     Week: "Woche",
     // --- Nextcloud upload settings ---
-    "Nextcloud Backups": "Nextcloud-Backup",
-    "Database backups": "Datenbank-Backups",
     Timesheets: "Stundenzettel",
-    "Upload database backups": "Datenbank-Backups hochladen",
+    "Upload database backups": "Sicherungen in Nextcloud hochladen",
     "Upload timesheets": "Stundenzettel hochladen",
     "Nextcloud share link": "Nextcloud-Freigabelink",
-    "Password (optional)": "Passwort (optional)",
     "Upload day (1-28)": "Tag für den Upload (1-28)",
-    "Days between backups": "Tage zwischen Backups",
+    "Days between backups": "Tage zwischen zwei Sicherungen",
     "Upload now": "Jetzt hochladen",
     "Uploading...": "Wird hochgeladen...",
     "Upload started.": "Upload gestartet.",
@@ -1618,39 +1596,21 @@ const TRANSLATIONS = {
     "Backup request failed.": "Anfrage fehlgeschlagen.",
     "Last backup: {time}": "Letzte Sicherung: {time}",
     "No backup has run yet.": "Es wurde noch keine Sicherung durchgeführt.",
-    "The backup runs in the background and usually starts within a few seconds.":
-      "Die Sicherung läuft im Hintergrund und startet normalerweise innerhalb weniger Sekunden.",
     "A Nextcloud share URL is required to enable database backup upload.":
       "Bitte einen Nextcloud-Link für die Backups eingeben.",
-    "The 10 latest backups stay on this server; older ones are deleted. Files in Nextcloud are not deleted automatically.":
-      "Die 10 neuesten Backups bleiben auf diesem Server; ältere werden gelöscht. Dateien in Nextcloud werden nicht automatisch gelöscht.",
-    "Uploads the previous month's timesheets on the selected day. If submissions or approvals are missing, the upload happens later automatically.":
-      "Lädt am gewählten Tag die Stundenzettel des Vormonats hoch. Fehlen Einreichungen oder Genehmigungen, erfolgt der Upload später automatisch.",
     // --- Lohnmeldung ---
     "Payroll Report": "Lohnmeldung",
     "Automatic delivery": "Automatischer Versand",
     "Send the payroll report automatically": "Lohnmeldung automatisch senden",
-    "Sends the previous month's report as a PDF on the selected day. If working hours are not approved yet or absences are still undecided, it is sent later automatically. Email must be set up first.":
-      "Sendet die Lohnmeldung für den Vormonat am gewählten Tag als PDF. Sind noch Arbeitszeiten nicht genehmigt oder Abwesenheiten nicht entschieden, erfolgt der Versand später automatisch. Der E-Mail-Versand muss eingerichtet sein.",
     Recipients: "Empfänger",
-    "Enter one email address per line. Everyone receives the same report.":
-      "Eine E-Mail-Adresse pro Zeile. Alle erhalten dieselbe Lohnmeldung.",
     "Send day (1-28)": "Versandtag (1-28)",
     Content: "Inhalt",
-    "Shows each absence and its number of workdays.":
-      "Zeigt jede Abwesenheit und die Zahl der Arbeitstage.",
-    "Sick and unpaid categories are included automatically. You can change this under Categories.":
-      "Kategorien für Krankheit und unbezahlte Abwesenheiten sind automatisch enthalten. Änderungen sind unter Kategorien möglich.",
     "Workdays and hours": "Arbeitstage und Stunden",
-    "Shows each person's workdays and approved hours. Hours are also shown as a decimal.":
-      "Zeigt Arbeitstage und genehmigte Stunden je Person. Die Stunden erscheinen zusätzlich als Dezimalzahl.",
     Assistants: "Aushilfen",
     "All other employees": "Alle übrigen Mitarbeitenden",
     inactive: "inaktiv",
     "Send now": "Jetzt senden",
     "Send {month} now": "{month} jetzt senden",
-    "Sends the current state of the named month right away, with the times approved so far. It does not replace the automatic delivery — the complete report is still sent on the selected day.":
-      "Sendet sofort den aktuellen Stand des genannten Monats mit den bisher genehmigten Zeiten. Das ersetzt nicht den automatischen Versand — die vollständige Meldung wird am gewählten Tag trotzdem verschickt.",
     "{month} sent.": "{month} gesendet.",
     "Nothing to send for {month} — no approved times yet.":
       "Für {month} gibt es nichts zu senden — noch keine genehmigten Zeiten.",
@@ -1668,11 +1628,7 @@ const TRANSLATIONS = {
     // --- Lohnmeldung: einbezogene Personen ---
     "People included": "Einbezogene Personen",
     "All employees and assistants": "Alle Mitarbeitenden und Aushilfen",
-    "Administrators never appear in the payroll report.":
-      "Administratoren erscheinen nie in der Lohnmeldung.",
     except: "außer",
-    "Anyone ticked here is left out of the report and does not hold up its delivery.":
-      "Wer hier angehakt ist, wird in der Lohnmeldung nicht berücksichtigt und hält den Versand nicht auf.",
     "No people to select.": "Keine Personen zur Auswahl.",
     "{included} of {total} people included":
       "{included} von {total} Personen einbezogen",
@@ -1716,10 +1672,6 @@ const TRANSLATIONS = {
     "Unknown category id.": "Unbekannte Kategorie-ID.",
     "Unknown absence category id.": "Unbekannte Abwesenheitskategorie-ID.",
     "Team leads": "Teamleitungen",
-    "Allow team leads to create assistant users":
-      "Teamleitungen erlauben, Aushilfen anzulegen",
-    'When enabled, team leads get a restricted Users tab where they may only create and manage "Assistant" users assigned to them. No other role can be created there. Disabled by default.':
-      'Wenn aktiviert, erhalten Teamleitungen einen eingeschränkten Benutzer-Tab, auf dem sie nur ihnen zugewiesene Benutzer mit Rolle "Aushilfe" anlegen und verwalten können. Andere Rollen können dort nicht angelegt werden. Standardmäßig deaktiviert.',
     "You can only manage assistants assigned to you.":
       "Sie können nur Ihnen zugewiesene Aushilfen verwalten.",
     "You will be set as their approver.":
@@ -1762,6 +1714,166 @@ const TRANSLATIONS = {
     Previous: "Zurück",
     Next: "Weiter",
     "Page {page} of {count}": "Seite {page} von {count}",
+
+    // --- Settings: menu, page and field labels ---
+    "Working time": "Arbeitszeit",
+    Team: "Team",
+    "Monthly reports": "Monatsberichte",
+    Rules: "Regeln",
+    Backups: "Datensicherung",
+    "Auto-approval": "Auto-Genehmigung",
+    optional: "optional",
+    "Active users": "Aktive Benutzer",
+    "Reset password": "Passwort zurücksetzen",
+    "Changes are saved right away.": "Änderungen werden sofort gespeichert.",
+    "Name, location and language of the organization.":
+      "Name, Ort und Sprache der Organisation.",
+    Location: "Land und Region",
+    "Language and time": "Sprache und Zeit",
+    "New users": "Neue Benutzer",
+    "Working time rules": "Regeln zur Arbeitszeit",
+    "Breaks, deadline and sick notes. These apply to everybody.":
+      "Pausen, Stichtag und Krankmeldungen. Gilt für alle.",
+    Breaks: "Pausen",
+    "Deduct breaks automatically": "Pausen automatisch abziehen",
+    "Break after more than (hours)": "Pause ab mehr als (Stunden)",
+    "Break length (minutes)": "Länge der Pause (Minuten)",
+    "Longer break after more than (hours)":
+      "Längere Pause ab mehr als (Stunden)",
+    "Longer break (minutes)": "Längere Pause (Minuten)",
+    "Refuse too much work in a row": "Zu lange Arbeit am Stück nicht zulassen",
+    "Shortest pause that counts as a break (minutes)":
+      "Kürzeste Lücke, die als Pause zählt (Minuten)",
+    "Handing in times": "Zeiten einreichen",
+    "Deadline (day of the month)": "Stichtag (Tag im Monat)",
+    "Sick notes": "Krankmeldungen",
+    "Sick days in a row before a certificate is needed":
+      "Krankheitstage am Stück, ab denen eine Krankschreibung (eAU) nötig ist",
+    "e.g. 9": "z.B. 9",
+    "e.g. 45": "z.B. 45",
+    "Days on which nobody has to work.":
+      "Tage, an denen niemand arbeiten muss.",
+    "Add a holiday": "Feiertag hinzufügen",
+    "Ends in year": "Endet im Jahr",
+    "Holidays in {year}": "Feiertage {year}",
+    "Previous year": "Vorheriges Jahr",
+    "Next year": "Nächstes Jahr",
+    "What working time and absences can be booked as.":
+      "Worauf Arbeitszeit und Abwesenheiten gebucht werden können.",
+    "Everybody who can sign in.": "Alle, die sich anmelden können.",
+    "Team leads may create their own assistants":
+      "Teamleitungen dürfen eigene Aushilfen anlegen",
+    "Whose weeks and edit requests are approved without anybody looking.":
+      "Wessen Wochen und Bearbeitungsanfragen genehmigt werden, ohne dass jemand draufschaut.",
+    "Approve automatically": "Automatisch genehmigen",
+    Weeks: "Wochen",
+    "Edit requests": "Bearbeitungsanfragen",
+    "Monthly PDF by email for payroll: sick days, unpaid days and hours.":
+      "Jeden Monat ein PDF per E-Mail für die Lohnabrechnung: Krankheitstage, unbezahlte Tage und Stunden.",
+    "Leave these people out": "Diese Personen weglassen",
+    "No category is included.": "Keine Kategorie ist enthalten.",
+    "Every month, everybody's timesheet as a PDF in Nextcloud.":
+      "Jeden Monat der Stundenzettel von allen als PDF in Nextcloud.",
+    "Monthly upload": "Monatlicher Upload",
+    "A Nextcloud share URL is required to enable report PDF upload.":
+      "Bitte einen Nextcloud-Link für die Stundenzettel eingeben.",
+    "Copies of all data, in case something goes wrong.":
+      "Kopien aller Daten, falls einmal etwas schiefgeht.",
+    "On this server": "Auf diesem Server",
+    "Copy in Nextcloud": "Kopie in Nextcloud",
+    "Whether the app sends emails, and through which mail server.":
+      "Ob die App E-Mails verschickt und über welchen Mailserver.",
+    Sending: "Versand",
+    "Send emails": "E-Mails verschicken",
+    "Mail server": "Mailserver",
+    Reminders: "Erinnerungen",
+    "Remind people of weeks not handed in":
+      "An nicht eingereichte Wochen erinnern",
+    "Remind approvers of open requests":
+      "Genehmiger an offene Anfragen erinnern",
+    "Who changed what, and when.": "Wer was wann geändert hat.",
+    "Warnings and errors of the app itself.":
+      "Warnungen und Fehler der App selbst.",
+
+    // --- Settings: explanations shown in the info popups ---
+    info_organization_name: "Steht auf der Anmeldeseite und im Menü.",
+    info_location:
+      "Die App trägt die Feiertage dieses Landes von selbst ein. Die Region zählt, wo Feiertage im Land unterschiedlich sind.",
+    info_language:
+      "Die Sprache der App, der E-Mails und der PDFs. Sie gilt für alle.",
+    info_timezone:
+      "Bestimmt, wann ein Tag anfängt und aufhört und wann Erinnerungen und Berichte rausgehen.",
+    info_default_weekly_hours:
+      "Steht schon im Formular, wenn ein neuer Benutzer angelegt wird. Lässt sich für jede Person ändern.",
+    info_auto_break:
+      "An einem Tag mit mehr Arbeitszeit als unten eingestellt zieht die App die Pause von selbst ab. Lücken zwischen zwei Einträgen zählen schon als Pause. Abgezogen wird nur, was dann noch fehlt.",
+    info_break_threshold:
+      "Die Pause wird erst abgezogen, wenn am Tag insgesamt länger gearbeitet wurde. Bei 6 bleibt ein Tag mit genau 6 Stunden ohne Abzug.",
+    info_break_deduction: "So lang muss die Pause an so einem Tag sein.",
+    info_break_threshold_2:
+      "Für lange Tage. Über dieser Stundenzahl gilt die längere Pause statt der ersten. Beide Felder leer lassen, wenn eine Pausenregel reicht.",
+    info_break_deduction_2:
+      "Die ganze Pause an einem langen Tag. Sie kommt nicht zur ersten dazu.",
+    info_long_stretch:
+      "Ein Eintrag lässt sich nicht speichern, wenn damit länger am Stück gearbeitet würde, als bis zur ersten Pause erlaubt ist. Geprüft wird bei neuen Einträgen und wenn Datum, Uhrzeit oder Kategorie geändert werden. Was schon eingetragen ist, bleibt, wie es ist.",
+    info_min_rest:
+      "Eine Lücke zwischen zwei Einträgen zählt erst ab dieser Länge als Pause. Kürzere Lücken zählen als Arbeit am Stück. Das Arbeitszeitgesetz (§ 4 ArbZG) nennt 15 Minuten.",
+    info_submission_deadline:
+      "An diesem Tag im Monat (1 bis 28) erinnert die App alle, die noch Wochen aus früheren Monaten nicht eingereicht haben. Leer lassen, wenn es keinen Stichtag geben soll.",
+    info_medical_certificate:
+      "Ab so vielen Krankheitstagen am Stück weist die App darauf hin, dass eine Krankschreibung (eAU) nötig ist. Wochenenden und Feiertage dazwischen zählen mit. Gilt nur für Abwesenheitskategorien, bei denen das unter Kategorien angehakt ist.",
+    info_holiday_add:
+      "Für freie Tage, die nicht im amtlichen Kalender stehen, zum Beispiel einen Betriebsausflug. Ein Tag, der sich wiederholt, wird für jedes Jahr von selbst eingetragen.",
+    info_holiday_list:
+      "Die amtlichen Feiertage für das eingestellte Land und die Region trägt die App von selbst ein. Sie sind mit API markiert. An einem Feiertag muss niemand arbeiten: Der Tag verlangt keine Stunden und kostet keinen Urlaub.",
+    info_time_categories:
+      "Beim Eintragen von Arbeitszeit wird eine dieser Kategorien gewählt. Eine abgeschaltete Kategorie lässt sich nicht mehr wählen. Was schon darauf gebucht ist, bleibt.",
+    info_absence_categories:
+      "Die Arten von Abwesenheit, die beantragt werden können, zum Beispiel Urlaub oder Krankheit. Jede hat eigene Regeln, etwa ob sie Urlaubstage verbraucht. Die stehen beim Bearbeiten.",
+    info_team_lead_assistants:
+      "Teamleitungen bekommen dann in den Einstellungen eine eigene Seite Benutzer. Dort können sie Aushilfen anlegen, bearbeiten und archivieren, die ihnen zugeordnet sind. Mehr geht dort nicht.",
+    info_auto_approval:
+      "Mit Haken wird sofort genehmigt, ohne dass jemand prüft.\nWochen: Eine eingereichte Woche gilt gleich als genehmigt.\nBearbeitungsanfragen: Eine Woche, die die Person noch ändern möchte, wird gleich wieder geöffnet.\nNiemand wird benachrichtigt, es geht keine E-Mail raus. Die eigene Zeile kann eine Teamleitung nicht ändern.",
+    info_payroll_auto:
+      "Schickt die Lohnmeldung für den letzten Monat am Versandtag als PDF. Sind Arbeitszeiten noch nicht genehmigt oder Abwesenheiten noch nicht entschieden, geht sie später von selbst raus. Dafür muss E-Mail eingerichtet sein.",
+    info_payroll_recipients:
+      "Eine E-Mail-Adresse pro Zeile. Alle bekommen dieselbe Lohnmeldung.",
+    info_payroll_day:
+      "An diesem Tag im Monat geht die Lohnmeldung für den Monat davor raus.",
+    info_payroll_absences:
+      "Die Lohnmeldung führt jede dieser Abwesenheiten mit der Zahl der Arbeitstage auf. Kategorien für Krankheit und unbezahlte Abwesenheit sind von selbst dabei. Ändern lässt sich das unter Kategorien.",
+    info_payroll_hours:
+      "Für die angehakten Gruppen zeigt die Lohnmeldung die Arbeitstage und die genehmigten Stunden. Die Stunden stehen zusätzlich als Dezimalzahl da.",
+    info_payroll_people:
+      "Alle Mitarbeitenden und Aushilfen stehen in der Lohnmeldung. Admins stehen nie drin.",
+    info_payroll_except:
+      "Wer hier angehakt ist, fehlt in der Lohnmeldung und hält den Versand nicht auf.",
+    info_payroll_send_now:
+      "Schickt den genannten Monat sofort so, wie er jetzt ist, mit den bisher genehmigten Zeiten. Der automatische Versand bleibt: Die vollständige Lohnmeldung geht am Versandtag trotzdem raus.",
+    info_timesheet_upload:
+      "Legt am Upload-Tag die Stundenzettel des letzten Monats in den Nextcloud-Ordner, ein PDF pro Person. Ein Stundenzettel wird erst hochgeladen, wenn alles eingereicht und genehmigt ist. Bis dahin kommt er später von selbst nach.",
+    info_timesheet_day:
+      "An diesem Tag im Monat werden die Stundenzettel des Monats davor hochgeladen.",
+    info_timesheet_now:
+      "Lädt sofort hoch, was noch aussteht, ohne auf den Upload-Tag zu warten. Stundenzettel, bei denen noch etwas nicht eingereicht oder genehmigt ist, werden übersprungen und kommen später nach. Es gelten die gespeicherten Einstellungen, also vorher speichern.",
+    info_share_link:
+      "In Nextcloud einen Ordner per Link freigeben und das Hochladen erlauben. Den Link hier einfügen. Er sieht aus wie https://…/s/…",
+    info_backup_interval:
+      "So oft sichert die App alle Daten von selbst. Bei 1 ist das jeden Tag. Die 10 neuesten Sicherungen bleiben auf diesem Server, ältere werden gelöscht.",
+    info_backup_now:
+      "Sichert sofort alle Daten. Das läuft im Hintergrund und startet meist nach ein paar Sekunden. Die regelmäßigen Sicherungen laufen weiter wie geplant.",
+    info_backup_upload:
+      "Legt jede Sicherung zusätzlich in einen Nextcloud-Ordner, damit es eine Kopie außerhalb dieses Servers gibt. Sicherungen sind verschlüsselt. Dateien in Nextcloud löscht die App nie.",
+    info_email_enabled:
+      "Ist das an, kommen Benachrichtigungen auch per E-Mail, zum Beispiel zu Genehmigungen, Ablehnungen und Bearbeitungsanfragen. Ist es aus, erscheinen sie nur in der App, und auch die Lohnmeldung wird abgeschaltet.",
+    info_mail_server:
+      "Die Zugangsdaten des Postfachs, über das die App verschickt. Die gibt es beim E-Mail-Anbieter.",
+    info_from_address:
+      "Der Absender, der in jeder E-Mail steht, zum Beispiel Zerf <noreply@example.com>.",
+    info_submission_reminders:
+      "Wer Wochen noch nicht eingereicht hat, bekommt eine Erinnerung, in der App und per E-Mail: am Stichtag (siehe Regeln) und am Monatsanfang für den Monat davor. Ist das aus, gibt es diese Erinnerungen gar nicht.",
+    info_approval_reminders:
+      "Jeden Montag bekommen Genehmiger eine Erinnerung an alles, was auf ihre Entscheidung wartet, in der App und per E-Mail. Ist das aus, gibt es diese Erinnerung gar nicht.",
   },
 };
 

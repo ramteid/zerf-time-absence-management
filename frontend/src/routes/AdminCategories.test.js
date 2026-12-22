@@ -104,14 +104,42 @@ describe("AdminCategories", () => {
     component = mount(AdminCategories, { target });
     await waitForText(target, "Core Duties");
 
-    const editBtn = [...target.querySelectorAll("button")].find((b) =>
-      b.querySelector("svg"),
-    );
+    const editBtn = target.querySelector('button[aria-label="Edit"]');
     expect(editBtn).not.toBeNull();
     editBtn.click();
     await settle();
 
     const dialog = target.querySelector("dialog");
     expect(dialog?.hasAttribute("open")).toBe(true);
+    // It is the dialog for changing this category, not the one for a new one.
+    expect(dialog.textContent).toContain("Edit Category");
+  });
+
+  it("keeps the explanations of both lists behind info buttons", async () => {
+    apiMock.mockResolvedValue([]);
+    component = mount(AdminCategories, { target });
+    await waitForText(target, "Time Categories");
+
+    const infoButtons = [
+      ...target.querySelectorAll('button[aria-label^="Show explanation"]'),
+    ];
+    expect(infoButtons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Show explanation: Time Categories",
+      "Show explanation: Absence Categories",
+    ]);
+    expect(target.querySelector('[role="note"]')).toBeNull();
+
+    infoButtons[0].click();
+    await settle();
+    expect(target.querySelector('[role="note"]').textContent).toContain(
+      "working time is booked",
+    );
+
+    // Opening the second one closes the first.
+    infoButtons[1].click();
+    await settle();
+    const notes = target.querySelectorAll('[role="note"]');
+    expect(notes.length).toBe(1);
+    expect(notes[0].textContent).toContain("kinds of absence");
   });
 });

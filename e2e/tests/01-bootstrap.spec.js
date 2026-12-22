@@ -94,7 +94,7 @@ test("admin: sign in and complete first-run settings", async () => {
   // (for region-specific holiday calendars); the Save button is disabled
   // for the duration (`disabled={saving || regionLoading}`), so waiting for
   // it to become enabled again avoids racing a save against that fetch.
-  const saveButton = page.getByRole("button", { name: "Save Changes" });
+  const saveButton = page.getByRole("button", { name: "Save", exact: true });
   await expect(saveButton).toBeEnabled();
   await saveButton.click();
 

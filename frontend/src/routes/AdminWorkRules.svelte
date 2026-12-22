@@ -1,0 +1,323 @@
+<script>
+  // "Rules" page of the settings: the rules about working time that apply to
+  // everybody — breaks, the monthly deadline for handing in times, and when a
+  // sick note needs a medical certificate.
+  //
+  // These values are stored in the same settings object as the "General" page's
+  // and saved through the same endpoint. That endpoint insists on language,
+  // time format, country and region with every save, so this page sends them
+  // back exactly as it loaded them and adds only its own fields.
+  import { api } from "../api.js";
+  import { settings as appSettings, toast } from "../stores.js";
+  import { t, fmtDecimal, parseDecimal } from "../i18n.js";
+  import FormSection from "../lib/ui/FormSection.svelte";
+  import FormField from "../lib/ui/FormField.svelte";
+  import CheckField from "../lib/ui/CheckField.svelte";
+
+  let settingsForm = {};
+  let loaded = false;
+  let saving = false;
+  // Locale-formatted strings for the two hour limits, so the decimal separator
+  // matches the current UI language (comma for German, period for English).
+  let breakThresholdStr = "";
+  let breakThresholdStr2 = "";
+
+  // Sync the strings from a plain settings object (after load or save).
+  function syncFloatStrings(s) {
+    breakThresholdStr =
+      s.auto_break_threshold_hours != null
+        ? fmtDecimal(Number(s.auto_break_threshold_hours), 2)
+        : "";
+    breakThresholdStr2 =
+      s.auto_break_threshold_hours_2 != null
+        ? fmtDecimal(Number(s.auto_break_threshold_hours_2), 2)
+        : "";
+  }
+
+  async function load() {
+    try {
+      settingsForm = await api("/settings");
+      syncFloatStrings(settingsForm);
+      loaded = true;
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    }
+  }
+  load();
+
+  // Switching the break deduction off empties everything that depends on it,
+  // so switching it back on starts from a clean form instead of bringing back
+  // values the admin can no longer see.
+  function onAutoBreakChange() {
+    if (settingsForm.auto_break_enabled) return;
+    settingsForm = {
+      ...settingsForm,
+      auto_break_threshold_hours: null,
+      auto_break_deduction_minutes: null,
+      auto_break_threshold_hours_2: null,
+      auto_break_deduction_minutes_2: null,
+      auto_break_forbid_long_stretch: false,
+    };
+    breakThresholdStr = "";
+    breakThresholdStr2 = "";
+  }
+
+  function isEmpty(value) {
+    return value == null || value === "";
+  }
+
+  // What is wrong with the form, as a translation key, or null when it can be
+  // saved. Mirrors the server's own checks so the admin gets a direct message
+  // instead of a round trip.
+  function validationError() {
+    if (!settingsForm.auto_break_enabled) return null;
+    if (isEmpty(breakThresholdStr)) return "Please enter the break threshold.";
+    if (isEmpty(settingsForm.auto_break_deduction_minutes)) {
+      return "Please enter the break deduction minutes.";
+    }
+    const hasSecondThreshold = !isEmpty(breakThresholdStr2);
+    const hasSecondDeduction = !isEmpty(
+      settingsForm.auto_break_deduction_minutes_2,
+    );
+    if (hasSecondThreshold !== hasSecondDeduction) {
+      return "Please enter both second threshold and second deduction, or leave both empty.";
+    }
+    if (settingsForm.auto_break_forbid_long_stretch) {
+      const minRestMinutes = settingsForm.auto_break_min_rest_minutes;
+      if (
+        !Number.isInteger(minRestMinutes) ||
+        minRestMinutes < 1 ||
+        minRestMinutes > 480
+      ) {
+        return "Please enter the minimum break length as a whole number of minutes between 1 and 480.";
+      }
+    }
+    return null;
+  }
+
+  async function save() {
+    const problem = validationError();
+    if (problem) {
+      toast($t(problem), "error");
+      return;
+    }
+    saving = true;
+    try {
+      const breaksOn = !!settingsForm.auto_break_enabled;
+      const body = {
+        // Required by the endpoint with every save; sent back unchanged.
+        ui_language: settingsForm.ui_language,
+        time_format: settingsForm.time_format,
+        timezone: settingsForm.timezone || undefined,
+        country: settingsForm.country || "",
+        region: settingsForm.region || "",
+        // An emptied field is sent as null, which clears the stored deadline.
+        // Leaving it out would keep the old one.
+        submission_deadline_day: isEmpty(settingsForm.submission_deadline_day)
+          ? null
+          : settingsForm.submission_deadline_day,
+        medical_certificate_threshold_days:
+          settingsForm.medical_certificate_threshold_days,
+        auto_break_enabled: breaksOn,
+        // All break values are cleared when the deduction is switched off.
+        auto_break_threshold_hours: breaksOn
+          ? parseDecimal(breakThresholdStr)
+          : null,
+        auto_break_deduction_minutes: breaksOn
+          ? settingsForm.auto_break_deduction_minutes
+          : null,
+        auto_break_threshold_hours_2: breaksOn
+          ? parseDecimal(breakThresholdStr2) || null
+          : null,
+        auto_break_deduction_minutes_2: breaksOn
+          ? settingsForm.auto_break_deduction_minutes_2 || null
+          : null,
+        auto_break_forbid_long_stretch:
+          breaksOn && !!settingsForm.auto_break_forbid_long_stretch,
+        // Sent only while its input is shown; left out, the stored value stays.
+        auto_break_min_rest_minutes:
+          breaksOn && settingsForm.auto_break_forbid_long_stretch
+            ? settingsForm.auto_break_min_rest_minutes
+            : undefined,
+      };
+      const saved = await api("/settings", { method: "PUT", body });
+      settingsForm = saved;
+      syncFloatStrings(saved);
+      // The time page reads the break rules from this store.
+      appSettings.set(saved);
+      toast($t("Settings saved."), "ok");
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    } finally {
+      saving = false;
+    }
+  }
+</script>
+
+<div class="top-bar page-medium">
+  <div class="top-bar-title">
+    <h1>{$t("Working time rules")}</h1>
+    <div class="top-bar-subtitle">
+      {$t("Breaks, deadline and sick notes. These apply to everybody.")}
+    </div>
+  </div>
+</div>
+
+<div class="content-area page-medium">
+  <FormSection title={$t("Breaks")}>
+    <CheckField
+      label={$t("Deduct breaks automatically")}
+      info={$t("info_auto_break")}
+      bind:checked={settingsForm.auto_break_enabled}
+      on:change={onAutoBreakChange}
+    />
+    {#if settingsForm.auto_break_enabled}
+      <div class="zf-form-sub">
+        <div class="zf-form-grid zf-form-grid-pair">
+          <FormField
+            label={$t("Break after more than (hours)")}
+            forId="settings-break-threshold"
+            info={$t("info_break_threshold")}
+          >
+            <input
+              id="settings-break-threshold"
+              class="zf-input zf-input-short"
+              type="text"
+              inputmode="decimal"
+              bind:value={breakThresholdStr}
+              placeholder={$t("e.g. 6")}
+            />
+          </FormField>
+          <FormField
+            label={$t("Break length (minutes)")}
+            forId="settings-break-deduction"
+            info={$t("info_break_deduction")}
+          >
+            <input
+              id="settings-break-deduction"
+              class="zf-input zf-input-short"
+              type="number"
+              step="1"
+              min="1"
+              max="480"
+              bind:value={settingsForm.auto_break_deduction_minutes}
+              placeholder={$t("e.g. 30")}
+            />
+          </FormField>
+        </div>
+        <div class="zf-form-grid zf-form-grid-pair">
+          <FormField
+            label={$t("Longer break after more than (hours)")}
+            forId="settings-break-threshold-2"
+            hint={$t("optional")}
+            info={$t("info_break_threshold_2")}
+          >
+            <input
+              id="settings-break-threshold-2"
+              class="zf-input zf-input-short"
+              type="text"
+              inputmode="decimal"
+              bind:value={breakThresholdStr2}
+              placeholder={$t("e.g. 9")}
+            />
+          </FormField>
+          <FormField
+            label={$t("Longer break (minutes)")}
+            forId="settings-break-deduction-2"
+            hint={$t("optional")}
+            info={$t("info_break_deduction_2")}
+          >
+            <input
+              id="settings-break-deduction-2"
+              class="zf-input zf-input-short"
+              type="number"
+              step="1"
+              min="1"
+              max="480"
+              bind:value={settingsForm.auto_break_deduction_minutes_2}
+              placeholder={$t("e.g. 45")}
+            />
+          </FormField>
+        </div>
+        <CheckField
+          label={$t("Refuse too much work in a row")}
+          info={$t("info_long_stretch")}
+          bind:checked={settingsForm.auto_break_forbid_long_stretch}
+        />
+        {#if settingsForm.auto_break_forbid_long_stretch}
+          <div class="zf-form-sub">
+            <FormField
+              label={$t("Shortest pause that counts as a break (minutes)")}
+              forId="settings-break-min-rest"
+              info={$t("info_min_rest")}
+            >
+              <input
+                id="settings-break-min-rest"
+                class="zf-input zf-input-short"
+                type="number"
+                step="1"
+                min="1"
+                max="480"
+                bind:value={settingsForm.auto_break_min_rest_minutes}
+                placeholder={$t("e.g. 15")}
+              />
+            </FormField>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </FormSection>
+
+  <FormSection title={$t("Handing in times")}>
+    <div class="zf-form-grid">
+      <FormField
+        label={$t("Deadline (day of the month)")}
+        forId="settings-submission-deadline"
+        hint={$t("optional")}
+        info={$t("info_submission_deadline")}
+        wide
+      >
+        <input
+          id="settings-submission-deadline"
+          class="zf-input zf-input-short"
+          type="number"
+          min="1"
+          max="28"
+          bind:value={settingsForm.submission_deadline_day}
+          placeholder={$t("e.g. 5")}
+        />
+      </FormField>
+    </div>
+  </FormSection>
+
+  <FormSection title={$t("Sick notes")}>
+    <div class="zf-form-grid">
+      <FormField
+        label={$t("Sick days in a row before a certificate is needed")}
+        forId="settings-medical-certificate-threshold"
+        info={$t("info_medical_certificate")}
+        wide
+      >
+        <input
+          id="settings-medical-certificate-threshold"
+          class="zf-input zf-input-short"
+          type="number"
+          min="1"
+          max="30"
+          bind:value={settingsForm.medical_certificate_threshold_days}
+          placeholder={$t("e.g. 4")}
+        />
+      </FormField>
+    </div>
+  </FormSection>
+
+  <div class="zf-form-actions">
+    <button
+      class="zf-btn zf-btn-primary"
+      on:click={save}
+      disabled={saving || !loaded}
+    >
+      {saving ? $t("Saving...") : $t("Save")}
+    </button>
+  </div>
+</div>

@@ -2,6 +2,11 @@
   import { api } from "../api.js";
   import { toast } from "../stores.js";
   import { t } from "../i18n.js";
+  import { passwordPayload as storedPasswordPayload } from "../lib/api/settingsApi.js";
+  import FormSection from "../lib/ui/FormSection.svelte";
+  import FormField from "../lib/ui/FormField.svelte";
+  import CheckField from "../lib/ui/CheckField.svelte";
+  import StoredPasswordField from "../lib/ui/StoredPasswordField.svelte";
 
   let smtpSettings = {};
   let saving = false;
@@ -19,8 +24,7 @@
   load();
 
   function passwordPayload() {
-    if (clearStoredPassword) return "";
-    return smtpPassword || undefined;
+    return storedPasswordPayload(smtpPassword, clearStoredPassword);
   }
 
   async function save() {
@@ -94,14 +98,22 @@
   }
 </script>
 
-<div class="top-bar">
+<div class="top-bar page-medium">
   <div class="top-bar-title">
-    <h1>{$t("Email (SMTP)")}</h1>
+    <h1>{$t("Email")}</h1>
+    <div class="top-bar-subtitle">
+      {$t("Whether the app sends emails, and through which mail server.")}
+    </div>
   </div>
 </div>
 
-<div class="content-area">
-  <div class="zf-card zf-card-section">
+<div class="content-area page-medium">
+  <FormSection title={$t("Sending")}>
+    <CheckField
+      label={$t("Send emails")}
+      info={$t("info_email_enabled")}
+      bind:checked={smtpSettings.smtp_enabled}
+    />
     <div class="test-status">
       <span
         class="smtp-status-dot"
@@ -111,7 +123,7 @@
             : "var(--danger)"
           : "var(--text-tertiary)"}
       ></span>
-      <span class="zf-item-title text-secondary">
+      <span class="zf-form-note">
         {#if testResult}
           {testResult.ok ? $t("Connection OK") : testResult.message}
         {:else}
@@ -119,178 +131,107 @@
         {/if}
       </span>
     </div>
-    <div class="field-group">
-      <div class="field-row">
-        <div>
-          <label class="zf-label zf-row">
-            <input type="checkbox" bind:checked={smtpSettings.smtp_enabled} />
-            {$t("Enable SMTP")}
-          </label>
-          <div class="field-hint">
-            {$t(
-              "When enabled, notification emails are sent for approvals, rejections, and edit requests.",
-            )}
-          </div>
-        </div>
-      </div>
+  </FormSection>
 
-      <div class="field-row">
-        <div>
-          <label class="zf-label zf-row">
-            <input
-              type="checkbox"
-              bind:checked={smtpSettings.submission_reminders_enabled}
-              disabled={!smtpSettings.smtp_enabled}
-            />
-            {$t("Enable reminders")}
-          </label>
-          <div class="field-hint">
-            {$t(
-              "When enabled, users who have not submitted all time entries are reminded by email on the configured deadline day.",
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div class="field-row">
-        <div>
-          <label class="zf-label zf-row">
-            <input
-              type="checkbox"
-              bind:checked={smtpSettings.approval_reminders_enabled}
-              disabled={!smtpSettings.smtp_enabled}
-            />
-            {$t("Enable approval reminders")}
-          </label>
-          <div class="field-hint">
-            {$t(
-              "When enabled, approvers are reminded by email about pending approvals every Monday.",
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div class="field-row">
-        <div>
-          <label class="zf-label" for="smtp-host">{$t("SMTP Host")}</label>
-          <input
-            id="smtp-host"
-            class="zf-input"
-            bind:value={smtpSettings.smtp_host}
-            placeholder="smtp.example.com"
-          />
-        </div>
-        <div>
-          <label class="zf-label" for="smtp-port">{$t("SMTP Port")}</label>
-          <input
-            id="smtp-port"
-            class="zf-input"
-            type="number"
-            bind:value={smtpSettings.smtp_port}
-            placeholder="587"
-          />
-        </div>
-      </div>
-
-      <div class="field-row">
-        <div>
-          <label class="zf-label" for="smtp-username">{$t("Username")}</label>
-          <input
-            id="smtp-username"
-            class="zf-input"
-            bind:value={smtpSettings.smtp_username}
-            autocomplete="off"
-          />
-        </div>
-        <div>
-          <label class="zf-label" for="smtp-password">
-            {$t("Password")}
-            {#if smtpSettings.smtp_password_set}
-              <span class="zf-label-hint">({$t("stored")})</span>
-            {/if}
-          </label>
-          <input
-            id="smtp-password"
-            class="zf-input"
-            type="password"
-            bind:value={smtpPassword}
-            on:input={() => (clearStoredPassword = false)}
-            placeholder={smtpSettings.smtp_password_set ? "********" : ""}
-            autocomplete="new-password"
-          />
-          {#if smtpSettings.smtp_password_set}
-            <label class="zf-label zf-row mt-8">
-              <input
-                type="checkbox"
-                bind:checked={clearStoredPassword}
-                disabled={!!smtpPassword}
-              />
-              {$t("Clear stored password")}
-            </label>
-          {/if}
-        </div>
-      </div>
-
-      <div class="field-row">
-        <div>
-          <label class="zf-label" for="smtp-from">{$t("From address")}</label>
-          <input
-            id="smtp-from"
-            class="zf-input"
-            bind:value={smtpSettings.smtp_from}
-            placeholder="Zerf <noreply@example.com>"
-          />
-        </div>
-        <div>
-          <label class="zf-label" for="smtp-encryption">
-            {$t("Encryption")}
-          </label>
-          <select
-            id="smtp-encryption"
-            class="zf-select"
-            bind:value={smtpSettings.smtp_encryption}
-          >
-            <option value="starttls">STARTTLS</option>
-            <option value="tls">TLS</option>
-            <option value="none">{$t("None")}</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="form-actions">
-        <button
-          class="zf-btn"
-          on:click={testConnection}
-          disabled={testing || saving}
+  <FormSection title={$t("Mail server")} info={$t("info_mail_server")}>
+    <div class="zf-form-grid">
+      <FormField label={$t("SMTP Host")} forId="smtp-host">
+        <input
+          id="smtp-host"
+          class="zf-input"
+          bind:value={smtpSettings.smtp_host}
+          placeholder="smtp.example.com"
+        />
+      </FormField>
+      <FormField label={$t("SMTP Port")} forId="smtp-port">
+        <input
+          id="smtp-port"
+          class="zf-input zf-input-short"
+          type="number"
+          bind:value={smtpSettings.smtp_port}
+          placeholder="587"
+        />
+      </FormField>
+      <FormField label={$t("Username")} forId="smtp-username">
+        <input
+          id="smtp-username"
+          class="zf-input"
+          bind:value={smtpSettings.smtp_username}
+          autocomplete="off"
+        />
+      </FormField>
+      <StoredPasswordField
+        id="smtp-password"
+        label={$t("Password")}
+        stored={!!smtpSettings.smtp_password_set}
+        bind:value={smtpPassword}
+        bind:clear={clearStoredPassword}
+      />
+      <FormField
+        label={$t("From address")}
+        forId="smtp-from"
+        info={$t("info_from_address")}
+      >
+        <input
+          id="smtp-from"
+          class="zf-input"
+          bind:value={smtpSettings.smtp_from}
+          placeholder="Zerf <noreply@example.com>"
+        />
+      </FormField>
+      <FormField label={$t("Encryption")} forId="smtp-encryption">
+        <select
+          id="smtp-encryption"
+          class="zf-select"
+          bind:value={smtpSettings.smtp_encryption}
         >
-          {#if testing}
-            {$t("Testing...")}
-          {:else}
-            {$t("Test Connection")}
-          {/if}
-        </button>
-        <button
-          class="zf-btn zf-btn-primary"
-          on:click={save}
-          disabled={saving || testing}
-        >
-          {#if saving}
-            {$t("Saving...")}
-          {:else}
-            {$t("Save")}
-          {/if}
-        </button>
-      </div>
+          <option value="starttls">STARTTLS</option>
+          <option value="tls">TLS</option>
+          <option value="none">{$t("None")}</option>
+        </select>
+      </FormField>
     </div>
+  </FormSection>
+
+  <FormSection title={$t("Reminders")}>
+    <CheckField
+      label={$t("Remind people of weeks not handed in")}
+      info={$t("info_submission_reminders")}
+      bind:checked={smtpSettings.submission_reminders_enabled}
+      disabled={!smtpSettings.smtp_enabled}
+    />
+    <CheckField
+      label={$t("Remind approvers of open requests")}
+      info={$t("info_approval_reminders")}
+      bind:checked={smtpSettings.approval_reminders_enabled}
+      disabled={!smtpSettings.smtp_enabled}
+    />
+  </FormSection>
+
+  <div class="zf-form-actions">
+    <button
+      class="zf-btn"
+      on:click={() => testConnection()}
+      disabled={testing || saving}
+    >
+      {testing ? $t("Testing...") : $t("Test Connection")}
+    </button>
+    <button
+      class="zf-btn zf-btn-primary"
+      on:click={save}
+      disabled={saving || testing}
+    >
+      {saving ? $t("Saving...") : $t("Save")}
+    </button>
   </div>
 </div>
 
 <style>
+  /* Colored dot and, beside it, what the last connection test said. */
   .test-status {
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin-bottom: 16px;
+    gap: 8px;
   }
 
   .smtp-status-dot {
@@ -298,12 +239,5 @@
     height: 10px;
     border-radius: 50%;
     flex-shrink: 0;
-  }
-
-  .form-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    padding-top: 16px;
   }
 </style>
