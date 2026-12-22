@@ -517,7 +517,7 @@ const TRANSLATIONS = {
     info_absence_categories:
       "The kinds of absence that can be requested, such as vacation or sickness. Each one has its own rules, for example whether it uses up vacation days. They are shown when editing it.",
     info_team_lead_assistants:
-      "Team leads then get a Users page of their own in the settings. There they can add, edit and archive assistants who are assigned to them. Nothing else is possible there.",
+      "Team leads then get a Users page of their own in the settings. There they can add, edit, archive and restore assistants who are assigned to them. Nothing else is possible there.",
     info_auto_approval:
       "With a tick, things are approved at once and nobody checks them.\nWeeks: a week that is handed in counts as approved right away.\nEdit requests: a week the person wants to change is opened again right away.\nNobody is notified and no email goes out. Team leads cannot change their own row.",
     info_payroll_auto:
@@ -544,6 +544,8 @@ const TRANSLATIONS = {
       "Uploads right away what is still due, without waiting for the upload day. Timesheets with something not handed in or not approved yet are skipped and follow later. The saved settings are used, so save first.",
     info_share_link:
       "In Nextcloud, share a folder by link and allow uploads. Paste the link here. It looks like https://…/s/…",
+    info_share_link_timesheets:
+      "In Nextcloud, share a folder by link and allow uploading and editing. Editing is needed so that a corrected timesheet can replace the old one. Paste the link here. It looks like https://…/s/…",
     info_backup_interval:
       "How often the app saves all data by itself. With 1 that is every day. The 10 newest backups stay on this server, older ones are deleted.",
     info_backup_now:
@@ -557,9 +559,9 @@ const TRANSLATIONS = {
     info_from_address:
       "The sender shown on every email, for example Zerf <noreply@example.com>.",
     info_submission_reminders:
-      "Anybody with weeks not handed in gets a reminder, in the app and by email: on the deadline day (see Rules), and at the start of a month for the month before. Switched off, there are no such reminders at all.",
+      "Anybody with weeks not handed in gets a reminder, in the app and by email: on the deadline day (see Rules), and from the 1st of a month every third day for the month before, until everything is handed in. Switched off, there are no such reminders at all.",
     info_approval_reminders:
-      "Every Monday, approvers get a reminder of everything waiting for their decision, in the app and by email. Switched off, there is no such reminder at all.",
+      "Every Monday, approvers get a reminder of everything waiting for their decision, in the app and by email. For the month just ended, they are also reminded every third day from the 1st, until everything is decided. Switched off, there are no such reminders at all.",
   },
   de: {
     "Loading...": "Wird geladen...",
@@ -1831,7 +1833,7 @@ const TRANSLATIONS = {
     info_absence_categories:
       "Die Arten von Abwesenheit, die beantragt werden können, zum Beispiel Urlaub oder Krankheit. Jede hat eigene Regeln, etwa ob sie Urlaubstage verbraucht. Die stehen beim Bearbeiten.",
     info_team_lead_assistants:
-      "Teamleitungen bekommen dann in den Einstellungen eine eigene Seite Benutzer. Dort können sie Aushilfen anlegen, bearbeiten und archivieren, die ihnen zugeordnet sind. Mehr geht dort nicht.",
+      "Teamleitungen bekommen dann in den Einstellungen eine eigene Seite Benutzer. Dort können sie Aushilfen anlegen, bearbeiten, archivieren und wiederherstellen, die ihnen zugeordnet sind. Mehr geht dort nicht.",
     info_auto_approval:
       "Mit Haken wird sofort genehmigt, ohne dass jemand prüft.\nWochen: Eine eingereichte Woche gilt gleich als genehmigt.\nBearbeitungsanfragen: Eine Woche, die die Person noch ändern möchte, wird gleich wieder geöffnet.\nNiemand wird benachrichtigt, es geht keine E-Mail raus. Die eigene Zeile kann eine Teamleitung nicht ändern.",
     info_payroll_auto:
@@ -1858,6 +1860,8 @@ const TRANSLATIONS = {
       "Lädt sofort hoch, was noch aussteht, ohne auf den Upload-Tag zu warten. Stundenzettel, bei denen noch etwas nicht eingereicht oder genehmigt ist, werden übersprungen und kommen später nach. Es gelten die gespeicherten Einstellungen, also vorher speichern.",
     info_share_link:
       "In Nextcloud einen Ordner per Link freigeben und das Hochladen erlauben. Den Link hier einfügen. Er sieht aus wie https://…/s/…",
+    info_share_link_timesheets:
+      "In Nextcloud einen Ordner per Link freigeben und Hochladen und Bearbeiten erlauben. Bearbeiten ist nötig, damit ein korrigierter Stundenzettel den alten ersetzen kann. Den Link hier einfügen. Er sieht aus wie https://…/s/…",
     info_backup_interval:
       "So oft sichert die App alle Daten von selbst. Bei 1 ist das jeden Tag. Die 10 neuesten Sicherungen bleiben auf diesem Server, ältere werden gelöscht.",
     info_backup_now:
@@ -1871,9 +1875,9 @@ const TRANSLATIONS = {
     info_from_address:
       "Der Absender, der in jeder E-Mail steht, zum Beispiel Zerf <noreply@example.com>.",
     info_submission_reminders:
-      "Wer Wochen noch nicht eingereicht hat, bekommt eine Erinnerung, in der App und per E-Mail: am Stichtag (siehe Regeln) und am Monatsanfang für den Monat davor. Ist das aus, gibt es diese Erinnerungen gar nicht.",
+      "Wer Wochen noch nicht eingereicht hat, bekommt eine Erinnerung, in der App und per E-Mail: am Stichtag (siehe Regeln) und ab dem 1. eines Monats alle drei Tage für den Monat davor, bis alles eingereicht ist. Ist das aus, gibt es diese Erinnerungen gar nicht.",
     info_approval_reminders:
-      "Jeden Montag bekommen Genehmiger eine Erinnerung an alles, was auf ihre Entscheidung wartet, in der App und per E-Mail. Ist das aus, gibt es diese Erinnerung gar nicht.",
+      "Jeden Montag bekommen Genehmiger eine Erinnerung an alles, was auf ihre Entscheidung wartet, in der App und per E-Mail. Für den gerade abgelaufenen Monat kommt die Erinnerung außerdem ab dem 1. alle drei Tage, bis alles entschieden ist. Ist das aus, gibt es diese Erinnerungen gar nicht.",
   },
 };
 

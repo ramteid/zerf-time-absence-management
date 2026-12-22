@@ -6,7 +6,8 @@
   // These values are stored in the same settings object as the "General" page's
   // and saved through the same endpoint. That endpoint insists on language,
   // time format, country and region with every save, so this page sends them
-  // back exactly as it loaded them and adds only its own fields.
+  // back exactly as they are stored at that moment and adds only its own
+  // fields.
   import { api } from "../api.js";
   import { settings as appSettings, toast } from "../stores.js";
   import { t, fmtDecimal, parseDecimal } from "../i18n.js";
@@ -104,13 +105,19 @@
     saving = true;
     try {
       const breaksOn = !!settingsForm.auto_break_enabled;
+      // Language, time format, timezone, country and region belong to the
+      // "General" page. They are read again right before saving instead of
+      // being taken from what this page loaded: had somebody changed them in
+      // the meantime (another tab, another admin), sending the old values
+      // would quietly put them back — and a country put back replaces the
+      // public holidays as well.
+      const stored = await api("/settings");
       const body = {
-        // Required by the endpoint with every save; sent back unchanged.
-        ui_language: settingsForm.ui_language,
-        time_format: settingsForm.time_format,
-        timezone: settingsForm.timezone || undefined,
-        country: settingsForm.country || "",
-        region: settingsForm.region || "",
+        ui_language: stored.ui_language,
+        time_format: stored.time_format,
+        timezone: stored.timezone || undefined,
+        country: stored.country || "",
+        region: stored.region || "",
         // An emptied field is sent as null, which clears the stored deadline.
         // Leaving it out would keep the old one.
         submission_deadline_day: isEmpty(settingsForm.submission_deadline_day)

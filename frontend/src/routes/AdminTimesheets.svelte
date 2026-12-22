@@ -92,7 +92,7 @@
       <FormField
         label={$t("Nextcloud share link")}
         forId="report-upload-url"
-        info={$t("info_share_link")}
+        info={$t("info_share_link_timesheets")}
       >
         <input
           id="report-upload-url"

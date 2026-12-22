@@ -171,6 +171,24 @@ describe("AdminWorkRules", () => {
     expect(body).not.toHaveProperty("allow_team_lead_manage_assistants");
   });
 
+  it("does not put back general settings that changed while the page was open", async () => {
+    // Somebody else (or another tab) switches the language and the region on
+    // the "General" page after this page has loaded. Saving the rules must
+    // send what is stored now, not what this page saw when it opened.
+    const body = await mountAndSave(() => {
+      mockState.settings = {
+        ...mockState.settings,
+        ui_language: "de",
+        region: "DE-BY",
+      };
+    });
+
+    expect(body.ui_language).toBe("de");
+    expect(body.region).toBe("DE-BY");
+    // This page's own field still comes from its form.
+    expect(body.submission_deadline_day).toBe(5);
+  });
+
   it("saves a changed deadline and certificate threshold", async () => {
     const body = await mountAndSave(() => {
       enter(target.querySelector("#settings-submission-deadline"), "10");
