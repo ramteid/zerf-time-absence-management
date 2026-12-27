@@ -980,6 +980,29 @@ pub fn due_through(to: Date, today: Date) -> Date {
     to.min(last_due_sunday)
 }
 
+/// Adds every day of `[from, to]` on which the contract had no work target to
+/// the days a completeness check excuses.
+///
+/// Such a day belongs to a stretch the person spent as an assistant or without
+/// time tracking. Nobody asked them for that week then, so nobody may ask for
+/// it afterwards: once they became an employee, or time tracking was switched
+/// back on, every week they had booked nothing in turned into "weeks missing".
+/// The reminders chased those weeks, although there was nothing to hand in.
+pub(crate) fn excuse_days_without_target(
+    excused_days: &mut std::collections::HashSet<Date>,
+    weekly_hours: &crate::time_calc::WeeklyHoursHistory,
+    from: Date,
+    to: Date,
+) {
+    let mut day = from;
+    while day <= to {
+        if !weekly_hours.has_target_on(day) {
+            excused_days.insert(day);
+        }
+        day += Days::new(1);
+    }
+}
+
 /// Fetches holidays, absent days, submitted dates, and incomplete dates for the
 /// range covered by `complete_week_mondays`. Assumes the slice is non-empty.
 ///
@@ -1018,7 +1041,8 @@ pub async fn load_week_check_data(
             .await?
     };
     let category_flags = AbsenceCategoryFlags::load(pool).await?;
-    let absent_days = expand_absence_date_set(&absence_rows, check_from, check_to, &category_flags);
+    let mut absent_days =
+        expand_absence_date_set(&absence_rows, check_from, check_to, &category_flags);
     let submitted_dates = reports_db
         .submitted_dates_in_range(user_id, check_from, check_to)
         .await?;
@@ -1029,6 +1053,12 @@ pub async fn load_week_check_data(
     // working days rather than by the whole Monday-to-Friday pool. Somebody on
     // Tuesday to Friday must not be asked to account for a Monday.
     let schedule = crate::services::work_schedules::contract_schedule(pool, user_id).await?;
+    excuse_days_without_target(
+        &mut absent_days,
+        &schedule.weekly_hours,
+        check_from,
+        check_to,
+    );
     Ok((
         holiday_set,
         absent_days,
@@ -1065,7 +1095,8 @@ async fn load_export_week_check_data(
         .filter(|(start_date, end_date, _)| *start_date < month_start || *end_date > month_end);
     absence_rows.extend(outside_month_absences);
     let category_flags = AbsenceCategoryFlags::load(pool).await?;
-    let absent_days = expand_absence_date_set(&absence_rows, check_from, check_to, &category_flags);
+    let mut absent_days =
+        expand_absence_date_set(&absence_rows, check_from, check_to, &category_flags);
     let submitted_dates = reports_db
         .submitted_dates_in_range(user_id, check_from, check_to)
         .await?;
@@ -1076,6 +1107,12 @@ async fn load_export_week_check_data(
     // working days rather than by the whole Monday-to-Friday pool. Somebody on
     // Tuesday to Friday must not be asked to account for a Monday.
     let schedule = crate::services::work_schedules::contract_schedule(pool, user_id).await?;
+    excuse_days_without_target(
+        &mut absent_days,
+        &schedule.weekly_hours,
+        check_from,
+        check_to,
+    );
     Ok((
         holiday_set,
         absent_days,
@@ -1235,9 +1272,8 @@ pub async fn approved_weeks(
         return Ok(no_history);
     }
 
-    let schedule_history = crate::services::work_schedules::contract_schedule(pool, user_id)
-        .await?
-        .history;
+    let schedule = crate::services::work_schedules::contract_schedule(pool, user_id).await?;
+    let schedule_history = schedule.history;
     let today = crate::services::settings::app_today(pool).await;
     // Only weeks that are over are judged: the week being worked can still
     // gain entries, so "every required day is approved" would be a verdict on
@@ -1263,8 +1299,14 @@ pub async fn approved_weeks(
         .finalized_absence_ranges_in_period(user_id, history_from, history_to)
         .await?;
     let category_flags = AbsenceCategoryFlags::load(pool).await?;
-    let absent_days =
+    let mut absent_days =
         expand_absence_date_set(&absence_rows, history_from, history_to, &category_flags);
+    excuse_days_without_target(
+        &mut absent_days,
+        &schedule.weekly_hours,
+        history_from,
+        history_to,
+    );
     let approved_dates = reports_db
         .approved_dates_in_range(user_id, history_from, history_to)
         .await?;

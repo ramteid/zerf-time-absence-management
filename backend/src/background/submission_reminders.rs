@@ -146,7 +146,7 @@ async fn find_unsubmitted_weeks(pool: &DatabasePool, user_id: i64, user_start: D
         .unwrap_or_else(|_| crate::services::reports::AbsenceCategoryFlags {
             by_slug: Default::default(),
         });
-    let absent_days = crate::services::reports::expand_absence_date_set(
+    let mut absent_days = crate::services::reports::expand_absence_date_set(
         &absence_rows,
         first_monday,
         check_to,
@@ -159,6 +159,13 @@ async fn find_unsubmitted_weeks(pool: &DatabasePool, user_id: i64, user_start: D
     else {
         return vec![];
     };
+    // The weeks from before a contract had a target were never asked for.
+    crate::services::reports::excuse_days_without_target(
+        &mut absent_days,
+        &schedule.weekly_hours,
+        first_monday,
+        check_to,
+    );
     let schedule_history = schedule.history;
 
     // Evaluate each fully elapsed week with the canonical helper so the

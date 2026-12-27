@@ -3865,6 +3865,45 @@ async fn a_first_target_leaves_the_weeks_before_it_without_one() {
         "assistant hours never become flextime: {days:?}"
     );
 
+    // Nor are the weeks before it missing. Sixty days before the promotion lies
+    // a month that ended before it, and nothing was booked in that month. An
+    // assistant is never asked for such a week, so nobody may ask for it now.
+    let earlier_month = change - Days::new(60);
+    let (st, report) = admin
+        .get(&format!(
+            "/api/v1/reports/month?user_id={user_id}&month={}",
+            earlier_month.strftime("%Y-%m")
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "month report: {report}");
+    assert_eq!(
+        report["weeks_all_submitted"],
+        json!(true),
+        "no week from the time as an assistant is missing: {report}"
+    );
+    assert_eq!(
+        report["weeks_total"].as_i64(),
+        Some(0),
+        "and none of them is counted as asked for: {report}"
+    );
+
+    // The weeks since the promotion are asked for as usual.
+    let (st, report) = admin
+        .get(&format!(
+            "/api/v1/reports/range?user_id={user_id}&from={change}&to={}",
+            change + Days::new(6)
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "range after the promotion: {report}");
+    assert_eq!(
+        (
+            report["weeks_submitted"].as_i64(),
+            report["weeks_total"].as_i64()
+        ),
+        (Some(0), Some(1)),
+        "the first week as an employee is missing: {report}"
+    );
+
     app.cleanup().await;
 }
 
