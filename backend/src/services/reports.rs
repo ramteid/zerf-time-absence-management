@@ -1140,8 +1140,9 @@ fn week_is_accounted_for(
             .filter(|day| day_is_judged(*day, judged))
     };
 
-    // One day with the required status carries the entire week.
-    if week_days().any(|day| status_check_dates.contains(&day)) {
+    // One day with the required status carries the entire week. A row from
+    // before the start date is hidden everywhere and hands nothing in.
+    if week_days().any(|day| day >= user_start_date && status_check_dates.contains(&day)) {
         return true;
     }
 
@@ -1229,14 +1230,18 @@ pub async fn approved_weeks(
     // an unfinished week. The week containing today therefore never qualifies,
     // which is simply the Monday before its own.
     let last_elapsed_week_monday = crate::time_calc::week_monday(today) - Days::new(7);
+    // The first week is the one the contract starts in, on whichever weekday
+    // that is. Comparing with the start date itself instead of its Monday kept
+    // the first week of everybody who starts midweek out of the balance until
+    // the week after it was over as well.
+    let history_from = crate::time_calc::week_monday(user_start_date);
 
-    if last_elapsed_week_monday < user_start_date {
+    if last_elapsed_week_monday < history_from {
         return Ok(no_history);
     }
 
     // Load all data for the entire history once.
     let reports_db = crate::repository::ReportDb::new(pool.clone());
-    let history_from = crate::time_calc::week_monday(user_start_date);
     let history_to = last_elapsed_week_monday + Days::new(6);
 
     let holiday_set = reports_db.holiday_set(history_from, history_to).await?;
@@ -1272,9 +1277,12 @@ pub async fn approved_weeks(
     let mut cutoff_date = user_start_date - Days::new(1);
     let mut current_monday = history_from;
     while current_monday <= last_elapsed_week_monday {
+        // Rows before the start date are hidden everywhere, so nobody could
+        // ever settle one: a forgotten draft there must not keep the first
+        // week out of the balance for good.
         let week_has_unapproved = (0..7i64).any(|d| {
             let day = current_monday + Days::new(d);
-            unapproved_dates.contains(&day)
+            day >= user_start_date && unapproved_dates.contains(&day)
         });
         // An absence request nobody has decided yet leaves its week open, just
         // like a submitted entry does. Approving a vacation request takes the
@@ -1391,19 +1399,16 @@ pub async fn submission_status_for_month(
     // Submissions card all give the same verdict about the same month.
     let due_end = due_through(month_end, today);
     let reports_db = crate::repository::ReportDb::new(pool.clone());
+    // Rows before the start date are hidden everywhere, so an entry still
+    // waiting there is one nobody can decide.
+    let visible_from = month_start.max(user_start_date);
     // Assistants and zero-weekly-hours users owe no weeks (see
     // `roles::has_submission_obligation`), but whatever they did book still
     // has to be handed in and decided.
     if submission_exempt {
-        let handed_in = bookings_handed_in(
-            &reports_db,
-            user_id,
-            month_start.max(user_start_date),
-            due_end,
-        )
-        .await?;
+        let handed_in = bookings_handed_in(&reports_db, user_id, visible_from, due_end).await?;
         let awaiting_approval = reports_db
-            .has_pending_submitted_entries_in_range(user_id, month_start, month_end)
+            .has_pending_submitted_entries_in_range(user_id, visible_from, month_end)
             .await?;
         return Ok((handed_in, handed_in && !awaiting_approval));
     }
@@ -1439,7 +1444,7 @@ pub async fn submission_status_for_month(
     // Likewise bounded to the month: an entry waiting for approval in a
     // neighbouring month says nothing about whether this month is approved.
     let has_pending = reports_db
-        .has_pending_submitted_entries_in_range(user_id, month_start, month_end)
+        .has_pending_submitted_entries_in_range(user_id, visible_from, month_end)
         .await?;
     Ok((true, !has_pending))
 }
@@ -1483,6 +1488,7 @@ pub async fn current_week_status(
     user_id: i64,
     month_start: Date,
     month_end: Date,
+    user_start_date: Date,
     submission_exempt: bool,
 ) -> AppResult<Option<String>> {
     if submission_exempt {
@@ -1495,8 +1501,10 @@ pub async fn current_week_status(
     let week_monday = crate::time_calc::week_monday(today);
     let week_sunday = week_monday + Days::new(6);
     let reports_db = crate::repository::ReportDb::new(pool.clone());
+    // From the start date on, like the time page this mirrors: earlier rows are
+    // hidden there.
     let (has_draft, has_submitted, has_approved, has_rejected) = reports_db
-        .week_status_flags(user_id, week_monday, week_sunday)
+        .week_status_flags(user_id, week_monday.max(user_start_date), week_sunday)
         .await?;
     Ok(Some(
         compute_current_week_status(has_draft, has_submitted, has_approved, has_rejected)
@@ -1530,7 +1538,7 @@ pub async fn build_month(
     // zero-weekly-hours users are exempted from the current-week status nag
     // just as they are exempt from submission reminders and month-level checks.
     report.current_week_status =
-        current_week_status(pool, user_id, from, to, submission_exempt).await?;
+        current_week_status(pool, user_id, from, to, user.start_date, submission_exempt).await?;
     Ok(report)
 }
 
@@ -3522,6 +3530,28 @@ mod tests {
             &day_count(5),
             None,
         ));
+    }
+
+    /// A row from before the start date is hidden everywhere, so it cannot
+    /// prove that the first week was handed in.
+    #[test]
+    fn week_is_accounted_for_ignores_status_days_before_the_start_date() {
+        let monday = ymd(2026, 5, 4).unwrap();
+        let wednesday = monday + Days::new(2);
+        let handed_in_on = |day: Date| {
+            week_is_accounted_for(
+                monday,
+                &HashSet::new(),
+                &HashSet::new(),
+                &[day].into(),
+                wednesday,
+                &day_count(5),
+                None,
+            )
+        };
+
+        assert!(!handed_in_on(monday), "hidden, before the start date");
+        assert!(handed_in_on(wednesday), "the first day of the contract");
     }
 
     /// The contract's day count must not change the verdict: the same two

@@ -10,6 +10,7 @@ use crate::common::{TestApp, TestClient};
 use crate::helpers::*;
 use zerf::repository::ToSql;
 use zerf::time_calc::hms;
+use zerf::time_calc::week_monday;
 use zerf::time_calc::ymd;
 use zerf::time_calc::CalendarNumbers;
 
@@ -2488,6 +2489,92 @@ async fn an_undecided_absence_request_keeps_its_week_out_of_the_balance() {
         (120, iso(week_sunday)),
         "once approved, the week counts: the vacation day asks for no hours and \
          Monday to Thursday bring their two hours"
+    );
+
+    app.cleanup().await;
+}
+
+/// Somebody who starts in the middle of a week works a first week like any
+/// other: once it is over and approved it belongs to the flextime balance.
+/// Measured from the start date instead of its week, it stayed out until the
+/// week after it was over as well.
+///
+/// A row from before the start date is hidden everywhere, so nobody can hand it
+/// in or decide it. It must change neither the balance nor any verdict about
+/// the month.
+#[tokio::test]
+async fn a_first_week_that_starts_midweek_counts_as_soon_as_it_is_over() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, emp_id, emp_pw, _default_monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "midweek-start").await;
+    let lead = login_change_pw(&app, "lead-midweek-start@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-midweek-start@example.com", &emp_pw).await;
+
+    // The week before the one running now. A public holiday in it would change
+    // the figures below with the calendar, so the test works without any.
+    let first_week = week_monday(reference_date()) - Days::new(7);
+    let start_date = first_week + Days::new(2);
+    sqlx::query("DELETE FROM holidays")
+        .execute(&app.state.pool)
+        .await
+        .expect("remove the seeded holidays");
+    sqlx::query("UPDATE users SET start_date=$1 WHERE id=$2")
+        .bind(start_date.to_sql())
+        .bind(emp_id)
+        .execute(&app.state.pool)
+        .await
+        .expect("start on the Wednesday of the last finished week");
+
+    // Wednesday to Friday, half an hour over the target each.
+    let worked_days: Vec<Date> = (0..3i64)
+        .map(|offset| start_date + Days::new(offset))
+        .collect();
+    book_and_approve_days(
+        &emp,
+        &lead,
+        &worked_days,
+        cat_id,
+        per_day_target_minutes(39) + 30,
+    )
+    .await;
+
+    let week_sunday = first_week + Days::new(6);
+    let settled_first_week = (3 * 30, iso(week_sunday));
+    assert_eq!(
+        flextime_balance_on(&emp, week_sunday).await,
+        settled_first_week,
+        "the approved first week counts from the day it is over"
+    );
+    let start_month = start_date.strftime("%Y-%m").to_string();
+    let verdicts = submission_verdicts(&lead, emp_id, &start_month).await;
+
+    // One hidden row of each open kind on the two days before the start.
+    for (day, status) in [
+        (first_week, "draft"),
+        (first_week + Days::new(1), "submitted"),
+    ] {
+        sqlx::query(
+            "INSERT INTO time_entries(user_id, entry_date, start_time, end_time, category_id, status) \
+             VALUES ($1, $2, '08:00', '12:00', $3, $4)",
+        )
+        .bind(emp_id)
+        .bind(day.to_sql())
+        .bind(cat_id)
+        .bind(status)
+        .execute(&app.state.pool)
+        .await
+        .expect("insert a row from before the start date");
+    }
+    assert_eq!(
+        flextime_balance_on(&emp, week_sunday).await,
+        settled_first_week,
+        "rows from before the start date keep no week out of the balance"
+    );
+    assert_eq!(
+        submission_verdicts(&lead, emp_id, &start_month).await,
+        verdicts,
+        "rows from before the start date change no verdict about the month"
     );
 
     app.cleanup().await;
