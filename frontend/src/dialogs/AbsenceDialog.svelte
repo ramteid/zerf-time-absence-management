@@ -62,11 +62,13 @@
   let selectedDaysRequestId = 0;
 
   async function refreshSelectedDays(fromIso, toIso) {
+    // Counted up before the early return as well: a slow answer for the previous
+    // dates must not fill in a number for dates that are no longer valid.
+    const requestId = ++selectedDaysRequestId;
     if (!fromIso || !toIso || toIso < fromIso) {
       selectedDays = null;
       return;
     }
-    const requestId = ++selectedDaysRequestId;
     try {
       const result = await api(
         `/absences/workday-preview?start_date=${fromIso}&end_date=${toIso}`,
@@ -100,11 +102,13 @@
     fromDate,
     toDate,
   ) {
+    // See refreshSelectedDays: a late answer must not bring back a preview that
+    // no longer applies, such as after switching to another category.
+    const requestId = ++previewRequestId;
     if (!relevant || !catId || !fromDate || !toDate || fromDate > toDate) {
       medicalCertificatePreview = null;
       return;
     }
-    const requestId = ++previewRequestId;
     const params = new URLSearchParams({
       category_id: String(catId),
       start_date: fromDate,

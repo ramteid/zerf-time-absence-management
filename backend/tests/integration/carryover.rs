@@ -762,3 +762,225 @@ async fn hire_date_does_not_inflate_carryover_with_phantom_pre_start_date_years(
 
     app.cleanup().await;
 }
+
+/// Days left over from this year can be booked for next year before this year
+/// is over. The same days must then not be booked a second time in this year:
+/// the request fits this year, but takes away the carryover next year's booking
+/// lives on.
+#[tokio::test]
+async fn leftover_days_booked_for_next_year_cannot_be_booked_again_this_year() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
+    let lead = login_change_pw(&app, "lead-r@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
+
+    let current_year = reference_date().year_number();
+    let next_year = current_year + 1;
+    let vacation_account_id = vacation_leave_account_category_id(&admin).await;
+    update_carryover_expiry(&admin, vacation_account_id, "03-31").await;
+    // Next year has no days of its own, so everything booked there is this
+    // year's leftover.
+    set_vacation_account_days_current_and_next(&admin, emp_id, vacation_account_id, 3, 0).await;
+
+    let january_days = pick_workdays(&emp, next_year, 1, 2).await;
+    create_vacation(&emp, january_days[0]).await;
+    let second_january_day = create_vacation(&emp, january_days[1]).await;
+
+    // One of the three days is not planned yet and stays bookable this year.
+    let june_days = pick_workdays(&emp, current_year, 6, 2).await;
+    let june_absence_id = create_vacation(&emp, june_days[0]).await;
+
+    let refused = "already needed for absences booked in the following year";
+    let two_days = json!({
+        "kind": "vacation",
+        "start_date": june_days[0].to_string(),
+        "end_date": june_days[1].to_string(),
+    });
+    let one_more_day = json!({
+        "kind": "vacation",
+        "start_date": june_days[1].to_string(),
+        "end_date": june_days[1].to_string(),
+    });
+    let (st, body) = emp.post("/api/v1/absences", &one_more_day).await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "a day next year already lives on cannot be booked again: {body}"
+    );
+    assert!(body.to_string().contains(refused), "{body}");
+    // Making an existing request longer is the same thing by another route.
+    let (st, body) = emp
+        .put(&format!("/api/v1/absences/{june_absence_id}"), &two_days)
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "extending a request must be checked like a new one: {body}"
+    );
+    assert!(body.to_string().contains(refused), "{body}");
+
+    // Giving one of next year's days back frees it for this year.
+    let (st, body) = emp
+        .delete(&format!("/api/v1/absences/{second_january_day}"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "withdraw a January day: {body}");
+    let (st, body) = emp
+        .put(&format!("/api/v1/absences/{june_absence_id}"), &two_days)
+        .await;
+    assert_eq!(st, StatusCode::OK, "the freed day is bookable: {body}");
+
+    // The approver is stopped too when the entitlement shrank in the meantime:
+    // with two days for this year, June leaves nothing for January.
+    set_vacation_account_days_current_and_next(&admin, emp_id, vacation_account_id, 2, 0).await;
+    let (st, body) = lead
+        .post(
+            &format!("/api/v1/absences/{june_absence_id}/approve"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "approval must not overdraw next year either: {body}"
+    );
+    assert!(body.to_string().contains(refused), "{body}");
+
+    app.cleanup().await;
+}
+
+/// Next year being overdrawn for a reason of its own is no ground to refuse a
+/// request that does not make it any worse.
+#[tokio::test]
+async fn overdrawn_next_year_does_not_block_unrelated_bookings() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, _lead_pw, emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
+    let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
+
+    let current_year = reference_date().year_number();
+    let next_year = current_year + 1;
+    let vacation_account_id = vacation_leave_account_category_id(&admin).await;
+    update_carryover_expiry(&admin, vacation_account_id, "03-31").await;
+    set_vacation_account_days_current_and_next(&admin, emp_id, vacation_account_id, 10, 1).await;
+
+    // After the expiry, so no carryover ever pays for this day.
+    let november_day = pick_workdays(&emp, next_year, 11, 1).await[0];
+    create_vacation(&emp, november_day).await;
+    set_vacation_account_days_current_and_next(&admin, emp_id, vacation_account_id, 10, 0).await;
+    let balance = leave_account_balance(&emp, emp_id, vacation_account_id, next_year).await;
+    assert_eq!(
+        json_f64(&balance, "available") - json_f64(&balance, "carryover_remaining"),
+        -1.0,
+        "next year is overdrawn by the November day: {balance}"
+    );
+
+    let june_day = pick_workdays(&emp, current_year, 6, 1).await[0];
+    create_vacation(&emp, june_day).await;
+
+    app.cleanup().await;
+}
+
+/// Carryover pays only for days up to its expiry date. Where fewer working days
+/// are left before that date than days were carried over, the rest cannot be
+/// used and must not be offered as available.
+#[tokio::test]
+async fn available_days_leave_out_carryover_no_working_day_is_left_for() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, _lead_pw, emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
+    let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
+
+    let next_year = reference_date().year_number() + 1;
+    let vacation_account_id = vacation_leave_account_category_id(&admin).await;
+    set_vacation_account_days_current_and_next(&admin, emp_id, vacation_account_id, 5, 5).await;
+    // The carryover lapses on next year's second working day.
+    let january_days = pick_workdays(&emp, next_year, 1, 2).await;
+    update_carryover_expiry(
+        &admin,
+        vacation_account_id,
+        &january_days[1].strftime("%m-%d").to_string(),
+    )
+    .await;
+
+    let balance = leave_account_balance(&emp, emp_id, vacation_account_id, next_year).await;
+    assert_eq!(json_i64(&balance, "carryover_days"), 5, "{balance}");
+    assert_eq!(
+        json_f64(&balance, "carryover_remaining"),
+        2.0,
+        "two working days are left to spend it on: {balance}"
+    );
+    assert_eq!(
+        json_f64(&balance, "available"),
+        7.0,
+        "five days of the year plus the two usable ones: {balance}"
+    );
+
+    // What the card offers is exactly what can be booked.
+    for day in &january_days {
+        create_vacation(&emp, *day).await;
+    }
+    let june_days = pick_workdays(&emp, next_year, 6, 6).await;
+    for day in &june_days[..5] {
+        create_vacation(&emp, *day).await;
+    }
+    let balance = leave_account_balance(&emp, emp_id, vacation_account_id, next_year).await;
+    assert_eq!(json_f64(&balance, "available"), 0.0, "{balance}");
+    let day = june_days[5].to_string();
+    let (st, body) = emp
+        .post(
+            "/api/v1/absences",
+            &json!({"kind": "vacation", "start_date": day, "end_date": day}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "nothing is left: {body}");
+
+    app.cleanup().await;
+}
+
+/// Somebody who asked to cancel approved leave is away until the cancellation
+/// is approved, so the list behind "Who is absent" keeps them. A request nobody
+/// has approved yet is not on it.
+#[tokio::test]
+async fn absences_in_effect_include_those_with_a_pending_cancellation() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, _emp_id, emp_pw, _, _) = bootstrap_team(&app, &admin, false).await;
+    let lead = login_change_pw(&app, "lead-r@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-r@example.com", &emp_pw).await;
+
+    let june_days = pick_workdays(&emp, reference_date().year_number(), 6, 3).await;
+    let approved = create_vacation(&emp, june_days[0]).await;
+    let being_cancelled = create_vacation(&emp, june_days[1]).await;
+    create_vacation(&emp, june_days[2]).await;
+    for absence_id in [approved, being_cancelled] {
+        let (st, body) = lead
+            .post(
+                &format!("/api/v1/absences/{absence_id}/approve"),
+                &json!({}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "approve vacation: {body}");
+    }
+    let (st, body) = emp
+        .delete(&format!("/api/v1/absences/{being_cancelled}"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "ask for the cancellation: {body}");
+
+    let (st, listed) = lead
+        .get(&format!(
+            "/api/v1/absences/all?status=in_effect&from={}&to={}",
+            june_days[0], june_days[2]
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "list absences in effect: {listed}");
+    let ids: Vec<i64> = listed
+        .as_array()
+        .expect("absence list")
+        .iter()
+        .map(id)
+        .collect();
+    assert_eq!(ids, vec![approved, being_cancelled], "{listed}");
+
+    app.cleanup().await;
+}

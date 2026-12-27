@@ -45,7 +45,9 @@
       const params = new URLSearchParams({
         from: weekStartDate,
         to: weekEnd,
-        status: "approved",
+        // Approved absences, including those whose cancellation still waits for
+        // a decision: until then the person is away.
+        status: "in_effect",
       });
       const result = await getTeamAbsences(params);
       if (seq !== loadSeq) return; // a newer request has since superseded this one

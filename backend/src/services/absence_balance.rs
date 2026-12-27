@@ -439,7 +439,7 @@ pub async fn carryover_days_into_year(
             let (pre_usage, post_usage) =
                 usage_split_at_expiry(pool, user.id, &source_ranges, year_from, year_to, expiry)
                     .await?;
-            post_usage + (pre_usage - incoming_carryover as f64).max(0.0)
+            entitlement_days_used(incoming_carryover, pre_usage, post_usage)
         } else {
             let total_usage =
                 workdays_for_ranges_in_window(pool, user.id, &source_ranges, year_from, year_to)
@@ -477,23 +477,40 @@ pub async fn leave_account_year_context(
     Ok((effective_entitlement, carryover_days, carryover_expired))
 }
 
-/// Total budget usable in a year according to carryover policy.
-pub fn total_entitlement_with_carryover(
-    effective_entitlement: i64,
-    carryover_days: i64,
-    carryover_expired: bool,
-) -> f64 {
-    if carryover_expired {
-        effective_entitlement as f64
-    } else {
-        effective_entitlement as f64 + carryover_days as f64
-    }
-}
-
 pub const LEAVE_ACCOUNT_DAY_EPSILON: f64 = 0.000_001;
 
 pub fn exceeds_leave_account_budget(required_days: f64, budget_days: f64) -> bool {
     required_days - budget_days > LEAVE_ACCOUNT_DAY_EPSILON
+}
+
+/// Days of a year's own entitlement its bookings use up.
+///
+/// Days up to and including the expiry date use the carryover first and only
+/// what is left of them touches the entitlement; every later day has to come
+/// out of the entitlement. This also holds once the carryover has lapsed: days
+/// taken while it was valid stay covered by it. The year is overdrawn when the
+/// result is larger than the entitlement.
+pub fn entitlement_days_used(
+    carryover_days: i64,
+    used_before_expiry: f64,
+    used_after_expiry: f64,
+) -> f64 {
+    (used_before_expiry - carryover_days as f64).max(0.0) + used_after_expiry
+}
+
+/// Carryover days that can still be spent.
+///
+/// Carryover only pays for days up to and including the expiry date, so it is
+/// worth no more than the working days that lie before it. An account whose
+/// carryover expires on 1 January has none, because that day is a holiday:
+/// adding the carryover to the available days all the same promised leave that
+/// every request for it was then refused.
+pub fn spendable_carryover_days(
+    carryover_days: i64,
+    working_days_before_expiry: f64,
+    used_before_expiry: f64,
+) -> f64 {
+    ((carryover_days as f64).min(working_days_before_expiry) - used_before_expiry).max(0.0)
 }
 
 /// Calculate the source-year amount that can flow to the following year. The
@@ -515,22 +532,22 @@ async fn carryover_from_source_ranges(
     })?;
     let (pre_usage, post_usage) =
         usage_split_at_expiry(pool, user_id, ranges, year_from, year_to, expiry).await?;
-    let base_usage = post_usage + (pre_usage - incoming_carryover as f64).max(0.0);
+    let base_usage = entitlement_days_used(incoming_carryover, pre_usage, post_usage);
     Ok((effective_entitlement - base_usage.round() as i64).max(0))
 }
 
 /// Compute carryover for a pending mutation. It uses the transaction-visible
 /// account ranges and includes the proposed range exactly once, so a request
 /// crossing New Year's Day cannot mint carryover from its own source-year days.
-#[allow(clippy::too_many_arguments)]
+/// Without a proposed range it answers what the year receives if the mutation
+/// does not happen.
 async fn carryover_days_into_year_tx(
     pool: &crate::db::DatabasePool,
     tx: &mut crate::db::PgConnection,
     user: &crate::middleware::auth::User,
     category: &crate::repository::AbsenceCategory,
     year: i32,
-    proposed_start: Date,
-    proposed_end: Date,
+    proposed: Option<(Date, Date)>,
     exclude_id: Option<i64>,
 ) -> AppResult<i64> {
     let (_, expiry_setting, _) = leave_account_configuration(category)?;
@@ -561,7 +578,8 @@ async fn carryover_days_into_year_tx(
             exclude_id,
         )
         .await?;
-        if let Some(range) = clamp_range_to_window(proposed_start, proposed_end, year_from, year_to)
+        if let Some(range) =
+            proposed.and_then(|(start, end)| clamp_range_to_window(start, end, year_from, year_to))
         {
             ranges.push(range);
         }
@@ -577,63 +595,6 @@ async fn carryover_days_into_year_tx(
         .await?;
     }
     Ok(incoming_carryover)
-}
-
-/// Compute how much carryover remains in the queried year.
-pub struct CarryoverRemainingInput<'a> {
-    pub pool: &'a crate::db::DatabasePool,
-    pub user_id: i64,
-    /// Every range reserving budget on this specific account in the queried
-    /// year: requested, approved and cancellation-pending.
-    pub leave_account_ranges: &'a [(Date, Date)],
-    pub year_start: Date,
-    pub today: Date,
-    pub expiry_date: Option<Date>,
-    pub carryover_days: i64,
-    pub carryover_expired: bool,
-}
-
-pub async fn carryover_remaining_days(input: CarryoverRemainingInput<'_>) -> AppResult<f64> {
-    let CarryoverRemainingInput {
-        pool,
-        user_id,
-        leave_account_ranges,
-        year_start,
-        today,
-        expiry_date,
-        carryover_days,
-        carryover_expired,
-    } = input;
-
-    if carryover_expired || carryover_days == 0 {
-        return Ok(0.0);
-    }
-
-    // Carryover is used up by every account day on or before the expiry date,
-    // booked ahead as well as already taken: a week requested for March
-    // already spends the carryover that lapses at the end of March, and the
-    // card must not still show those days as unused in February. The year is
-    // counted once and then split at the expiry (`usage_split_at_expiry`), so a
-    // week straddling the expiry is not billed twice.
-    let consumed = if let Some(expiry) = expiry_date {
-        let year_end = ymd(year_start.year(), 12, 31)
-            .ok_or_else(|| AppError::Internal("Invalid carryover year.".into()))?;
-        usage_split_at_expiry(
-            pool,
-            user_id,
-            leave_account_ranges,
-            year_start,
-            year_end,
-            expiry,
-        )
-        .await?
-        .0
-    } else {
-        workdays_for_ranges_in_window(pool, user_id, leave_account_ranges, year_start, today)
-            .await?
-    };
-
-    Ok((carryover_days as f64 - consumed).max(0.0))
 }
 
 /// Minutes a flextime-cost absence over `[from, to]` has still to take off the
@@ -805,6 +766,9 @@ pub async fn validate_flextime_balance(
 /// The account id is passed from the category at creation and from the stored
 /// booking at approval, so historical migrations cannot be rebilled when a
 /// displayed category later changes.
+///
+/// `exclude_id` is the absence being edited or approved, so its stored days are
+/// not counted beside the proposed ones.
 pub async fn validate_leave_account_balance(
     pool: &crate::db::DatabasePool,
     tx: &mut crate::db::PgConnection,
@@ -814,137 +778,157 @@ pub async fn validate_leave_account_balance(
     end_date: Date,
     exclude_id: Option<i64>,
 ) -> AppResult<()> {
-    let (_, expiry_setting, _) = leave_account_configuration(category)?;
     let first_year = effective_leave_account_start_year(user, category)?;
-    let today = crate::services::settings::app_today(pool).await;
+    let proposed = (start_date, end_date);
     for year in start_date.year_number()..=end_date.year_number() {
         if year < first_year {
             return Err(AppError::BadRequest(
                 "This leave account has not started for the selected year.".into(),
             ));
         }
-        let year_from = ymd(year, 1, 1).expect("valid selected year has a first day");
-        let year_to = ymd(year, 12, 31).expect("valid selected year has a last day");
-        let entitled = effective_leave_account_days(pool, user.id, category.id, year).await?;
-        let effective_entitlement =
-            pro_rate_entitlement(leave_entitlement_anchor(user), year, entitled);
-        let carryover_days = carryover_days_into_year_tx(
-            pool, tx, user, category, year, start_date, end_date, exclude_id,
-        )
-        .await?;
-        let expiry = parse_expiry_date(expiry_setting, year).ok_or_else(|| {
-            AppError::Internal("Leave-account category has an invalid carryover expiry.".into())
-        })?;
-        let existing_ranges = crate::repository::AbsenceDb::leave_account_ranges_in_year_tx(
-            tx,
-            user.id,
-            category.id,
-            year_from,
-            year_to,
-            exclude_id,
-        )
-        .await?;
-        validate_leave_account_year(
-            pool,
-            user.id,
-            start_date,
-            end_date,
-            year_from,
-            year_to,
-            expiry,
-            today,
-            effective_entitlement,
-            carryover_days,
-            &existing_ranges,
-        )
-        .await?;
+        let carryover_days =
+            carryover_days_into_year_tx(pool, tx, user, category, year, Some(proposed), exclude_id)
+                .await?;
+        let account_year = load_account_year_tx(pool, tx, user, category, year, exclude_id).await?;
+        // The year is counted once with the proposal in it. Counting the
+        // proposal on its own and adding it up would charge a week that is
+        // already partly booked its weekly quota a second time and reject
+        // requests that in fact fit.
+        let mut ranges = account_year.ranges.clone();
+        ranges.push(proposed);
+        let days_used = account_year
+            .entitlement_days_used(pool, user.id, &ranges, carryover_days)
+            .await?;
+        if exceeds_leave_account_budget(days_used, account_year.entitlement as f64) {
+            return Err(AppError::BadRequest(
+                "Not enough remaining leave-account days.".into(),
+            ));
+        }
+    }
+    validate_carryover_spent_in_later_years(pool, tx, user, category, proposed, exclude_id).await
+}
+
+/// Refuse a booking whose days are already spent as carryover in a later year.
+///
+/// Leftover days of this year can be booked for next year long before this
+/// year is over. Checking only the years a request itself touches let the same
+/// days be booked a second time in this year: the request fitted this year, and
+/// nobody looked at next year, whose carryover it had just taken away.
+///
+/// A later year that is overdrawn for another reason, such as an entitlement an
+/// admin has lowered since, does not block a request that changes nothing about
+/// it: only a request that makes the shortfall larger is refused.
+async fn validate_carryover_spent_in_later_years(
+    pool: &crate::db::DatabasePool,
+    tx: &mut crate::db::PgConnection,
+    user: &crate::middleware::auth::User,
+    category: &crate::repository::AbsenceCategory,
+    proposed: (Date, Date),
+    exclude_id: Option<i64>,
+) -> AppResult<()> {
+    let today = crate::services::settings::app_today(pool).await;
+    // A year that has not started passes nothing on (see
+    // `carryover_days_into_year`), so next year is the last one to look at.
+    let last_year_receiving_carryover = today.year_number() + 1;
+    for year in proposed.1.year_number() + 1..=last_year_receiving_carryover {
+        let account_year = load_account_year_tx(pool, tx, user, category, year, exclude_id).await?;
+        if account_year.ranges.is_empty() {
+            continue;
+        }
+        let carryover_without =
+            carryover_days_into_year_tx(pool, tx, user, category, year, None, exclude_id).await?;
+        let carryover_with =
+            carryover_days_into_year_tx(pool, tx, user, category, year, Some(proposed), exclude_id)
+                .await?;
+        if carryover_with >= carryover_without {
+            continue;
+        }
+        let used_without = account_year
+            .entitlement_days_used(pool, user.id, &account_year.ranges, carryover_without)
+            .await?;
+        let used_with = account_year
+            .entitlement_days_used(pool, user.id, &account_year.ranges, carryover_with)
+            .await?;
+        let entitlement = account_year.entitlement as f64;
+        if exceeds_leave_account_budget(used_with, used_without.max(entitlement)) {
+            return Err(AppError::BadRequest(
+                "These days are already needed for absences booked in the following year.".into(),
+            ));
+        }
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn validate_leave_account_year(
-    pool: &crate::db::DatabasePool,
-    user_id: i64,
-    proposed_start: Date,
-    proposed_end: Date,
+/// One year of a person's leave account as a pending mutation sees it.
+struct LeaveAccountYear {
     year_from: Date,
     year_to: Date,
-    expiry: Date,
-    today: Date,
-    effective_entitlement: i64,
-    carryover_days: i64,
-    existing_ranges: &[(Date, Date)],
-) -> AppResult<()> {
-    // Split existing and proposed ranges into pre-expiry and post-expiry windows.
-    // Carryover, when present, may only cover pre-expiry consumption, even after
-    // it has expired – past absences that used it while it was valid keep that
-    // coverage (mirrors compute_balances display logic).
-    //
-    // What the proposal costs is the difference between the year counted with it
-    // and the year counted without it, never the proposal counted on its own: a
-    // week already partly booked cannot cost its weekly quota a second time, and
-    // pricing the proposal in isolation rejected requests that in fact fit.
-    let (pre_existing, post_existing) =
-        usage_split_at_expiry(pool, user_id, existing_ranges, year_from, year_to, expiry).await?;
-    let mut combined_ranges: Vec<(Date, Date)> = existing_ranges.to_vec();
-    combined_ranges.push((proposed_start, proposed_end));
-    let (pre_combined, post_combined) =
-        usage_split_at_expiry(pool, user_id, &combined_ranges, year_from, year_to, expiry).await?;
-    let pre_proposed = (pre_combined - pre_existing).max(0.0);
-    let post_proposed = (post_combined - post_existing).max(0.0);
+    /// Last day the carryover into this year can be used.
+    carryover_expiry: Date,
+    /// Entitlement after proration, without carryover.
+    entitlement: i64,
+    /// Every booking that reserves days in this year, except the absence being
+    /// edited or approved.
+    ranges: Vec<(Date, Date)>,
+}
 
-    // Whether carryover is still usable for new pre-expiry bookings.
-    let effective_carryover = if today > expiry { 0 } else { carryover_days };
-
-    // For availability we must consider that pre-expiry consumption may have
-    // been covered by carryover even after expiry.
-    let base_used_before_expiry = (pre_existing + pre_proposed - carryover_days as f64).max(0.0);
-    let base_remaining = (effective_entitlement as f64 - base_used_before_expiry).max(0.0);
-
-    if today > expiry {
-        // Expired: only post-expiry days count against base entitlement,
-        // but base consumption includes pre-expiry minus original carryover.
-        if exceeds_leave_account_budget(
-            base_used_before_expiry + post_existing + post_proposed,
-            effective_entitlement as f64,
-        ) {
-            return Err(AppError::BadRequest(
-                "Not enough remaining leave-account days.".into(),
-            ));
-        }
-    } else {
-        // Not expired: total budget includes carryover, and post-expiry
-        // portion must still fit into remaining base.
-        let used_days = pre_existing + post_existing;
-        let proposed_days = pre_proposed + post_proposed;
-        let total_budget = effective_entitlement as f64 + effective_carryover as f64;
-        if exceeds_leave_account_budget(used_days + proposed_days, total_budget) {
-            return Err(AppError::BadRequest(
-                "Not enough remaining leave-account days.".into(),
-            ));
-        }
-        let base_used_for_remaining_check =
-            (pre_existing + pre_proposed - effective_carryover as f64).max(0.0);
-        let base_remaining_for_post =
-            (effective_entitlement as f64 - base_used_for_remaining_check).max(0.0);
-        if exceeds_leave_account_budget(post_existing + post_proposed, base_remaining_for_post) {
-            return Err(AppError::BadRequest(
-                "Not enough remaining leave-account days.".into(),
-            ));
-        }
-        // For non-expired path we already validated total; still need to ensure
-        // post fits base. Return early.
-        return Ok(());
+impl LeaveAccountYear {
+    /// [`entitlement_days_used`] for `ranges` counted in this year.
+    async fn entitlement_days_used(
+        &self,
+        pool: &crate::db::DatabasePool,
+        user_id: i64,
+        ranges: &[(Date, Date)],
+        carryover_days: i64,
+    ) -> AppResult<f64> {
+        let (used_before_expiry, used_after_expiry) = usage_split_at_expiry(
+            pool,
+            user_id,
+            ranges,
+            self.year_from,
+            self.year_to,
+            self.carryover_expiry,
+        )
+        .await?;
+        Ok(entitlement_days_used(
+            carryover_days,
+            used_before_expiry,
+            used_after_expiry,
+        ))
     }
+}
 
-    // Expired path: also validate post-expiry portion fits remaining base.
-    if exceeds_leave_account_budget(post_existing + post_proposed, base_remaining) {
-        return Err(AppError::BadRequest(
-            "Not enough remaining leave-account days.".into(),
-        ));
-    }
-    Ok(())
+async fn load_account_year_tx(
+    pool: &crate::db::DatabasePool,
+    tx: &mut crate::db::PgConnection,
+    user: &crate::middleware::auth::User,
+    category: &crate::repository::AbsenceCategory,
+    year: i32,
+    exclude_id: Option<i64>,
+) -> AppResult<LeaveAccountYear> {
+    let (_, expiry_setting, _) = leave_account_configuration(category)?;
+    let carryover_expiry = parse_expiry_date(expiry_setting, year).ok_or_else(|| {
+        AppError::Internal("Leave-account category has an invalid carryover expiry.".into())
+    })?;
+    let year_from = ymd(year, 1, 1).expect("valid selected year has a first day");
+    let year_to = ymd(year, 12, 31).expect("valid selected year has a last day");
+    let entitled = effective_leave_account_days(pool, user.id, category.id, year).await?;
+    let ranges = crate::repository::AbsenceDb::leave_account_ranges_in_year_tx(
+        tx,
+        user.id,
+        category.id,
+        year_from,
+        year_to,
+        exclude_id,
+    )
+    .await?;
+    Ok(LeaveAccountYear {
+        year_from,
+        year_to,
+        carryover_expiry,
+        entitlement: pro_rate_entitlement(leave_entitlement_anchor(user), year, entitled),
+        ranges,
+    })
 }
 
 /// Total workdays across all categories whose `auto_approve_past` flag is set
@@ -1322,19 +1306,33 @@ mod tests {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // total_entitlement_with_carryover
+    // entitlement_days_used / spendable_carryover_days
     // ──────────────────────────────────────────────────────────────────────
 
-    /// When carryover has not expired the total includes the carryover days.
+    /// Carryover pays for the days up to the expiry; only the rest of them and
+    /// every later day come out of the entitlement.
     #[test]
-    fn total_entitlement_with_carryover_adds_days_when_not_expired() {
-        assert_eq!(total_entitlement_with_carryover(20, 5, false), 25.0);
+    fn entitlement_days_used_spends_carryover_only_before_the_expiry() {
+        assert_eq!(entitlement_days_used(5, 3.0, 4.0), 4.0);
+        assert_eq!(entitlement_days_used(5, 8.0, 4.0), 7.0);
+        assert_eq!(entitlement_days_used(0, 8.0, 4.0), 12.0);
     }
 
-    /// When carryover has expired only the base entitlement is returned.
+    /// Carryover not yet booked stays spendable while enough working days are
+    /// left before it expires.
     #[test]
-    fn total_entitlement_with_carryover_ignores_days_when_expired() {
-        assert_eq!(total_entitlement_with_carryover(20, 5, true), 20.0);
+    fn spendable_carryover_is_what_the_bookings_left_over() {
+        assert_eq!(spendable_carryover_days(5, 60.0, 0.0), 5.0);
+        assert_eq!(spendable_carryover_days(5, 60.0, 2.0), 3.0);
+        assert_eq!(spendable_carryover_days(5, 60.0, 9.0), 0.0);
+    }
+
+    /// Carryover cannot buy more days than there are before it expires. An
+    /// expiry on 1 January leaves none at all.
+    #[test]
+    fn spendable_carryover_is_limited_by_the_working_days_before_the_expiry() {
+        assert_eq!(spendable_carryover_days(3, 0.0, 0.0), 0.0);
+        assert_eq!(spendable_carryover_days(10, 4.0, 1.0), 3.0);
     }
 
     // ──────────────────────────────────────────────────────────────────────

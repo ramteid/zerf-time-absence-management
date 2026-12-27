@@ -77,6 +77,19 @@ describe("AbsenceSlider", () => {
     expect(getTeamAbsences).toHaveBeenCalled();
   });
 
+  it("asks for everybody who is away, pending cancellations included", async () => {
+    // Asking for "approved" alone hid people whose cancellation was still
+    // waiting for a decision, although they are away until it is approved.
+    currentUser.set({
+      id: 1,
+      role: "team_lead",
+      permissions: { can_approve: true },
+    });
+    component = mount(AbsenceSlider, { target, props: { users: [] } });
+    await settle();
+    expect(getTeamAbsences.mock.calls[0][0].get("status")).toBe("in_effect");
+  });
+
   it("does not call getTeamAbsences for employees without approve permission", async () => {
     // Employees only see their own absences elsewhere in the app; the team
     // slider must remain invisible and not make an unauthorized API call.

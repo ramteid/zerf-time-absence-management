@@ -253,6 +253,20 @@ charged for. The account an absence is billed to stays off the wire
 (`leave_account_category_id` is `skip_serializing`); nothing outside the server
 needs it now that the server answers the question it was needed for.
 
+**A year's budget has one formula**, `absence_balance::entitlement_days_used`:
+days up to the carryover expiry spend carryover first, the rest of them and
+every later day come out of the year's own entitlement. The balance cards and
+the check of a request both use it. Two rules around it are easy to lose:
+
+- Leftover days can be booked for next year before this year ends, so a booking
+  is also checked against the *later* years whose carryover it reduces
+  (`validate_carryover_spent_in_later_years`). Checking only the years a request
+  touches let the same days be booked twice. A later year that is overdrawn
+  anyway blocks nothing; only a request that makes it worse is refused.
+- "Available" counts carryover only as far as working days exist before its
+  expiry (`spendable_carryover_days`). An account whose carryover expires on
+  1 January has none to spend, because that day is a holiday.
+
 The payroll report's absence rows are the deliberate exception: they union per
 *person* across categories, because their question is "how many working days
 was this person absent", and a document claiming five absent days in a week

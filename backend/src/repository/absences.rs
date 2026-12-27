@@ -338,10 +338,18 @@ impl AbsenceDb {
             builder.push(" AND a.start_date <= ").push_bind(t.to_sql());
         }
         if let Some(s) = status_filter {
-            if s == "pending_review" {
-                builder.push(" AND a.status IN ('requested','cancellation_pending')");
-            } else {
-                builder.push(" AND a.status = ").push_bind(s.to_owned());
+            match s {
+                "pending_review" => {
+                    builder.push(" AND a.status IN ('requested','cancellation_pending')");
+                }
+                // The person is away: an approved absence stays in force until
+                // its cancellation has been approved.
+                "in_effect" => {
+                    builder.push(" AND a.status IN ('approved','cancellation_pending')");
+                }
+                exact => {
+                    builder.push(" AND a.status = ").push_bind(exact.to_owned());
+                }
             }
         }
         builder.push(" ORDER BY a.start_date, a.id");

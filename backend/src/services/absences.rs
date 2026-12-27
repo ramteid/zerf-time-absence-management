@@ -1015,7 +1015,7 @@ pub async fn reject_absence(
     if reason.trim().is_empty() {
         return Err(AppError::BadRequest("Reason required.".into()));
     }
-    if reason.len() > 2000 {
+    if reason.chars().count() > 2000 {
         return Err(AppError::BadRequest("Reason too long (max 2000).".into()));
     }
     let owner_id = absence_owner_id(&app_state.pool, absence_id).await?;
@@ -1411,9 +1411,9 @@ pub async fn compute_balances(
     year: i32,
 ) -> AppResult<Vec<LeaveBalance>> {
     use crate::services::absence_balance::{
-        carryover_remaining_days, counted_workdays_for_user, effective_leave_account_start_year,
+        counted_workdays_for_user, effective_leave_account_start_year, entitlement_days_used,
         leave_account_tile_is_visible, leave_account_year_context, parse_expiry_date,
-        total_entitlement_with_carryover, usage_split_at_expiry, CarryoverRemainingInput,
+        spendable_carryover_days, usage_split_at_expiry,
     };
 
     assert_can_access_user(app_state, requester, target_user_id).await?;
@@ -1522,40 +1522,44 @@ pub async fn compute_balances(
         let (effective_entitlement, carryover_days, carryover_expired) =
             leave_account_year_context(&app_state.pool, &target_user, category, year, today)
                 .await?;
-        let carryover_remaining = carryover_remaining_days(CarryoverRemainingInput {
-            pool: &app_state.pool,
-            user_id: target_user.id,
-            leave_account_ranges: &account_ranges,
-            year_start: year_from,
-            today,
-            expiry_date: Some(expiry_date),
-            carryover_days,
-            carryover_expired,
-        })
+        // The year's booked days, split at the day the carryover expires. They
+        // are counted once and split afterwards, so a week straddling the
+        // expiry is not billed twice.
+        let (used_before_expiry, used_after_expiry) = usage_split_at_expiry(
+            &app_state.pool,
+            target_user.id,
+            &account_ranges,
+            year_from,
+            year_to,
+            expiry_date,
+        )
         .await?;
-        let total_entitlement = total_entitlement_with_carryover(
-            effective_entitlement,
-            carryover_days,
-            carryover_expired,
-        );
-        let available = if carryover_expired {
-            // Split the year's counted days at the expiry date rather than
-            // counting each side as its own window, which would cap a week
-            // straddling that date twice over.
-            let (pre_reserved, post_reserved) = usage_split_at_expiry(
+        // Every day booked up to the expiry spends carryover, whether it has
+        // been taken, is still ahead or only requested: a week requested for
+        // March already spends what lapses at the end of March.
+        let carryover_remaining = if carryover_expired || carryover_days == 0 {
+            0.0
+        } else {
+            let (working_days_before_expiry, _) = usage_split_at_expiry(
                 &app_state.pool,
                 target_user.id,
-                &account_ranges,
+                &[(year_from, year_to)],
                 year_from,
                 year_to,
                 expiry_date,
             )
             .await?;
-            let base_consumed_before_or_on_expiry = (pre_reserved - carryover_days as f64).max(0.0);
-            effective_entitlement as f64 - base_consumed_before_or_on_expiry - post_reserved
-        } else {
-            total_entitlement - taken_days - upcoming_days - requested_days
+            spendable_carryover_days(
+                carryover_days,
+                working_days_before_expiry,
+                used_before_expiry,
+            )
         };
+        // The same sum a request for this year is checked against, so the card
+        // does not offer carryover that would then be refused.
+        let available = effective_entitlement as f64
+            - entitlement_days_used(carryover_days, used_before_expiry, used_after_expiry)
+            + carryover_remaining;
         balances.push(LeaveBalance {
             category_id: definition.category_id,
             category_name: definition.category_name,

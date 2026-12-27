@@ -822,7 +822,7 @@ The team report has one compact taken/planned column per account.
 | Already taken | Approved account days in the past or today. |
 | Approved upcoming | Approved account days after today. |
 | Requested | Requested and cancellation-pending account days. |
-| Available | Usable budget after all reserved account days. |
+| Available | Days that can still be booked. Carryover counts only as far as working days are left before it expires. |
 
 A week off costs at most the person's configured days per week, no matter how it
 is split between the taken and planned columns.
@@ -847,6 +847,10 @@ cancellation remains reserved until it is decided.
 If an absence crosses New Year's Day, Zerf validates each affected year for
 the same leave account. Days after an account's carryover expiry must fit into
 the remaining annual entitlement.
+
+Days left over from this year can be booked for next year before this year
+ends. They are then spent: Zerf refuses to book the same days again in this
+year. Withdraw the booking in the next year first if you want to use them now.
 
 ## Notifications
 
@@ -1443,15 +1447,18 @@ card for every account available to you. The balance fields are:
   previous year (never below zero).
 - **Carryover expiry**: date after which that account's carryover is no longer
   usable.
-- **Carryover remaining**: carryover days not yet used up. Every day on or
+- **Carryover remaining**: carryover days you can still use. Every day on or
   before the expiry date uses carryover first — days booked for the future
   and requested days included, not only days already taken.
 - **Already taken**: approved account days that are today or in the past.
 - **Approved upcoming**: approved account days that are in the future.
 - **Requested**: days in `requested` or `cancellation_pending` status.
   Budget is still reserved.
-- **Available**: total usable budget − already taken − approved upcoming −
-  requested.
+- **Available**: days you can still book: the annual entitlement plus the
+  carryover remaining, minus the days already booked against the entitlement.
+  Carryover counts only as far as there are working days left before it
+  expires. If it expires on 1 January, it adds nothing, because that day is a
+  public holiday.
 
 A calendar week off never costs more than your configured days per week, however
 the days are split across these fields. If you work three days a week and take a
@@ -1537,7 +1544,8 @@ Approve or reject an absence in `requested` status.
 booked against a leave account, the system re-validates that account's balance
 against the employee's current entitlement. If another absence in the same
 account was approved in the meantime and exhausted the budget, approval is
-blocked.
+blocked. The same applies if the days are needed for absences the employee has
+already booked in the following year.
 
 **Time-entry conflict check at approval:** For non-sick absences, the system
 re-checks that no time entries exist on the covered days at approval time. If

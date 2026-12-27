@@ -82,6 +82,8 @@ const TRANSLATIONS = {
     "Approved planned": "Approved planned",
     "Not enough remaining leave-account days.":
       "Not enough remaining leave-account days.",
+    "These days are already needed for absences booked in the following year.":
+      "These days are already needed for absences booked in the following year.",
     "Please configure the country and default weekly hours before using the application.":
       "Please configure the country and default weekly hours before using the application.",
     "Please enter your name and configure the country and default weekly hours before using the application.":
@@ -961,6 +963,8 @@ const TRANSLATIONS = {
     "Approved planned": "Genehmigt geplant",
     "Not enough remaining leave-account days.":
       "Nicht genügend verfügbare Tage im Tageskonto.",
+    "These days are already needed for absences booked in the following year.":
+      "Diese Tage sind schon für Abwesenheiten im Folgejahr verplant.",
     "Cannot change absence category cost type (vacation ↔ flextime). Cancel and re-request with the new category.":
       "Der Kostentyp der Abwesenheitskategorie (Urlaub ↔ Gleitzeit) kann nicht geändert werden. Bitte Abwesenheit stornieren und neu beantragen.",
     "Absence category slug already exists.":

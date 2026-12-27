@@ -145,6 +145,7 @@ pub async fn list_all(
             "cancelled",
             "cancellation_pending",
             "pending_review",
+            "in_effect",
         ]
         .contains(&s.as_str())
         {
