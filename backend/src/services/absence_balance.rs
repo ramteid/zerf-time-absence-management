@@ -639,7 +639,7 @@ async fn flextime_cost_minutes(
         let day_schedule = schedule.history.on(day);
         if !approved.counts(day) && day_schedule.covers(day) && !holidays.contains(&day) {
             // The hours in force on this very day, not today's.
-            minutes += day_schedule.day_minutes_on(day, schedule.weekly_hours.on(day));
+            minutes += day_schedule.day_minutes(schedule.weekly_hours.on(day));
         }
         day += Days::new(1);
     }

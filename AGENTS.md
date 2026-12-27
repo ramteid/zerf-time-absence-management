@@ -353,15 +353,6 @@ how the rest rounds, and a day without a target never shows one. The balance
 check of a flextime day compares the rounded remainder with the floor, so a day
 that visibly fits is not refused over a fraction of a minute.
 
-**Exact targets start on 28 December 2026** (`time_calc::EXACT_TARGETS_FROM`).
-Applying them to earlier days lowered balances people had already been shown, by
-up to 39 minutes, without any booking to explain it. An earlier day therefore
-asks for the lower of its exact and its rounded target
-(`WorkSchedule::day_minutes_on`). Deciding it per day is what makes the promise
-hold for every date, month and contract change: no figure reads less than either
-calculation gives. Every target goes through that method; `day_minutes` without
-a date is private so nothing can bypass it. Never move the date to an earlier day.
-
 `scheduled_day_minutes` is where that rule lives, and both report loops call
 it. Its `excused` argument is the caller's own reason for a day to ask nothing
 — a public holiday, an absence that removes the target, or, for the flextime

@@ -339,15 +339,6 @@ fn is_potential_workday(date: Date, workdays_per_week: i16) -> bool {
 // because each day now answers for itself.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// The first day whose target is always exact, a Monday.
-///
-/// Every day before it was shown to people with a target rounded to whole
-/// minutes. Making those days exact as well lowered balances that people
-/// already knew, by up to half a minute a day. They would have seen time
-/// disappear without any booking, so an earlier day never asks for more than it
-/// did (see [`WorkSchedule::day_minutes_on`]).
-const EXACT_TARGETS_FROM: Date = jiff::civil::date(2026, 12, 28);
-
 /// Target minutes, kept to a hundredth of a minute.
 ///
 /// A working day carries `weekly_hours / <days worked>`, which is often not a
@@ -382,16 +373,6 @@ impl ExactMinutes {
     /// balance by exactly its hours.
     pub fn rounded(self) -> i64 {
         (self.hundredths + 50).div_euclid(100)
-    }
-
-    /// This figure or its nearest whole minute, whichever is lower.
-    ///
-    /// Half a minute goes down here, unlike in [`Self::rounded`]. The old
-    /// calculation rounded a floating-point number, which could land on either
-    /// side of a half, and the lower side is never more than it asked for.
-    fn or_nearest_minute_if_lower(self) -> Self {
-        let nearest_minute = (self.hundredths + 49).div_euclid(100);
-        self.min(Self::from_minutes(nearest_minute))
     }
 }
 
@@ -537,24 +518,7 @@ impl WorkSchedule {
         }
     }
 
-    /// Minutes a working day carries on this date.
-    ///
-    /// Exact from [`EXACT_TARGETS_FROM`] on. Before that date it is the lower of
-    /// the exact target and the rounded one people were shown back then. Taking
-    /// the lower one day by day is what makes the promise hold everywhere: no
-    /// balance, on any date and under any change of contract, reads less than
-    /// either calculation gives.
-    pub fn day_minutes_on(&self, date: Date, weekly_hours: f64) -> ExactMinutes {
-        let exact = self.day_minutes(weekly_hours);
-        if date < EXACT_TARGETS_FROM {
-            exact.or_nearest_minute_if_lower()
-        } else {
-            exact
-        }
-    }
-
-    /// Minutes one working day carries, whatever its date. Private, because a
-    /// target always belongs to a day: callers ask [`Self::day_minutes_on`].
+    /// Minutes one working day carries.
     ///
     /// The weekly hours divided by the days actually worked, which is what a
     /// working day *is* once the days are known. Dividing by the potential pool
@@ -562,7 +526,7 @@ impl WorkSchedule {
     ///
     /// Not rounded to whole minutes: all working days of a week together have
     /// to come to exactly the weekly hours (see [`ExactMinutes`]).
-    fn day_minutes(&self, weekly_hours: f64) -> ExactMinutes {
+    pub fn day_minutes(&self, weekly_hours: f64) -> ExactMinutes {
         let days = self.days_per_week();
         if days == 0 || !weekly_hours.is_finite() || weekly_hours <= 0.0 {
             return ExactMinutes::ZERO;
@@ -872,7 +836,7 @@ pub fn scheduled_day_minutes(
     }
     let schedule = history.on(date);
     if schedule.covers(date) {
-        schedule.day_minutes_on(date, weekly_hours)
+        schedule.day_minutes(weekly_hours)
     } else {
         ExactMinutes::ZERO
     }
@@ -2187,7 +2151,7 @@ mod tests {
             let weekly_hours = hundredths_of_an_hour as f64 / 100.0;
             for schedule in schedules {
                 assert_eq!(
-                    target(&schedule, day(2027, 5, 3), &[], &[], weekly_hours),
+                    target(&schedule, day(2026, 5, 4), &[], &[], weekly_hours),
                     // A hundredth of an hour is 60 hundredths of a minute.
                     ExactMinutes {
                         hundredths: hundredths_of_an_hour * 60
@@ -2197,48 +2161,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// Nobody may lose time they were already shown. Until the exact calculation
-    /// started, every day asked for its target rounded to whole minutes, so such
-    /// a day must not ask for more than that now, and not for more than the
-    /// exact target either.
-    #[test]
-    fn a_day_before_the_exact_calculation_never_asks_for_more_than_it_did() {
-        let last_day_before = EXACT_TARGETS_FROM - Days::new(1);
-        assert_eq!(EXACT_TARGETS_FROM.weekday(), jiff::civil::Weekday::Monday);
-        let schedules = [
-            WorkSchedule::fixed(&[MON]).unwrap(),
-            WorkSchedule::fixed(&[TUE, THU]).unwrap(),
-            WorkSchedule::fixed(&[MON, TUE, WED]).unwrap(),
-            sabine(),
-            full_time(),
-        ];
-        for hundredths_of_an_hour in 1..=6000i64 {
-            let weekly_hours = hundredths_of_an_hour as f64 / 100.0;
-            for schedule in schedules {
-                let exact = schedule.day_minutes(weekly_hours);
-                // Word for word the calculation the app used until then.
-                let rounded = (weekly_hours / f64::from(schedule.days_per_week()) * 60.0).round();
-                let asked_back_then = ExactMinutes::from_minutes(rounded as i64);
-                let asked_now = schedule.day_minutes_on(last_day_before, weekly_hours);
-                let contract = format!("{weekly_hours}h over {} days", schedule.days_per_week());
-
-                assert!(asked_now <= asked_back_then, "{contract}");
-                assert!(asked_now <= exact, "{contract}");
-                // It gives away no more than the rounding ever did.
-                assert!((exact - asked_now).hundredths <= 50, "{contract}");
-                assert_eq!(
-                    schedule.day_minutes_on(EXACT_TARGETS_FROM, weekly_hours),
-                    exact,
-                    "{contract}"
-                );
-            }
-        }
-        // 140.4 minutes were shown as 140, and 397.8 as 398.
-        let before = |weekly_hours| full_time().day_minutes_on(last_day_before, weekly_hours);
-        assert_eq!(before(11.7), 140);
-        assert_eq!(before(33.15), ExactMinutes { hundredths: 39780 });
     }
 
     #[test]
@@ -2287,7 +2209,7 @@ mod tests {
 
     #[test]
     fn every_day_off_takes_a_fifth_of_a_five_day_week() {
-        let monday = day(2027, 5, 3);
+        let monday = day(2026, 5, 4);
         for weekly_hours in [40.0f64, 36.66, 33.54, 33.15, 11.7, 37.5] {
             let per_day = full_time().day_minutes(weekly_hours);
             for taken in 0..=5usize {
