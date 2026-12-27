@@ -2,6 +2,7 @@
 // Reports toolbar can export "what you see" and the logic stays unit-testable.
 import { minToHM } from "../../format.js";
 import { absenceKindLabel, statusLabel } from "../../i18n.js";
+import { balanceDateFor } from "./reports.js";
 
 // Cells starting with =, +, -, @, tab, CR, or with leading spaces then those, get a leading single-quote guard.
 export function csvSafe(cellValue) {
@@ -179,7 +180,6 @@ export function buildTimesheetCsv({
       ]),
     );
     if (balanceAsOf) {
-      const lastLedgerDay = flextimeData[flextimeData.length - 1].date;
       rows.push(
         csvEncode([
           "",
@@ -187,7 +187,7 @@ export function buildTimesheetCsv({
           "",
           "",
           "",
-          balanceAsOf < lastLedgerDay ? balanceAsOf : lastLedgerDay,
+          balanceDateFor(flextimeData, balanceAsOf),
           "",
           "",
           "",

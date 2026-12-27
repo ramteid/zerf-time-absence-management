@@ -49,6 +49,7 @@
   } from "../../lib/domain/reportPeriod.js";
   import {
     absenceKindTotals,
+    balanceDateFor,
     dedupeAbsences,
     sortAbsencesOldestFirst,
     weeklyHoursSpansToShow,
@@ -508,15 +509,13 @@
     loadChart();
   }
 
-  // Date the stat card's balance refers to: the report period ends where it
-  // ends, but the balance itself stops at the flextime cutoff, so the earlier
-  // of the two is what the number actually describes.
-  $: statBalanceAsOf =
-    reportData?.flextimeBalanceAsOf && reportData?.chartRange?.to
-      ? reportData.flextimeBalanceAsOf < reportData.chartRange.to
-        ? reportData.flextimeBalanceAsOf
-        : reportData.chartRange.to
-      : (reportData?.flextimeBalanceAsOf ?? null);
+  // The dates the stat card's balance and the chart's curve refer to. They
+  // differ as soon as the chart is given a range of its own.
+  $: statBalanceDate = balanceDateFor(
+    reportData?.flextimeChartData,
+    reportData?.flextimeBalanceAsOf,
+  );
+  $: chartBalanceDate = balanceDateFor(chartDays, chartBalanceAsOf);
 
   $: reportAbsenceSummary = reportData
     ? absenceKindTotals(reportData.absences)
@@ -620,8 +619,8 @@
         {#if reportData.hasFlextime}
           <StatCard
             label={$t("Flextime balance")}
-            sub={statBalanceAsOf
-              ? $t("As of {date}", { date: fmtDate(statBalanceAsOf) })
+            sub={statBalanceDate
+              ? $t("As of {date}", { date: fmtDate(statBalanceDate) })
               : ""}
             color={reportData.flextimeBalance === null
               ? "var(--text-tertiary)"
@@ -899,9 +898,9 @@
           onSetRange={setChartRange}
           onLoad={loadChart}
         />
-        {#if chartBalanceAsOf}
+        {#if chartBalanceDate}
           <div class="chart-as-of">
-            {$t("As of {date}", { date: fmtDate(chartBalanceAsOf) })}
+            {$t("As of {date}", { date: fmtDate(chartBalanceDate) })}
           </div>
         {/if}
         {#if chartLoading && chartDays.length === 0}

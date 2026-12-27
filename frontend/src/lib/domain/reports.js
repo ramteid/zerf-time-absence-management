@@ -70,10 +70,15 @@ export function teamCategoryMinutes(row, category) {
   );
 }
 
+// Total of the columns on screen. No selection means "no filter", exactly as in
+// `filterTeamCategoryColumns`: with every box unticked the table shows all
+// columns, and a total that took the empty selection literally printed "-" next
+// to a row full of hours.
 export function teamCategoryRowTotal(row, selectedCategories = null) {
+  const filterIsActive = selectedCategories?.length > 0;
   return (row?.categories || []).reduce(
     (total, category) =>
-      selectedCategories && !selectedCategories.includes(category.category)
+      filterIsActive && !selectedCategories.includes(category.category)
         ? total
         : total + (category.minutes || 0),
     0,
@@ -126,6 +131,17 @@ export function absenceKindTotals(absences) {
   return Object.fromEntries(
     Object.entries(totals).filter(([, days]) => days > 0),
   );
+}
+
+// The date the closing balance of a flextime ledger describes. The balance
+// stops at the end of the last fully approved week (`balanceAsOf`), but a ledger
+// over a past period ends before that: its last value is the balance of its own
+// last day. Printing `balanceAsOf` regardless put today's date on an old curve,
+// for example "As of 20 December" above October.
+export function balanceDateFor(days, balanceAsOf) {
+  const lastShownDay = days?.[days.length - 1]?.date;
+  if (!balanceAsOf || !lastShownDay) return balanceAsOf ?? null;
+  return lastShownDay < balanceAsOf ? lastShownDay : balanceAsOf;
 }
 
 // The flextime and overtime endpoints return their rows together with the date

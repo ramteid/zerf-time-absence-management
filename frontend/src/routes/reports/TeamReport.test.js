@@ -374,6 +374,46 @@ describe("TeamReport", () => {
     });
   });
 
+  it("keeps the row total in step with the columns when no category is ticked", async () => {
+    getTeamCategoryReport.mockResolvedValue([
+      {
+        user_id: 1,
+        name: "Alice Smith",
+        categories: [
+          { category: "Project", color: "#222", minutes: 120 },
+          { category: "Admin", color: "#111", minutes: 30 },
+        ],
+      },
+    ]);
+    component = mount(TeamReport, {
+      target,
+      props: { users, periodMode: "month", month: "2026-05", from: "", to: "" },
+    });
+    const cells = () =>
+      [
+        ...[...target.querySelectorAll("tbody tr")]
+          .find((row) => row.textContent.includes("Alice Smith"))
+          .querySelectorAll("td"),
+      ].map((cell) => cell.textContent.trim());
+    await waitForText(target, "Alice Smith");
+
+    [...target.querySelectorAll("button")]
+      .find((button) => button.textContent.includes("Filter"))
+      .click();
+    await settle();
+    const boxes = () => [
+      ...target.querySelectorAll(".filter-check input[type=checkbox]"),
+    ];
+    // One box off: its column goes, and the total follows.
+    boxes()[1].click();
+    await settle();
+    expect(cells()).toEqual(["Alice Smith", "2:00", "2:00"]);
+    // The last box off means no filter: every column is back, with its total.
+    boxes()[0].click();
+    await settle();
+    expect(cells()).toEqual(["Alice Smith", "2:00", "0:30", "2:30"]);
+  });
+
   it("re-fetches the category matrix when switching to a custom range", async () => {
     component = mount(TeamReport, {
       target,

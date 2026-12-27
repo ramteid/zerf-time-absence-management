@@ -1187,7 +1187,8 @@ Zerf distinguishes between workflow coverage and work-credit math.
   period — there is no separate "Show" button.
 - **CSV** and **PDF** export buttons in the toolbar export exactly what is
   currently on screen: the selected employee and period on the Employee tab,
-  or a combined PDF for the whole team on the Team tab.
+  or a combined PDF for the whole team on the Team tab. If part of the data
+  cannot be loaded, no file is saved and the page shows an error.
 - Absences look forward: picking a custom range that extends into the future
   still shows planned/approved time off in that range. Worked hours, flextime,
   and exports never include future days — a period entirely in the future
@@ -1202,7 +1203,8 @@ Zerf distinguishes between workflow coverage and work-credit math.
 - The flextime balance always runs up to the end of the last fully approved
 	week. That date is shown next to the balance everywhere it appears
 	(dashboard, reports, team overview, balance chart, CSV/PDF exports), so two
-	people's balances can be read for the date each one actually refers to.
+	people's balances can be read for the date each one actually refers to. For a
+	period that ended before that week, the date is the last day of the period.
 - Flextime balance charts mark absences, public holidays, and weekends with
 	colored background bars so non-working days are visible in the timeline.
 	Days after the balance date are still drawn on the axis, but they add

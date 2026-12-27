@@ -586,6 +586,24 @@ describe("PersonReport", () => {
     expect(target.textContent).not.toContain("Weeks missing");
   });
 
+  it("does not call a running week a draft when nothing is due in it", async () => {
+    // The server sends no status for a week that holidays and absences cover.
+    getMonthReport.mockResolvedValue(
+      monthReportFixture({
+        weeks_submitted: 2,
+        weeks_total: 2,
+        current_week_status: null,
+      }),
+    );
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 1, users, periodMode: "month", month: "2026-06" },
+    });
+    await waitForText(target, "2 of 2 weeks");
+    expect(target.textContent).toContain("All submitted");
+    expect(target.textContent).not.toContain("Current week");
+  });
+
   it("hides the submissions tile when the person has no submission duty", async () => {
     // No week counts in the payload — the backend leaves them out for
     // assistants and zero-hour users.
@@ -1137,6 +1155,35 @@ describe("PersonReport", () => {
         b.textContent.includes("Last 90 days"),
       ),
     ).toBe(true);
+  });
+
+  it("dates the balance of a past period by its last day, above the chart too", async () => {
+    // The last approved week lies after the shown period. Its date
+    // above an old curve claimed the curve ran up to it.
+    getFlextimeReport.mockResolvedValue({
+      days: ["2026-05-30", "2026-05-31"].map((date) => ({
+        date,
+        actual_min: 480,
+        target_min: 480,
+        diff_min: 0,
+        cumulative_min: 60,
+        absence: null,
+        holiday: null,
+      })),
+      balanceAsOf: "2026-06-14",
+    });
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 1, users, periodMode: "month", month: "2026-05" },
+    });
+    await waitForText(target, "As of");
+
+    const chartDate = target.querySelector(".chart-as-of").textContent.trim();
+    expect(chartDate).toBe(`As of ${fmtDate("2026-05-31")}`);
+    expect(target.querySelector(".stat-cards").textContent).toContain(
+      chartDate,
+    );
+    expect(target.textContent).not.toContain(fmtDate("2026-06-14"));
   });
 
   it("reloads only the chart when a quick range is picked", async () => {

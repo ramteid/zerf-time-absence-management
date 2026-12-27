@@ -482,6 +482,30 @@ describe("Reports", () => {
     URL.createObjectURL = originalCreateObjectURL;
   }, 15000);
 
+  it("saves no CSV when the flextime balance could not be loaded", async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock");
+
+    component = mount(Reports, { target });
+    await waitFor(() => target.querySelector(".stat-cards"));
+
+    api.mockImplementation(async (path) => {
+      if (path.startsWith("/reports/flextime?"))
+        throw new Error("Balance unavailable");
+      return defaultApiImpl(path);
+    });
+    try {
+      [...target.querySelectorAll("button")]
+        .find((b) => b.textContent.includes("Export CSV"))
+        .click();
+      await waitFor(() => target.textContent.includes("Balance unavailable"));
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      api.mockImplementation(defaultApiImpl);
+      URL.createObjectURL = originalCreateObjectURL;
+    }
+  }, 15000);
+
   it("keeps the CSV download identity from when the export was started", async () => {
     currentUser.set({
       id: 7,

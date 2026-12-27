@@ -4,6 +4,7 @@
   import Icon from "../../Icons.svelte";
   import FlextimeChart from "../../FlextimeChart.svelte";
   import FlextimeRangeControls from "./FlextimeRangeControls.svelte";
+  import { balanceDateFor } from "../../lib/domain/reports.js";
 
   export let chartFrom;
   export let chartTo;
@@ -11,12 +12,15 @@
   export let chartData = [];
   export let chartLoading = false;
   /// End of the last fully approved week — everything after it is flat in the
-  /// chart, so the date is spelled out above it.
+  /// chart, so the date is spelled out above it. A chart over a past range
+  /// shows the date of its own last day instead (see balanceDateFor).
   export let balanceAsOf = null;
   export let activeHelp = null;
   export let onHelpToggle = () => {};
   export let onSetRange = () => {};
   export let onLoadChart = () => {};
+
+  $: chartBalanceDate = balanceDateFor(chartData, balanceAsOf);
 </script>
 
 <div class="zf-card flextime-section">
@@ -41,9 +45,9 @@
       onLoad={onLoadChart}
     />
   </div>
-  {#if balanceAsOf}
+  {#if chartBalanceDate}
     <div class="flextime-as-of">
-      {$t("As of {date}", { date: fmtDate(balanceAsOf) })}
+      {$t("As of {date}", { date: fmtDate(chartBalanceDate) })}
     </div>
   {/if}
   {#if activeHelp === "flextime"}

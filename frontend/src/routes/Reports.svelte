@@ -461,13 +461,16 @@
         exportError = $t("future_period_no_time_data");
         return;
       }
+      // Both answers are needed. A file saved without its flextime balance
+      // looks complete, so a failed request fails the export instead. People
+      // without a flextime account get an empty answer, not an error.
       const [report, flextime] = await Promise.all([
         getRangeReport({ userId: snapshot.userId, from: qFrom, to: qTo }),
         getFlextimeReport({
           userId: snapshot.userId,
           from: qFrom,
           to: qTo,
-        }).catch(() => ({ days: [], balanceAsOf: null })),
+        }),
       ]);
       const csvText = buildTimesheetCsv({
         report,

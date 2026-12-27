@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  balanceDateFor,
   categoryColumnsFromTeamReport,
   dedupeAbsences,
   sortAbsencesOldestFirst,
@@ -95,6 +96,28 @@ describe("reports domain helpers", () => {
     expect(
       filterTeamCategoryColumns([{ category: "Project", color: "#222" }], []),
     ).toEqual([{ category: "Project", color: "#222" }]);
+  });
+
+  it("totals every category when no filter is selected", () => {
+    // The table then shows every column (see above), so its total must add up
+    // to the same columns.
+    const row = {
+      categories: [
+        { category: "Admin", minutes: 30 },
+        { category: "Project", minutes: 120 },
+      ],
+    };
+    expect(teamCategoryRowTotal(row, [])).toBe(150);
+    expect(teamCategoryRowTotal(row)).toBe(150);
+  });
+
+  it("dates a balance by the end of the ledger or the last approved week, whichever is earlier", () => {
+    const october = [{ date: "2026-10-30" }, { date: "2026-10-31" }];
+    expect(balanceDateFor(october, "2026-12-20")).toBe("2026-10-31");
+    expect(balanceDateFor(october, "2026-10-25")).toBe("2026-10-25");
+    expect(balanceDateFor([], "2026-12-20")).toBe("2026-12-20");
+    expect(balanceDateFor(october, null)).toBeNull();
+    expect(balanceDateFor(null, undefined)).toBeNull();
   });
 
   it("uses unknown for missing absence kinds", () => {
