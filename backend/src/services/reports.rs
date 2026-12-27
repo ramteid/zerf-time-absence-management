@@ -1017,14 +1017,16 @@ pub fn due_through(to: Date, today: Date) -> Date {
     to.min(last_due_sunday)
 }
 
-/// Adds every day of `[from, to]` on which the contract had no work target to
+/// Adds every day of `[from, to]` on which the contract asked for no hours to
 /// the days a completeness check excuses.
 ///
-/// Such a day belongs to a stretch the person spent as an assistant or without
-/// time tracking. Nobody asked them for that week then, so nobody may ask for
-/// it afterwards: once they became an employee, or time tracking was switched
-/// back on, every week they had booked nothing in turned into "weeks missing".
-/// The reminders chased those weeks, although there was nothing to hand in.
+/// Such a day belongs to a stretch the person spent as an assistant, without
+/// time tracking, or on a contract of zero weekly hours. Nobody asked them for
+/// that week then (`roles::has_submission_obligation`), so nobody may ask for
+/// it afterwards: once they became an employee, time tracking was switched back
+/// on, or the hours were raised above zero, every week they had booked nothing
+/// in turned into "weeks missing". The reminders chased those weeks, although
+/// there was nothing to hand in.
 pub(crate) fn excuse_days_without_target(
     excused_days: &mut std::collections::HashSet<Date>,
     weekly_hours: &crate::time_calc::WeeklyHoursHistory,
@@ -1033,7 +1035,8 @@ pub(crate) fn excuse_days_without_target(
 ) {
     let mut day = from;
     while day <= to {
-        if !weekly_hours.has_target_on(day) {
+        // Reads as zero for a day without a work target, too.
+        if weekly_hours.on(day) <= 0.0 {
             excused_days.insert(day);
         }
         day += Days::new(1);
@@ -3347,6 +3350,25 @@ mod tests {
     use super::*;
     use crate::time_calc::hms;
     use std::collections::HashSet;
+
+    #[test]
+    fn days_without_hours_are_excused_from_the_week_checks() {
+        let day = |day_of_month: i8| jiff::civil::date(2026, 6, day_of_month);
+        // No work target until the 3rd, zero hours until the 6th, then 20.
+        let weekly_hours = crate::time_calc::WeeklyHoursHistory::new(
+            vec![(day(1), None), (day(4), Some(0.0)), (day(7), Some(20.0))],
+            20.0,
+        );
+        let mut excused_days = HashSet::from([day(9)]);
+
+        excuse_days_without_target(&mut excused_days, &weekly_hours, day(2), day(9));
+
+        assert_eq!(
+            excused_days,
+            HashSet::from([day(2), day(3), day(4), day(5), day(6), day(9)]),
+            "neither stretch asked for a week; the 9th was excused already"
+        );
+    }
 
     #[test]
     fn absence_removes_target_keeps_flextime_reduction_as_exception() {
