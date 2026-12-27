@@ -77,6 +77,35 @@ async fn resolve_safe_addrs(url: &str) -> AppResult<(String, Vec<SocketAddr>)> {
     Ok((host, addrs))
 }
 
+/// How many redirects an upload follows before it gives up.
+const MAX_UPLOAD_REDIRECTS: usize = 5;
+
+/// Whether a redirect target is still the server that was checked: the same
+/// host, over https. Only `host` has its addresses validated and pinned, so a
+/// redirect to any other name would be resolved afresh and could point at an
+/// internal address after all.
+fn redirect_stays_on_host(target: &reqwest::Url, host: &str) -> bool {
+    target.scheme() == "https" && target.host_str() == Some(host)
+}
+
+/// Redirect rule for uploads: follow a redirect only while it stays on the
+/// validated host. Anything else is not followed, so the upload ends with the
+/// redirect's own 3xx status and is reported as failed. Following every
+/// redirect, which is the HTTP client's default, let a share URL that passed
+/// the address check hand the request on to an address the check refuses.
+fn same_host_redirects(host: &str) -> reqwest::redirect::Policy {
+    let validated_host = host.to_string();
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if !redirect_stays_on_host(attempt.url(), &validated_host) {
+            attempt.stop()
+        } else if attempt.previous().len() >= MAX_UPLOAD_REDIRECTS {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 /// Build a one-off HTTP client that connects only to the pre-validated
 /// addresses for `host`, closing the DNS-rebinding window opened by
 /// [`resolve_safe_addrs`]. Uploads run at most daily/monthly, so building a
@@ -89,6 +118,7 @@ fn pinned_client(
     reqwest::Client::builder()
         .timeout(timeout)
         .resolve_to_addrs(host, addrs)
+        .redirect(same_host_redirects(host))
         .build()
         .map_err(|e| AppError::Internal(format!("Failed to build Nextcloud HTTP client: {e}")))
 }
@@ -264,6 +294,22 @@ mod tests {
     #[test]
     fn parse_share_url_rejects_empty_token() {
         assert!(parse_share_url("https://cloud.example.com/s/").is_err());
+    }
+
+    /// A redirect is followed only to the host whose addresses were checked.
+    /// Any other name, or plain http, could lead to an internal address.
+    #[test]
+    fn redirects_are_followed_only_on_the_validated_host() {
+        let stays = |target: &str| {
+            redirect_stays_on_host(&reqwest::Url::parse(target).unwrap(), "cloud.example.com")
+        };
+        assert!(stays("https://cloud.example.com/public.php/dav/files/x/"));
+        assert!(stays("https://CLOUD.example.com:8443/other"));
+        assert!(!stays("http://cloud.example.com/public.php/webdav/x"));
+        assert!(!stays("https://other.example.com/public.php/webdav/x"));
+        assert!(!stays("https://cloud.example.com.evil.test/x"));
+        assert!(!stays("https://169.254.169.254/latest/meta-data/"));
+        assert!(!stays("http://app:3333/api/v1/settings"));
     }
 
     #[test]
