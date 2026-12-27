@@ -24,7 +24,9 @@ use std::collections::HashMap;
 /// Distinguishes "field omitted" (`None`, leave unchanged) from "field present"
 /// (`Some(value)`, including `Some(None)` for explicit `null` — clear back to the
 /// `start_date` fallback). Mirrors `deserialize_nullable_string` in `handlers::categories`.
-fn deserialize_nullable_date<'de, D>(deserializer: D) -> Result<Option<Option<Date>>, D::Error>
+pub(crate) fn deserialize_nullable_date<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<Date>>, D::Error>
 where
     D: Deserializer<'de>,
 {

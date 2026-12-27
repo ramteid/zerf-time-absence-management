@@ -12,7 +12,7 @@
 
 use crate::audit;
 use crate::error::{AppError, AppResult};
-use crate::handlers::users::{CreateResponse, LeaveAccountRequest};
+use crate::handlers::users::{deserialize_nullable_date, CreateResponse, LeaveAccountRequest};
 use crate::middleware::auth::User;
 use crate::roles::{is_assistant_role, ROLE_ASSISTANT};
 use crate::services::users::{
@@ -159,11 +159,13 @@ pub struct UpdateTeamAssistant {
     #[serde(default)]
     pub leave_accounts: Option<Vec<LeaveAccountRequest>>,
     pub start_date: Option<Date>,
-    /// Absent/null = leave unchanged, value = set explicitly. Unlike the admin
-    /// endpoint there is no separate "clear back to start_date" sentinel here
-    /// — out of scope for the deliberately small assistant-management surface.
-    #[serde(default)]
-    pub hire_date: Option<Date>,
+    /// Triple state, as in the admin endpoint: omitted = leave unchanged,
+    /// `null` = clear back to the `start_date` fallback, value = set. The form
+    /// is the same one admins use and sends `null` for an emptied field;
+    /// reading that as "unchanged" kept the old date although the save was
+    /// reported as successful.
+    #[serde(default, deserialize_with = "deserialize_nullable_date")]
+    pub hire_date: Option<Option<Date>>,
 }
 
 pub async fn update(
@@ -218,7 +220,7 @@ pub async fn update(
         None, // weekly_hours: locked to 0 for assistants
         None, // workdays_per_week: locked (no fixed days for assistants)
         body.start_date,
-        body.hire_date.map(Some),
+        body.hire_date,
         None,
         None,
         None, // tracks_time: locked to true for assistants

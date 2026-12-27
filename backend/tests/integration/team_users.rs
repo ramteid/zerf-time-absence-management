@@ -164,6 +164,41 @@ async fn team_users_scoped_assistant_management() {
         assert_eq!(body["first_name"], "Ashley");
     }
 
+    // -- The hire date can be set and emptied again --
+    {
+        let path = format!("/api/v1/team-users/{assistant_id}");
+        let (st, body) = lead.put(&path, &json!({"hire_date": "2020-03-01"})).await;
+        assert_eq!(st, StatusCode::OK, "set the hire date: {body}");
+        assert_eq!(body["hire_date"], "2020-03-01");
+        // Leaving the field out changes nothing.
+        let (st, body) = lead.put(&path, &json!({"last_name": "Helper"})).await;
+        assert_eq!(st, StatusCode::OK, "unrelated save: {body}");
+        assert_eq!(body["hire_date"], "2020-03-01");
+        // The form sends `null` for an emptied field.
+        let (st, body) = lead.put(&path, &json!({"hire_date": null})).await;
+        assert_eq!(st, StatusCode::OK, "empty the hire date: {body}");
+        assert!(body["hire_date"].is_null(), "{body}");
+    }
+
+    // -- Created without a choice of categories, the assistant has them all --
+    {
+        let (st, categories) = admin.get("/api/v1/categories/all").await;
+        assert_eq!(st, StatusCode::OK);
+        for category in categories.as_array().expect("categories") {
+            let path = format!("/api/v1/categories/{}/users", id(category));
+            let (st, user_ids) = admin.get(&path).await;
+            assert_eq!(st, StatusCode::OK, "{path}");
+            assert!(
+                user_ids
+                    .as_array()
+                    .expect("user ids")
+                    .iter()
+                    .any(|value| value.as_i64() == Some(assistant_id)),
+                "the new assistant can book on {category}"
+            );
+        }
+    }
+
     // -- Lead cannot manage the employee (not an assistant) via /team-users --
     {
         let (st, _) = lead.get(&format!("/api/v1/team-users/{}", emp_id)).await;
