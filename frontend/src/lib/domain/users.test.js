@@ -10,6 +10,7 @@ import {
   timeTrackingUsers,
   userAvatarClass,
   userFullName,
+  userIdsGivenNewCategories,
   userInitials,
   userNameFromRows,
 } from "./users.js";
@@ -178,6 +179,17 @@ describe("users domain helpers", () => {
     sortUsersByRoleThenName(original);
     expect(original).toEqual(copy);
     expect(sortUsersByRoleThenName(null)).toEqual([]);
+  });
+
+  it("userIdsGivenNewCategories leaves out people without time tracking", () => {
+    expect(
+      userIdsGivenNewCategories([
+        { id: 1, active: true, tracks_time: true },
+        { id: 2, active: true, tracks_time: false },
+        { id: 3, active: false, tracks_time: true },
+      ]),
+    ).toEqual([1]);
+    expect(userIdsGivenNewCategories(null)).toEqual([]);
   });
 
   it("sameUserIds compares the people, not their order", () => {

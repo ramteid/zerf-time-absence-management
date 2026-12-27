@@ -8,6 +8,7 @@ const mockState = vi.hoisted(() => ({
   usersGate: Promise.resolve(),
   failUsersPutOnce: false,
   failUsersLoad: false,
+  extraUsers: [],
 }));
 
 function requestFor(path, method) {
@@ -43,6 +44,7 @@ vi.mock("../api.js", () => ({
       return [
         { id: 1, first_name: "Ada", last_name: "Lovelace" },
         { id: 2, first_name: "Grace", last_name: "Hopper" },
+        ...mockState.extraUsers,
       ];
     }
     if (path.endsWith("/users")) {
@@ -74,6 +76,7 @@ describe("AbsenceCategoryDialog", () => {
     mockState.usersGate = Promise.resolve();
     mockState.failUsersPutOnce = false;
     mockState.failUsersLoad = false;
+    mockState.extraUsers = [];
   });
 
   afterEach(() => {
@@ -565,5 +568,52 @@ describe("AbsenceCategoryDialog", () => {
         (r) => r.path === "/absence-categories" && r.options?.method === "POST",
       ),
     ).toHaveLength(1);
+  });
+
+  it("ticks for a new category only the people the server gives it to", async () => {
+    // The server leaves out people who track no time. A ticked box for one of
+    // them promised access that was never granted, because an untouched list is
+    // not sent.
+    mockState.extraUsers = [
+      { id: 3, first_name: "Alan", last_name: "Admin", tracks_time: false },
+    ];
+    component = mount(AbsenceCategoryDialog, {
+      target,
+      props: { template: {}, onClose: vi.fn() },
+    });
+    await settle();
+
+    expect(accessCheckbox(1).checked).toBe(true);
+    expect(accessCheckbox(3).checked).toBe(false);
+    accessCheckbox(3).click();
+    await settle();
+    target.querySelector("button.zf-btn.zf-btn-primary").click();
+    await settle();
+
+    const usersRequest = requestFor("/absence-categories/42/users", "PUT");
+    expect([...usersRequest.options.body.user_ids].sort()).toEqual([1, 2, 3]);
+  });
+
+  it("reports the created category when the dialog is cancelled after half a save", async () => {
+    // The category exists by then, so the list behind the dialog must show it.
+    mockState.failUsersPutOnce = true;
+    const onClose = vi.fn();
+    component = mount(AbsenceCategoryDialog, {
+      target,
+      props: { template: {}, onClose },
+    });
+    await settle();
+    accessCheckbox(2).click();
+    await settle();
+    target.querySelector("button.zf-btn.zf-btn-primary").click();
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+
+    [...target.querySelectorAll("button")]
+      .find((button) => button.textContent.trim() === "Cancel")
+      .click();
+    await settle();
+
+    expect(onClose).toHaveBeenCalledWith(true);
   });
 });

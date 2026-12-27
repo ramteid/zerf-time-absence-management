@@ -4,7 +4,11 @@
   import { t } from "../i18n.js";
   import Dialog from "../Dialog.svelte";
   import InfoTip from "../lib/ui/InfoTip.svelte";
-  import { sameUserIds, sortUsersByRoleThenName } from "../lib/domain/users.js";
+  import {
+    sameUserIds,
+    sortUsersByRoleThenName,
+    userIdsGivenNewCategories,
+  } from "../lib/domain/users.js";
 
   export let template;
   export let onClose;
@@ -15,7 +19,9 @@
   // turns "Vacation" into its translation.
   const canonicalName = template.name || "";
   let name = template.id ? $t(canonicalName) : canonicalName;
-  let nameChanged = false;
+  // The name as this dialog showed it first. While the field still reads that,
+  // the stored name is kept.
+  const shownName = name;
   let color = template.color || "#5b8def";
   let sort_order = template.sort_order ?? 0;
   let active = template.active ?? true;
@@ -65,6 +71,9 @@
   // fail with a confusing "already exists" error for a category that in
   // fact was already created by the first attempt.
   let createdId = null;
+  // Whether the server took any part of a save. Cancelling after a save that
+  // only partly worked must still refresh the list behind this dialog.
+  let partlySaved = false;
 
   onMount(async () => {
     try {
@@ -75,14 +84,15 @@
           : api("/absence-categories/" + template.id + "/users"),
       ]);
       allUsers = sortUsersByRoleThenName(loadedUsers);
-      // New categories default to visible for everyone, matching the
-      // backend's default when no explicit user list is saved yet. For an
-      // existing one only the people listed here count: nobody else has a box
-      // that could be ticked or cleared.
-      const listedUserIds = allUsers.map((user) => user.id);
+      // The boxes of a new category start as the server will set them. Ticking
+      // an admin who tracks no time as well would promise access that person
+      // does not get. For an existing category only the people listed here
+      // count: nobody else has a box that could be ticked or cleared.
       storedUserIds = isNew
-        ? listedUserIds
-        : listedUserIds.filter((userId) => loadedEnabled.includes(userId));
+        ? userIdsGivenNewCategories(allUsers)
+        : allUsers
+            .map((user) => user.id)
+            .filter((userId) => loadedEnabled.includes(userId));
       enabledUserIds = [...storedUserIds];
       accessLoaded = true;
     } catch {
@@ -127,7 +137,7 @@
     saving = true;
     try {
       const body = {
-        name: !isNew && !nameChanged ? canonicalName : name,
+        name: !isNew && name === shownName ? canonicalName : name,
         color,
         sort_order: Number(sort_order),
         cost_type,
@@ -162,10 +172,10 @@
           body,
         });
       }
+      partlySaved = true;
       // Only a changed list is sent. An untouched one could overwrite what
       // somebody else saved in the meantime, and one that never arrived would
-      // take the category away from everybody. A new category is available to
-      // everyone on the server, which is what storedUserIds starts from.
+      // take the category away from everybody.
       if (accessLoaded && !sameUserIds(enabledUserIds, storedUserIds)) {
         // Unknown until the server confirms, so a retry sends the list again
         // even when the boxes were put back in between.
@@ -188,17 +198,11 @@
 <Dialog
   bind:this={dialog}
   title={$t(isNew ? "Add Absence Category" : "Edit Absence Category")}
-  onClose={() => onClose(false)}
+  onClose={() => onClose(partlySaved)}
 >
   <div>
     <label class="zf-label" for="abscat-name">{$t("Name")}</label>
-    <input
-      id="abscat-name"
-      class="zf-input"
-      bind:value={name}
-      on:input={() => (nameChanged = true)}
-      required
-    />
+    <input id="abscat-name" class="zf-input" bind:value={name} required />
   </div>
   <div class="field-row">
     <div>

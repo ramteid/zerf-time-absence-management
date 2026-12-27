@@ -44,6 +44,15 @@ export function sameUserIds(firstIds, secondIds) {
   return first.size === second.size && [...first].every((id) => second.has(id));
 }
 
+// The people the server gives a new category to on its own: everybody who is
+// active and tracks time. Keep in step with `create` in
+// backend/src/repository/categories.rs and absence_categories.rs.
+export function userIdsGivenNewCategories(users) {
+  return (users || [])
+    .filter((user) => user.active !== false && tracksOwnTime(user))
+    .map((user) => user.id);
+}
+
 export function userFullName(user, fallback = "") {
   if (!user) return fallback;
   const name = [user.first_name, user.last_name].filter(Boolean).join(" ");
