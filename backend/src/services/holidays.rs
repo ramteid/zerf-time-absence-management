@@ -196,10 +196,12 @@ pub async fn fetch_available_regions(
     Ok(collect_region_codes(&combined))
 }
 
+/// Fetch the holidays of `year` and the year after it for a country and region
+/// that are about to be stored.
 pub async fn prepare_holiday_refresh(
-    pool: &crate::db::DatabasePool,
     country: &str,
     region: &str,
+    year: i32,
 ) -> AppResult<Vec<PreparedHoliday>> {
     let normalized_country = country.trim().to_uppercase();
     let normalized_region = region.trim().to_string();
@@ -223,7 +225,6 @@ pub async fn prepare_holiday_refresh(
         ));
     }
 
-    let year = crate::services::settings::app_current_year(pool).await;
     let current_year_holidays = fetch_nager_holidays(&normalized_country, year).await?;
     let next_year = year + 1;
     let next_year_holidays = fetch_nager_holidays(&normalized_country, next_year).await?;
@@ -249,8 +250,11 @@ pub async fn prepare_holiday_refresh(
     Ok(prepared)
 }
 
+/// Replace the imported holidays of `first_year` and later with `holidays`.
+/// Earlier years keep theirs; see `HolidayDb::replace_auto_tx`.
 pub async fn replace_auto_holidays_exec(
     tx: &mut crate::db::PgTransaction<'_>,
+    first_year: i32,
     holidays: &[PreparedHoliday],
 ) -> AppResult<()> {
     let prepared: Vec<crate::repository::PreparedHoliday> = holidays
@@ -262,27 +266,7 @@ pub async fn replace_auto_holidays_exec(
             year: h.year,
         })
         .collect();
-    crate::repository::HolidayDb::replace_auto_tx(tx, &prepared).await
-}
-
-/// Delete all auto-imported holidays and re-import for the given years.
-pub async fn refresh_holidays(
-    pool: &crate::db::DatabasePool,
-    country: &str,
-    region: &str,
-) -> AppResult<()> {
-    let prepared = prepare_holiday_refresh(pool, country, region).await?;
-    let repo_prepared: Vec<crate::repository::PreparedHoliday> = prepared
-        .iter()
-        .map(|h| crate::repository::PreparedHoliday {
-            holiday_date: h.holiday_date,
-            name: h.name.clone(),
-            local_name: h.local_name.clone(),
-            year: h.year,
-        })
-        .collect();
-    let db = crate::repository::HolidayDb::new(pool.clone());
-    db.replace_auto_holidays(&repo_prepared).await
+    crate::repository::HolidayDb::replace_auto_tx(tx, first_year, &prepared).await
 }
 
 /// Create a manually-added holiday (admin-only) and record it in the audit log.
@@ -374,12 +358,10 @@ pub async fn ensure_holidays(pool: &crate::db::DatabasePool, year: i32) -> AppRe
     let country = settings_db.get_raw("country").await?.unwrap_or_default();
     let region = settings_db.get_raw("region").await?.unwrap_or_default();
 
-    // Country not yet configured or cleared — remove stale auto holidays.
+    // Country not yet configured or cleared: imported holidays of this and
+    // later years would otherwise go on affecting the workday count.
     if country.is_empty() {
-        // When admin clears country, stale auto rows would otherwise continue to affect workday counting.
-        let mut tx = db.begin().await?;
-        crate::repository::HolidayDb::replace_auto_tx(&mut tx, &[]).await?;
-        tx.commit().await?;
+        db.replace_auto_holidays(year, &[]).await?;
         return Ok(());
     }
 

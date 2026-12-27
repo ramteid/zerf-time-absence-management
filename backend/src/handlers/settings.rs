@@ -4,11 +4,12 @@ use crate::audit;
 use crate::error::{AppError, AppResult};
 use crate::middleware::auth::User;
 use crate::services::settings::{
-    self, load_admin_settings, load_all_public_settings, load_setting, normalize_language,
-    normalize_time_format, normalize_timezone, save_setting_tx, setting_value_changed,
+    self, holiday_location_changed, load_admin_settings, load_all_public_settings, load_setting,
+    normalize_language, normalize_time_format, normalize_timezone, save_setting_tx,
     smtp_config_from_update, AdminSettingsData, PublicSettingsData, APPROVAL_REMINDERS_ENABLED_KEY,
     AUTO_BREAK_DEDUCTION_MINUTES_2_KEY, AUTO_BREAK_FORBID_LONG_STRETCH_KEY,
-    AUTO_BREAK_THRESHOLD_HOURS_2_KEY, SUBMISSION_REMINDERS_ENABLED_KEY, TIMEZONE_KEY,
+    AUTO_BREAK_THRESHOLD_HOURS_2_KEY, COUNTRY_KEY, REGION_KEY, SUBMISSION_REMINDERS_ENABLED_KEY,
+    TIMEZONE_KEY, TIME_FORMAT_KEY, UI_LANGUAGE_KEY,
 };
 use crate::AppState;
 use axum::extract::State;
@@ -45,13 +46,17 @@ macro_rules! save_if_some {
     };
 }
 
+/// Request body of `PUT /settings`. Several settings pages share it and each
+/// sends only its own fields: an omitted field keeps its stored value.
 #[derive(Deserialize)]
 pub struct UpdateSettings {
-    pub ui_language: String,
-    pub time_format: String,
+    pub ui_language: Option<String>,
+    pub time_format: Option<String>,
     pub timezone: Option<String>,
-    pub country: String,
-    pub region: String,
+    /// Country and region are judged together: a request naming only one of
+    /// them is checked against the stored value of the other.
+    pub country: Option<String>,
+    pub region: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub default_weekly_hours: Option<Option<f64>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -139,18 +144,32 @@ pub async fn update_admin_settings(
         return Err(AppError::Forbidden);
     }
 
-    let language = normalize_language(&body.ui_language)?;
-    let time_format = normalize_time_format(&body.time_format)?;
-    let timezone = if let Some(tz) = body.timezone.as_deref() {
-        normalize_timezone(tz)?
-    } else {
-        let stored = app_state.db.settings.get_raw(TIMEZONE_KEY).await?;
-        normalize_timezone(stored.as_deref().unwrap_or(settings::DEFAULT_TIMEZONE))?
+    let language = body
+        .ui_language
+        .as_deref()
+        .map(normalize_language)
+        .transpose()?;
+    let time_format = body
+        .time_format
+        .as_deref()
+        .map(normalize_time_format)
+        .transpose()?;
+    let timezone = body
+        .timezone
+        .as_deref()
+        .map(normalize_timezone)
+        .transpose()?;
+    let previous_country = app_state.db.settings.get_raw(COUNTRY_KEY).await?;
+    let previous_region = app_state.db.settings.get_raw(REGION_KEY).await?;
+    let location_submitted = body.country.is_some() || body.region.is_some();
+    let country = match body.country {
+        Some(ref country) => country.trim().to_uppercase(),
+        None => previous_country.clone().unwrap_or_default(),
     };
-    let country = body.country.trim().to_uppercase();
-    let region = body.region.trim().to_string();
-    let previous_country = app_state.db.settings.get_raw("country").await?;
-    let previous_region = app_state.db.settings.get_raw("region").await?;
+    let region = match body.region {
+        Some(ref region) => region.trim().to_string(),
+        None => previous_region.clone().unwrap_or_default(),
+    };
 
     if !country.is_empty() && country.len() != 2 {
         return Err(AppError::BadRequest(
@@ -262,25 +281,34 @@ pub async fn update_admin_settings(
     }
 
     // Refresh holidays when the country/region changes.
-    let prepared_holidays = if setting_value_changed(previous_country.as_deref(), &country)
-        || setting_value_changed(previous_region.as_deref(), &region)
-    {
+    let holiday_year = settings::app_current_year(&app_state.pool).await;
+    let prepared_holidays = if location_submitted
+        && holiday_location_changed(
+            previous_country.as_deref(),
+            previous_region.as_deref(),
+            &country,
+            &region,
+        ) {
         Some(
-            crate::services::holidays::prepare_holiday_refresh(&app_state.pool, &country, &region)
+            crate::services::holidays::prepare_holiday_refresh(&country, &region, holiday_year)
                 .await?,
         )
     } else {
         None
     };
 
+    let settings_before = load_admin_settings(&app_state.pool).await?;
+
     // Save settings atomically – only touch optional fields when they are explicitly provided (boyscout: partial update must not wipe).
     let mut transaction = app_state.db.settings.begin().await?;
 
-    save_setting_tx(&mut transaction, "ui_language", &language).await?;
-    save_setting_tx(&mut transaction, "time_format", time_format).await?;
-    save_setting_tx(&mut transaction, "timezone", &timezone).await?;
-    save_setting_tx(&mut transaction, "country", &country).await?;
-    save_setting_tx(&mut transaction, "region", &region).await?;
+    save_if_some!(transaction, UI_LANGUAGE_KEY, language);
+    save_if_some!(transaction, TIME_FORMAT_KEY, time_format);
+    save_if_some!(transaction, TIMEZONE_KEY, timezone);
+    if location_submitted {
+        save_setting_tx(&mut transaction, COUNTRY_KEY, &country).await?;
+        save_setting_tx(&mut transaction, REGION_KEY, &region).await?;
+    }
 
     // Present-but-null clears the setting; absent leaves it untouched.
     if let Some(inner) = body.default_weekly_hours {
@@ -377,7 +405,12 @@ pub async fn update_admin_settings(
     }
 
     if let Some(ref holidays) = prepared_holidays {
-        crate::services::holidays::replace_auto_holidays_exec(&mut transaction, holidays).await?;
+        crate::services::holidays::replace_auto_holidays_exec(
+            &mut transaction,
+            holiday_year,
+            holidays,
+        )
+        .await?;
     }
 
     save_if_some!(
@@ -395,24 +428,19 @@ pub async fn update_admin_settings(
 
     transaction.commit().await?;
 
+    let settings_after = load_admin_settings(&app_state.pool).await?;
     audit::log(
         &app_state.pool,
         user.id,
         "updated",
         "settings",
         0,
-        None,
-        Some(serde_json::json!({
-            "ui_language": language,
-            "time_format": time_format,
-            "timezone": timezone,
-            "country": country,
-            "region": region,
-        })),
+        Some(settings_before.general_snapshot()),
+        Some(settings_after.general_snapshot()),
     )
     .await;
 
-    Ok(Json(load_admin_settings(&app_state.pool).await?))
+    Ok(Json(settings_after))
 }
 
 pub async fn update_smtp_settings(
@@ -613,24 +641,29 @@ pub async fn update_upload_settings(
         }
     }
     if let Some(days) = body.backup_interval_days {
-        if days == 0 {
+        if !(1..=settings::MAX_BACKUP_INTERVAL_DAYS).contains(&days) {
             return Err(AppError::BadRequest(
-                "backup_interval_days must be at least 1.".into(),
+                "backup_interval_days must be between 1 and 365.".into(),
             ));
         }
     }
 
-    // Cross-field: backup upload enabled requires URL.
+    // Cross-field: backup upload enabled requires URL. Backups and timesheets
+    // are saved from two pages, so each side is judged only when the request
+    // is about it. Otherwise a problem on one page would block the other.
+    let touches_backup_upload =
+        body.backup_upload_enabled.is_some() || body.backup_upload_url.is_some();
     let effective_backup_upload_enabled = match body.backup_upload_enabled {
         Some(v) => v,
         None => {
-            load_setting(
-                &app_state.pool,
-                settings::BACKUP_UPLOAD_ENABLED_KEY,
-                "false",
-            )
-            .await?
-                == "true"
+            touches_backup_upload
+                && load_setting(
+                    &app_state.pool,
+                    settings::BACKUP_UPLOAD_ENABLED_KEY,
+                    "false",
+                )
+                .await?
+                    == "true"
         }
     };
     if effective_backup_upload_enabled {
@@ -646,16 +679,19 @@ pub async fn update_upload_settings(
         crate::services::nextcloud::parse_share_url(&effective_backup_upload_url)?;
     }
     // Same validation for report upload (previously missing – admin could enable without URL).
+    let touches_report_upload =
+        body.report_upload_enabled.is_some() || body.report_upload_url.is_some();
     let effective_report_upload_enabled = match body.report_upload_enabled {
         Some(v) => v,
         None => {
-            load_setting(
-                &app_state.pool,
-                settings::REPORT_UPLOAD_ENABLED_KEY,
-                "false",
-            )
-            .await?
-                == "true"
+            touches_report_upload
+                && load_setting(
+                    &app_state.pool,
+                    settings::REPORT_UPLOAD_ENABLED_KEY,
+                    "false",
+                )
+                .await?
+                    == "true"
         }
     };
     if effective_report_upload_enabled {

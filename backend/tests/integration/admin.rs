@@ -580,6 +580,143 @@ async fn upload_settings_save_and_keep_omitted_fields() {
     app.cleanup().await;
 }
 
+/// A settings page saves only its own fields, so whatever a request leaves out
+/// keeps its stored value. The Users page used to resend language and country
+/// with every tick of its one checkbox, taken from a page that might have been
+/// open for hours, and so undid what somebody had changed on the General page.
+#[tokio::test]
+async fn a_partial_settings_update_keeps_everything_it_does_not_mention() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+
+    let (st, body) = admin
+        .put(
+            "/api/v1/settings",
+            &json!({
+                "ui_language": "de",
+                "time_format": "12h",
+                "country": "DE",
+                "region": "DE-BW",
+                "organization_name": "Partial Org",
+                "submission_deadline_day": 7,
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "full save: {body}");
+
+    // The country is untouched, so its holidays must not be fetched again
+    // either: that would delete and re-create them. A holiday that is marked
+    // as imported but exists in no country proves whether that happened.
+    let holidays = zerf::repository::HolidayDb::new(app.state.pool.clone());
+    let year = year();
+    holidays
+        .insert_auto_holidays(&[zerf::repository::PreparedHoliday {
+            holiday_date: zerf::time_calc::ymd(year, 7, 17).unwrap(),
+            name: "Imported Marker".to_string(),
+            local_name: "Imported Marker".to_string(),
+            year,
+        }])
+        .await
+        .expect("insert marker holiday");
+    let auto_holidays_before = holidays
+        .count_auto_for_year(year)
+        .await
+        .expect("count holidays before");
+
+    let (st, body) = admin
+        .put(
+            "/api/v1/settings",
+            &json!({"allow_team_lead_manage_assistants": true}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "one field only: {body}");
+
+    let (st, stored) = admin.get("/api/v1/settings").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(stored["allow_team_lead_manage_assistants"], true);
+    assert_eq!(stored["ui_language"], "de", "{stored}");
+    assert_eq!(stored["time_format"], "12h", "{stored}");
+    assert_eq!(stored["country"], "DE", "{stored}");
+    assert_eq!(stored["region"], "DE-BW", "{stored}");
+    assert_eq!(stored["organization_name"], "Partial Org", "{stored}");
+    assert_eq!(stored["submission_deadline_day"], 7, "{stored}");
+    assert_eq!(
+        holidays
+            .count_auto_for_year(year)
+            .await
+            .expect("count holidays after"),
+        auto_holidays_before,
+        "the holidays are not imported again"
+    );
+    assert!(
+        holidays
+            .list_for_year(year)
+            .await
+            .expect("list holidays")
+            .iter()
+            .any(|holiday| holiday.name == "Imported Marker"),
+        "the imported holidays are left as they were"
+    );
+
+    app.cleanup().await;
+}
+
+/// The Backups page and the Timesheets page share one endpoint. A problem with
+/// the fields of one page must not keep the other page from saving.
+#[tokio::test]
+async fn upload_settings_judge_only_the_page_that_is_saved() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let settings = zerf::repository::SettingsDb::new(app.state.pool.clone());
+
+    // Longer than a year between two backups is refused.
+    let (st, body) = admin
+        .put(
+            "/api/v1/settings/uploads",
+            &json!({"backup_interval_days": 366}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "366 days: {body}");
+    let (st, body) = admin
+        .put(
+            "/api/v1/settings/uploads",
+            &json!({"backup_interval_days": 365}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "365 days: {body}");
+
+    // The timesheet upload is on, but its address has gone missing.
+    settings
+        .save_setting("report_upload_enabled", "true")
+        .await
+        .expect("enable the timesheet upload");
+    settings
+        .save_setting("report_upload_url", "")
+        .await
+        .expect("drop its address");
+    let (st, body) = admin
+        .put(
+            "/api/v1/settings/uploads",
+            &json!({"backup_interval_days": 2}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "the Backups page still saves: {body}");
+    assert_eq!(body["backup_interval_days"], 2);
+    let (st, _) = admin
+        .put(
+            "/api/v1/settings/uploads",
+            &json!({"report_upload_enabled": true, "report_upload_day_of_month": 6}),
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "the Timesheets page is told about its own missing address"
+    );
+
+    app.cleanup().await;
+}
+
 /// `POST /settings/uploads/backup/run-now` cannot trigger a real backup in
 /// this test (the backup container is a separate, network-isolated process
 /// that polls for the request -- see AGENTS.md's "Backup and upload

@@ -275,13 +275,19 @@ impl HolidayDb {
         Ok(())
     }
 
-    /// Delete all auto-imported holidays and bulk-insert new ones (within a tx).
-    /// Deletes all auto rows to avoid stale data when country changes (old auto for year+2 etc. would otherwise remain).
+    /// Replace the auto-imported holidays from `first_year` on (within a tx).
+    ///
+    /// Later years are cleared completely, so none of the old country's days
+    /// remain in a year the new list does not cover. Earlier years are left
+    /// alone: the import never fetches them again, and without their holidays
+    /// every past report, flextime balance and leave count would change.
     pub async fn replace_auto_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        first_year: i32,
         holidays: &[PreparedHoliday],
     ) -> AppResult<()> {
-        sqlx::query("DELETE FROM holidays WHERE is_auto = TRUE")
+        sqlx::query("DELETE FROM holidays WHERE is_auto = TRUE AND year >= $1")
+            .bind(first_year)
             .execute(&mut **tx)
             .await?;
         for h in holidays {
@@ -305,10 +311,15 @@ impl HolidayDb {
         Ok(self.pool.begin().await?)
     }
 
-    /// Delete all auto-imported holidays and re-insert from prepared list.
-    pub async fn replace_auto_holidays(&self, holidays: &[PreparedHoliday]) -> AppResult<()> {
+    /// Replace the auto-imported holidays from `first_year` on; see
+    /// [`Self::replace_auto_tx`].
+    pub async fn replace_auto_holidays(
+        &self,
+        first_year: i32,
+        holidays: &[PreparedHoliday],
+    ) -> AppResult<()> {
         let mut tx = self.begin().await?;
-        Self::replace_auto_tx(&mut tx, holidays).await?;
+        Self::replace_auto_tx(&mut tx, first_year, holidays).await?;
         tx.commit().await?;
         Ok(())
     }

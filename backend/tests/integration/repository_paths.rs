@@ -1095,6 +1095,16 @@ async fn holidays_repository_workflow() {
         }])
         .await
         .expect("insert auto holidays");
+    // The year before, which a later change of country must leave alone.
+    holidays
+        .insert_auto_holidays(&[zerf::repository::PreparedHoliday {
+            holiday_date: ymd(auto_year - 1, 1, 2).unwrap(),
+            name: "Repo Auto Earlier".to_string(),
+            local_name: "Repo Auto Earlier".to_string(),
+            year: auto_year - 1,
+        }])
+        .await
+        .expect("insert an earlier auto holiday");
     assert_eq!(
         holidays
             .count_auto_for_year(auto_year)
@@ -1104,12 +1114,15 @@ async fn holidays_repository_workflow() {
     );
 
     holidays
-        .replace_auto_holidays(&[zerf::repository::PreparedHoliday {
-            holiday_date: ymd(auto_year, 5, 1).unwrap(),
-            name: "Repo Auto Replacement".to_string(),
-            local_name: "Repo Auto Replacement".to_string(),
-            year: auto_year,
-        }])
+        .replace_auto_holidays(
+            auto_year,
+            &[zerf::repository::PreparedHoliday {
+                holiday_date: ymd(auto_year, 5, 1).unwrap(),
+                name: "Repo Auto Replacement".to_string(),
+                local_name: "Repo Auto Replacement".to_string(),
+                year: auto_year,
+            }],
+        )
         .await
         .expect("replace auto holidays");
     let replaced = holidays
@@ -1118,6 +1131,14 @@ async fn holidays_repository_workflow() {
         .expect("list replaced auto holidays");
     assert_eq!(replaced.iter().filter(|row| row.is_auto).count(), 1);
     assert_eq!(replaced[0].name, "Repo Auto Replacement");
+    assert_eq!(
+        holidays
+            .count_auto_for_year(auto_year - 1)
+            .await
+            .expect("count the earlier year"),
+        1,
+        "the years before the first replaced one keep their holidays"
+    );
 
     app.cleanup().await;
 }

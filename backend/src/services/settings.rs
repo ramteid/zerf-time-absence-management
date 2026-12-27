@@ -31,7 +31,7 @@ pub const AUTO_BREAK_FORBID_LONG_STRETCH_KEY: &str = "auto_break_forbid_long_str
 pub const AUTO_BREAK_MIN_REST_MINUTES_KEY: &str = "auto_break_min_rest_minutes";
 
 /// When TRUE, non-admin team leads may create and manage "assistant" (Aushilfe)
-/// users that are assigned to them as approver. On by default; only an admin
+/// users that are assigned to them as approver. Off by default; only an admin
 /// can change this (the setting lives in the admin-only settings endpoint).
 pub const ALLOW_TEAM_LEAD_MANAGE_ASSISTANTS_KEY: &str = "allow_team_lead_manage_assistants";
 
@@ -111,6 +111,9 @@ pub const BACKUP_UPLOAD_PASSWORD_KEY: &str = "backup_upload_password";
 
 // Backup scheduling — migrated from env vars into app_settings.
 pub const BACKUP_INTERVAL_DAYS_KEY: &str = "backup_interval_days";
+/// Longest interval an admin may choose. A larger number is a typing mistake
+/// and would leave the data without a backup for years.
+pub const MAX_BACKUP_INTERVAL_DAYS: u32 = 365;
 /// UTC timestamp written by backup.sh after every **scheduled** backup only.
 /// Persists across container restarts so the interval is measured from the
 /// last actual backup, not from when the container started. A manual backup
@@ -526,7 +529,7 @@ pub struct AdminSettingsData {
     /// option above. Admin-only for the same reason.
     pub auto_break_min_rest_minutes: i64,
     /// When TRUE, non-admin team leads may create/manage "assistant" users
-    /// assigned to them (see `/team-users*`). On by default.
+    /// assigned to them (see `/team-users*`). Off by default.
     pub allow_team_lead_manage_assistants: bool,
     /// Consecutive calendar days of illness after which a medical certificate
     /// (AU) is considered required — see `services::medical_certificate`.
@@ -549,6 +552,34 @@ pub struct AdminSettingsData {
     /// the button can name it. See
     /// `services::payroll_report::manual_send_target`.
     pub payroll_report_send_now_period: String,
+}
+
+impl AdminSettingsData {
+    /// What `PUT /settings` can change, for the audit log. The upload and mail
+    /// settings are left out: they have audit entries of their own, and a share
+    /// link would put its secret token into the log.
+    pub fn general_snapshot(&self) -> serde_json::Value {
+        let base = &self.base;
+        serde_json::json!({
+            "ui_language": base.ui_language,
+            "time_format": base.time_format,
+            "timezone": base.timezone,
+            "country": base.country,
+            "region": base.region,
+            "organization_name": base.organization_name,
+            "default_weekly_hours": base.default_weekly_hours,
+            "submission_deadline_day": base.submission_deadline_day,
+            "medical_certificate_threshold_days": self.medical_certificate_threshold_days,
+            "auto_break_enabled": base.auto_break_enabled,
+            "auto_break_threshold_hours": base.auto_break_threshold_hours,
+            "auto_break_deduction_minutes": base.auto_break_deduction_minutes,
+            "auto_break_threshold_hours_2": base.auto_break_threshold_hours_2,
+            "auto_break_deduction_minutes_2": base.auto_break_deduction_minutes_2,
+            "auto_break_forbid_long_stretch": self.auto_break_forbid_long_stretch,
+            "auto_break_min_rest_minutes": self.auto_break_min_rest_minutes,
+            "allow_team_lead_manage_assistants": self.allow_team_lead_manage_assistants,
+        })
+    }
 }
 
 #[cfg(test)]
