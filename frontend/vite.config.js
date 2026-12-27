@@ -3,10 +3,26 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 
 const frontendDebugBuild = process.env.ZERF_FRONTEND_DEBUG_BUILD === "true";
 
+// Since Svelte 5.62 the compiler reports the whole pre-runes syntax as
+// deprecated: `$:` statements, `export let`, `on:` and `class:` directives,
+// slots and more. Every component of this app is written in that syntax, so
+// these notices announce a migration that is still to come. They do not point
+// at a mistake, and a component cannot shed them one at a time. All of their
+// codes end in `_deprecated`, which is what this check goes by.
+function isSyntaxDeprecationNotice(warning) {
+  return (
+    typeof warning.code === "string" && warning.code.endsWith("_deprecated")
+  );
+}
+
 export default defineConfig({
   plugins: [
     svelte({
+      // Every compiler warning fails the build and the tests, so none can
+      // pile up unnoticed. Only the deprecation notices described above are
+      // let through, until the app moves to runes mode as a whole.
       onwarn(warning) {
+        if (isSyntaxDeprecationNotice(warning)) return;
         throw new Error(`Svelte warning [${warning.code}]: ${warning.message}`);
       },
     }),

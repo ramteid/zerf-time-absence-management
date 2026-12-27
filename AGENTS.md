@@ -1030,6 +1030,20 @@ npm run lint
 - `// eslint-disable-next-line no-useless-assignment` on reactive tracker variables — ESLint cannot see cross-reactive-statement usage (e.g. `$: lastX = x;` paired with `$: if (x !== lastX) { ... }`)
 - `// eslint-disable-next-line svelte/infinite-reactive-loop` — false positives when assignments occur inside `.then()` callbacks within `$:` blocks
 
+### Svelte compiler warnings
+
+`vite.config.js` turns every Svelte compiler warning into a failed build and a
+failed test run, so none can pile up unnoticed. The one exception is a notice
+whose code ends in `_deprecated`. Since Svelte 5.62 the compiler reports the
+whole pre-runes syntax as deprecated (`$:`, `export let`, `on:`, `class:`,
+slots, `<svelte:fragment>` and more), and every component here is written in
+it. These notices announce a migration that is still to come, not a mistake,
+so they are dropped.
+
+Until the app moves to runes mode as a whole, write components in the existing
+syntax. A component that uses `on:` directives and event attributes
+(`onclick`) on its elements side by side does not compile.
+
 ### Key source files
 
 | File | Purpose |
