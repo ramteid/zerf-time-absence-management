@@ -53,6 +53,8 @@
   // Monotonically increasing counter: any response whose sequence number is older than the
   // latest counter value is discarded, preventing stale async results from overwriting fresh data.
   let loadRequestCounter = 0;
+  // The week (its Monday, ISO date) the data on the page belongs to.
+  let loadedWeek = null;
   // Both are filled by the reactive block below before the first render.
   let weekdays;
   let weekendDays;
@@ -106,8 +108,14 @@
       absences = filterWeekAbsences(absenceRowsByYear, from, to);
       holidays = holidayRowsByYear.flat();
       dayTargets = weekTargets;
-    } catch {
+      loadedWeek = from;
+    } catch (error) {
       if (requestId !== loadRequestCounter) return;
+      // Say so: an empty week without a word looks as if the bookings were gone.
+      toast($t(error?.message || "Error"), "error");
+      // A failed reload of the week on screen leaves it as it was.
+      if (loadedWeek === from) return;
+      loadedWeek = null;
       entries = [];
       myReopens = [];
       absences = [];

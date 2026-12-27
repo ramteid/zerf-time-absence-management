@@ -285,7 +285,7 @@ pub(crate) async fn validate_entry(
     .await?;
     if let Some(kind) = absence_on_day {
         return Err(AppError::bad_request(format!(
-            "Cannot log time on a day with an approved absence ({kind}). \
+            "Cannot log time on a day with an absence ({kind}). \
              Please cancel or adjust the absence first."
         )));
     }

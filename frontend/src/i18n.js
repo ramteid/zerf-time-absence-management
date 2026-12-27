@@ -1216,8 +1216,8 @@ const TRANSLATIONS = {
       "Das Deaktivieren der Zeiterfassung blendet die Zeiteinträge und Abwesenheiten dieses Benutzers überall in der App aus, statt sie zu löschen. Eingereichte Einträge werden auf Entwurf zurückgesetzt, offene Abwesenheits- oder Wiedereröffnungsanfragen werden abgelehnt.",
     'Type "{phrase}" to confirm': 'Geben Sie "{phrase}" zur Bestätigung ein',
     "I understand": "Ich verstehe",
-    "Cannot log time on a day with an approved absence ({kind}). Please cancel or adjust the absence first.":
-      "An einem Tag mit genehmigter Abwesenheit ({kind}) kann keine Zeit erfasst werden. Bitte stornieren oder ändern Sie zuerst die Abwesenheit.",
+    "Cannot log time on a day with an absence ({kind}). Please cancel or adjust the absence first.":
+      "An einem Tag mit einer Abwesenheit ({kind}) kann keine Zeit erfasst werden. Bitte stornieren oder ändern Sie zuerst die Abwesenheit.",
     "Invalid time: {time}": "Ungültige Uhrzeit: {time}",
     "Invalid kind": "Ungültiger Typ.",
     "month=YYYY-MM required": "Monat im Format JJJJ-MM erforderlich.",
@@ -1946,8 +1946,8 @@ const ERROR_PATTERNS = Object.freeze([
   },
   {
     pattern:
-      /^Cannot log time on a day with an approved absence \((?<kind>[^)]+)\)\. Please cancel or adjust the absence first\.$/,
-    key: "Cannot log time on a day with an approved absence ({kind}). Please cancel or adjust the absence first.",
+      /^Cannot log time on a day with an absence \((?<kind>[^)]+)\)\. Please cancel or adjust the absence first\.$/,
+    key: "Cannot log time on a day with an absence ({kind}). Please cancel or adjust the absence first.",
     params(match) {
       return { kind: absenceKindLabel(match.groups.kind) };
     },

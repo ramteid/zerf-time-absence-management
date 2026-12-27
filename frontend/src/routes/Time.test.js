@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, unmount } from "svelte";
+import { get } from "svelte/store";
 import Time from "./Time.svelte";
-import { currentUser, path, settings, absenceCategories } from "../stores.js";
+import {
+  currentUser,
+  path,
+  settings,
+  absenceCategories,
+  toasts,
+} from "../stores.js";
 import { setLanguage, setAbsenceCategoryCache } from "../i18n.js";
 
 const mockState = vi.hoisted(() => ({
@@ -416,6 +423,47 @@ describe("Time", () => {
     await settle();
 
     expect(target.textContent).toContain("of 40.00h target");
+  });
+
+  it("names the category of an entry that can no longer be booked on", async () => {
+    const monday = pastMonday();
+    path.set(`/time?week=${monday}`);
+    mockState.categories = [
+      { id: 1, name: "Core Duties", counts_as_work: true },
+    ];
+    mockState.entries = [
+      {
+        id: 105,
+        user_id: 1,
+        entry_date: monday,
+        start_time: "08:00",
+        end_time: "12:00",
+        category_id: 999,
+        category_name: "Old project",
+        category_color: "#334455",
+        counts_as_work: true,
+        status: "draft",
+      },
+    ];
+
+    component = mount(Time, { target });
+    await settle();
+
+    expect(target.textContent).toContain("Old project");
+  });
+
+  it("says so when a week cannot be loaded", async () => {
+    // An empty week without a word looks as if the bookings were gone.
+    toasts.set([]);
+    path.set(`/time?week=${pastMonday()}`);
+    mockState.entries = Promise.reject(new Error("Service unavailable."));
+
+    component = mount(Time, { target });
+    await settle();
+
+    expect(get(toasts).map((shown) => shown.message)).toEqual([
+      "Service unavailable.",
+    ]);
   });
 
   it("uses entry counts_as_work when category lookup is unavailable", async () => {

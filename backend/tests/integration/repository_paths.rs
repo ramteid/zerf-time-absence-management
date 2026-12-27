@@ -1926,7 +1926,7 @@ async fn time_entries_repository_validation_guards() {
         .err()
         .unwrap()
         .to_string()
-        .contains("approved absence"));
+        .contains("day with an absence"));
 
     assert_eq!(
         time_entries
