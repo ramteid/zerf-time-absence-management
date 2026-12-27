@@ -339,6 +339,67 @@ fn is_potential_workday(date: Date, workdays_per_week: i16) -> bool {
 // because each day now answers for itself.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Target minutes, kept to a hundredth of a minute.
+///
+/// A working day carries `weekly_hours / <days worked>`, which is often not a
+/// whole number of minutes: 11.7 hours over five days are 140.4 minutes a day.
+/// Rounding every day dropped two minutes from each such week, and a flextime
+/// balance adds up hundreds of days. Targets are therefore summed unrounded,
+/// and only a finished figure becomes whole minutes ([`Self::rounded`]).
+///
+/// Hundredths are exact here, not merely finer. Contract hours are entered with
+/// at most two decimals, so a week is a multiple of 60 hundredths of a minute,
+/// and 60 divides evenly by every number of working days from one to six.
+/// Integers also add up without the drift of floating-point sums.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExactMinutes {
+    hundredths: i64,
+}
+
+impl ExactMinutes {
+    pub const ZERO: Self = Self { hundredths: 0 };
+
+    pub fn from_minutes(minutes: i64) -> Self {
+        Self {
+            hundredths: minutes * 100,
+        }
+    }
+
+    /// The nearest whole minute, halves rounded up.
+    ///
+    /// Up, and not away from zero, so that adding whole minutes before or after
+    /// rounding gives the same result for negative figures too. The flextime
+    /// ledger relies on it: a day without a target must move the rounded
+    /// balance by exactly its hours.
+    pub fn rounded(self) -> i64 {
+        (self.hundredths + 50).div_euclid(100)
+    }
+}
+
+impl std::ops::Add for ExactMinutes {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            hundredths: self.hundredths + other.hundredths,
+        }
+    }
+}
+
+impl std::ops::Sub for ExactMinutes {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self {
+            hundredths: self.hundredths - other.hundredths,
+        }
+    }
+}
+
+impl std::ops::AddAssign for ExactMinutes {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
 /// Which weekdays a contract places work on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkSchedule {
@@ -462,12 +523,17 @@ impl WorkSchedule {
     /// The weekly hours divided by the days actually worked, which is what a
     /// working day *is* once the days are known. Dividing by the potential pool
     /// instead is what made a leave day worth less than the day it replaced.
-    pub fn day_minutes(&self, weekly_hours: f64) -> i64 {
+    ///
+    /// Not rounded to whole minutes: all working days of a week together have
+    /// to come to exactly the weekly hours (see [`ExactMinutes`]).
+    pub fn day_minutes(&self, weekly_hours: f64) -> ExactMinutes {
         let days = self.days_per_week();
         if days == 0 || !weekly_hours.is_finite() || weekly_hours <= 0.0 {
-            return 0;
+            return ExactMinutes::ZERO;
         }
-        (weekly_hours / f64::from(days) * 60.0).round() as i64
+        ExactMinutes {
+            hundredths: (weekly_hours * 6000.0 / f64::from(days)).round() as i64,
+        }
     }
 }
 
@@ -755,21 +821,24 @@ pub fn scheduled_days_per_range(
 ///
 /// A day before the contract began asks nothing either, the same way every
 /// view in the app hides content stored before a start date.
+///
+/// The answer is exact. Callers add the days up as they are and round only the
+/// figure they show.
 pub fn scheduled_day_minutes(
     history: &WorkScheduleHistory,
     date: Date,
     contract_start: Date,
     excused: bool,
     weekly_hours: f64,
-) -> i64 {
+) -> ExactMinutes {
     if date < contract_start || excused {
-        return 0;
+        return ExactMinutes::ZERO;
     }
     let schedule = history.on(date);
     if schedule.covers(date) {
         schedule.day_minutes(weekly_hours)
     } else {
-        0
+        ExactMinutes::ZERO
     }
 }
 
@@ -1795,6 +1864,17 @@ mod tests {
     fn span(monday: Date, offsets: &[i64]) -> HashSet<Date> {
         offsets.iter().map(|o| monday + Days::new(*o)).collect()
     }
+    /// Lets the worked examples below state whole minutes. Equal only when
+    /// nothing is left over, so a fraction of a minute still fails them.
+    impl PartialEq<i64> for ExactMinutes {
+        fn eq(&self, whole_minutes: &i64) -> bool {
+            *self == ExactMinutes::from_minutes(*whole_minutes)
+        }
+    }
+    /// `count` days that ask for `day` each.
+    fn days_of(count: usize, day: ExactMinutes) -> ExactMinutes {
+        (0..count).fold(ExactMinutes::ZERO, |sum, _| sum + day)
+    }
     /// Minutes a span asks for: the per-day rule summed. Every report loop
     /// does exactly this with its own extra reasons to excuse a day, so this
     /// is how the worked examples below exercise the shipped rule.
@@ -1806,8 +1886,8 @@ mod tests {
         holidays: &HashSet<Date>,
         absence_days: &HashSet<Date>,
         weekly_hours: f64,
-    ) -> i64 {
-        let mut total = 0i64;
+    ) -> ExactMinutes {
+        let mut total = ExactMinutes::ZERO;
         let mut date = from;
         while date <= to {
             let excused = holidays.contains(&date) || absence_days.contains(&date);
@@ -1825,7 +1905,7 @@ mod tests {
         holidays: &HashSet<Date>,
         absence_days: &HashSet<Date>,
         weekly_hours: f64,
-    ) -> i64 {
+    ) -> ExactMinutes {
         span_target_min(
             history,
             week_monday,
@@ -1843,7 +1923,7 @@ mod tests {
         holiday_offsets: &[i64],
         absence_offsets: &[i64],
         weekly_hours: f64,
-    ) -> i64 {
+    ) -> ExactMinutes {
         week_target_min(
             &always(*schedule),
             monday,
@@ -1992,7 +2072,7 @@ mod tests {
         );
         let no_holidays = HashSet::new();
         let no_absence = HashSet::new();
-        let year: i64 = (1..=12u32)
+        let year = (1..=12u32)
             .map(|month| {
                 let first = ymd(2026, month, 1).unwrap();
                 let last = ymd(2026, month, last_day_of_month(2026, month)).unwrap();
@@ -2006,7 +2086,7 @@ mod tests {
                     23.4,
                 )
             })
-            .sum();
+            .fold(ExactMinutes::ZERO, |sum, month| sum + month);
         let whole = span_target_min(
             &history,
             day(2026, 1, 1),
@@ -2046,7 +2126,59 @@ mod tests {
         assert_eq!(sabine().day_minutes(23.4), 351);
         assert_eq!(orell().day_minutes(31.2), 468);
         assert_eq!(full_time().day_minutes(40.0), 480);
-        assert_eq!(full_time().day_minutes(11.7), 140);
+        // 702 minutes over five days leave a fraction, and it is kept.
+        assert_eq!(
+            full_time().day_minutes(11.7),
+            ExactMinutes { hundredths: 14040 }
+        );
+    }
+
+    /// The property the exact target exists for: whatever the hours and however
+    /// many days they are spread over, a full week asks for the contract's own
+    /// weekly minutes. Rounding each day missed them by up to two and a half
+    /// minutes a week.
+    #[test]
+    fn a_full_week_asks_for_exactly_the_weekly_hours() {
+        let schedules = [
+            WorkSchedule::fixed(&[MON]).unwrap(),
+            WorkSchedule::fixed(&[TUE, THU]).unwrap(),
+            WorkSchedule::fixed(&[MON, TUE, WED]).unwrap(),
+            sabine(),
+            full_time(),
+        ];
+        // Every weekly hour figure the user form can hold: two decimals.
+        for hundredths_of_an_hour in 1..=6000i64 {
+            let weekly_hours = hundredths_of_an_hour as f64 / 100.0;
+            for schedule in schedules {
+                assert_eq!(
+                    target(&schedule, day(2026, 5, 4), &[], &[], weekly_hours),
+                    // A hundredth of an hour is 60 hundredths of a minute.
+                    ExactMinutes {
+                        hundredths: hundredths_of_an_hour * 60
+                    },
+                    "{weekly_hours}h over {} days",
+                    schedule.days_per_week()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_figure_is_rounded_once_and_whole_minutes_never_shift_it() {
+        let exact = |hundredths| ExactMinutes { hundredths };
+        assert_eq!(exact(14040).rounded(), 140);
+        assert_eq!(exact(14050).rounded(), 141);
+        assert_eq!(exact(-40).rounded(), 0);
+        assert_eq!(exact(-60).rounded(), -1);
+        // Rounding away from zero would break this on either side of it.
+        for hundredths in -250..=250 {
+            for minutes in -3..=3 {
+                assert_eq!(
+                    (exact(hundredths) + ExactMinutes::from_minutes(minutes)).rounded(),
+                    exact(hundredths).rounded() + minutes,
+                );
+            }
+        }
     }
 
     #[test]
@@ -2073,19 +2205,18 @@ mod tests {
         assert!(!five.covers(monday + Days::new(5)));
     }
 
-    // ── A full-time contract must not move ───────────────────────────────────
+    // ── A five-day contract ──────────────────────────────────────────────────
 
     #[test]
-    fn a_five_day_schedule_reads_exactly_as_the_app_does_today() {
+    fn every_day_off_takes_a_fifth_of_a_five_day_week() {
         let monday = day(2026, 5, 4);
         for weekly_hours in [40.0f64, 36.66, 33.54, 33.15, 11.7, 37.5] {
-            let today_per_day = (weekly_hours / 5.0 * 60.0).round() as i64;
-            assert_eq!(full_time().day_minutes(weekly_hours), today_per_day);
-            for taken in 0..=5i64 {
-                let offsets: Vec<i64> = (0..taken).collect();
+            let per_day = full_time().day_minutes(weekly_hours);
+            for taken in 0..=5usize {
+                let offsets: Vec<i64> = (0..taken as i64).collect();
                 assert_eq!(
                     target(&full_time(), monday, &[], &offsets, weekly_hours),
-                    (5 - taken) * today_per_day,
+                    days_of(5 - taken, per_day),
                     "{weekly_hours}h with {taken} days off"
                 );
             }
@@ -2568,7 +2699,7 @@ mod tests {
             full_time(),
             WorkSchedule::fixed(&[TUE, THU]).unwrap(),
         ] {
-            let full = i64::from(schedule.days_per_week()) * schedule.day_minutes(23.4);
+            let full = ExactMinutes::from_minutes(1404);
             for holidays in 0..=5i64 {
                 for absences in 0..=7i64 {
                     let value = target(
@@ -2578,7 +2709,7 @@ mod tests {
                         &(0..absences).collect::<Vec<_>>(),
                         23.4,
                     );
-                    assert!(value >= 0);
+                    assert!(value >= ExactMinutes::ZERO);
                     assert!(value <= full);
                 }
             }
@@ -2593,7 +2724,7 @@ mod tests {
         let monday = day(2026, 5, 4);
         for schedule in [sabine(), orell(), full_time()] {
             let day_value = schedule.day_minutes(23.4);
-            let full = i64::from(schedule.days_per_week()) * day_value;
+            let full = ExactMinutes::from_minutes(1404);
             for absences in 0..=5i64 {
                 let offsets: Vec<i64> = (0..absences).collect();
                 let ranges: Vec<(Date, Date)> = offsets
@@ -2611,7 +2742,7 @@ mod tests {
                 let value = target(&schedule, monday, &[], &offsets, 23.4);
                 assert_eq!(
                     value,
-                    full - charged.len() as i64 * day_value,
+                    full - days_of(charged.len(), day_value),
                     "{absences} days booked off"
                 );
             }
@@ -2725,7 +2856,7 @@ mod tests {
     fn a_pattern_beginning_mid_week_splits_that_week_honestly() {
         // A three-day contract (Monday to Wednesday) becomes a five-day one on
         // Wednesday 2026-05-06. Both carry 23.4 hours a week, so a day is worth
-        // 468 minutes before the change and 281 after it.
+        // 468 minutes before the change and 280.8 after it.
         //
         // Monday and Tuesday are worth the old contract's day, Wednesday to
         // Friday the new one. Taking one pattern for the whole week would read
@@ -2751,7 +2882,9 @@ mod tests {
         );
         assert_eq!(
             target,
-            2 * 468 + 3 * 281,
+            ExactMinutes {
+                hundredths: 2 * 46_800 + 3 * 28_080
+            },
             "each day is worth what its own contract said"
         );
         assert_ne!(target, 3 * 468, "not three days of the old contract");

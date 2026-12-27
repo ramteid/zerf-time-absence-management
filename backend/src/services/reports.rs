@@ -6,6 +6,7 @@ use crate::time_calc;
 use crate::time_calc::ymd;
 use crate::time_calc::CalendarNumbers;
 use crate::time_calc::Days;
+use crate::time_calc::ExactMinutes;
 use crate::AppState;
 use jiff::civil::Date;
 use jiff::civil::Time;
@@ -129,12 +130,20 @@ pub struct DayDetail {
     pub actual_min: i64,
     /// What this day asks for, counted only up to today: a day still ahead asks
     /// for nothing yet. This is what a running week total is built from.
+    ///
+    /// Whole minutes that add up to the period's exact target, so one day may
+    /// carry a minute more than the next: 11.7 hours over five days are 140.4
+    /// minutes a day, sent as 140, 141, 140, 141, 140. The fractions a
+    /// contract's days leave over would otherwise be missing from every total.
     pub target_min: i64,
     /// What this day asks for regardless of whether it has arrived, so that a
     /// day card can say "Thursday is a seven-hour day" while it is still
     /// Monday. It is zero on anything the contract does not ask work of: a
     /// weekday it does not work, a public holiday, a day covered by an absence
     /// that removes the target, and any day before the contract began.
+    ///
+    /// Rounded for this day alone, so the same contract asks the same of every
+    /// day card. Not meant to be added up; `target_min` is.
     pub full_target_min: i64,
     /// Absence category slug (`vacation`, `sick`, or an admin-created slug).
     /// The frontend resolves this against the `absenceCategories` store to
@@ -173,6 +182,10 @@ pub struct MonthReport {
     pub month: String,
     pub days: Vec<DayDetail>,
     pub target_min: i64,
+    /// `target_min` before rounding, for balances that add several reports up
+    /// (see [`MonthReport::exact_diff`]).
+    #[serde(skip)]
+    pub exact_target: ExactMinutes,
     pub actual_min: i64,
     pub diff_min: i64,
     /// Everything booked on work-crediting categories that was not rejected —
@@ -205,6 +218,15 @@ pub struct MonthReport {
     /// when the report does not cover today (past months) or for assistants.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_week_status: Option<String>,
+}
+
+impl MonthReport {
+    /// Worked minus target without rounding. A balance running over many
+    /// reports adds these up and rounds only its own result; adding the
+    /// rounded `diff_min` values would collect up to half a minute per report.
+    fn exact_diff(&self) -> ExactMinutes {
+        ExactMinutes::from_minutes(self.actual_min) - self.exact_target
+    }
 }
 
 fn weekday_en(d: Date) -> &'static str {
@@ -407,10 +429,10 @@ async fn build_range_with_user_core(
         .collect();
 
     let mut days: Vec<DayDetail> = vec![];
-    let mut target_total = 0i64;
+    let mut target_total = ExactMinutes::ZERO;
     let mut actual_total = 0i64;
     let mut logged_total = 0i64;
-    let mut full_month_target_total = 0i64;
+    let mut full_month_target_total = ExactMinutes::ZERO;
     let mut category_minutes_by_name: HashMap<String, i64> = HashMap::new();
     let mut current_date = from;
     while current_date <= to {
@@ -466,7 +488,7 @@ async fn build_range_with_user_core(
         // `target` is the same figure capped at today: a day still ahead, or one
         // in a week the balance pipelines have not approved, asks nothing yet.
         let target = if after_today || left_out_of_balance {
-            0
+            ExactMinutes::ZERO
         } else {
             full_target
         };
@@ -545,7 +567,11 @@ async fn build_range_with_user_core(
         actual = (actual - break_deduction).max(0);
         logged = (logged - logged_break_deduction).max(0);
 
+        // The day's share of the rounded total, not the rounded day: the days
+        // then add up to the total the report states.
+        let target_total_before = target_total.rounded();
         target_total += target;
+        let day_target_min = target_total.rounded() - target_total_before;
         actual_total += actual;
         logged_total += logged;
         full_month_target_total += full_target;
@@ -554,8 +580,8 @@ async fn build_range_with_user_core(
             weekday: weekday_en(current_date).to_string(),
             entries,
             actual_min: actual,
-            target_min: target,
-            full_target_min: full_target,
+            target_min: day_target_min,
+            full_target_min: full_target.rounded(),
             absence,
             absence_name,
             holiday,
@@ -574,11 +600,12 @@ async fn build_range_with_user_core(
         user_id,
         month: label.into(),
         days,
-        target_min: target_total,
+        target_min: target_total.rounded(),
+        exact_target: target_total,
         actual_min: actual_total,
-        diff_min: actual_total - target_total,
+        diff_min: actual_total - target_total.rounded(),
         logged_min: logged_total,
-        full_month_target_min: full_month_target_total,
+        full_month_target_min: full_month_target_total.rounded(),
         weekly_hours,
         category_totals: category_minutes_by_name,
         weeks_all_submitted: None,
@@ -677,7 +704,10 @@ pub async fn build_flextime_for_user(
     // Balance carried into `from`. Nothing exists before the contract start,
     // and an adjustment dated on `from` itself belongs to the per-day loop
     // below, not to the seed.
-    let mut cumulative_min = 0;
+    //
+    // Kept unrounded over the whole contract and rounded once per printed day,
+    // so no fraction of a daily target is ever lost along the way.
+    let mut balance = ExactMinutes::ZERO;
     if from > user.start_date {
         // Cap the *work* seed at the cutoff date so contributions beyond it
         // cannot leak into the seeded cumulative. Adjustments are deliberately
@@ -688,8 +718,8 @@ pub async fn build_flextime_for_user(
         let month_start = ymd(work_seed_end.year(), work_seed_end.month(), 1)
             .ok_or_else(|| AppError::BadRequest("date".into()))?;
 
-        let cumulative_before_month = if month_start <= user.start_date {
-            0
+        let balance_before_month = if month_start <= user.start_date {
+            ExactMinutes::ZERO
         } else {
             let previous_month_end = month_start - Days::new(1);
             cumulative_at_month_end(
@@ -707,15 +737,15 @@ pub async fn build_flextime_for_user(
             let month_seed_report =
                 build_range_for_balance(pool, user, seed_from, work_seed_end, "seed", &approved)
                     .await?;
-            cumulative_min = cumulative_before_month + month_seed_report.diff_min;
+            balance = balance_before_month + month_seed_report.exact_diff();
         } else {
-            cumulative_min = cumulative_before_month;
+            balance = balance_before_month;
         }
-        // `cumulative_before_month` already covers adjustments up to the end of
+        // `balance_before_month` already covers adjustments up to the end of
         // the previous month, so only the partial month up to (but excluding)
         // `from` is still missing. Capped at `effective_through`: a booking
         // dated later in that gap has not taken effect yet.
-        cumulative_min += adjustments_db
+        let adjustments_in_partial_month = adjustments_db
             .sum_in_range(
                 target_user_id,
                 user.start_date,
@@ -723,6 +753,7 @@ pub async fn build_flextime_for_user(
                 (from - Days::new(1)).min(effective_through),
             )
             .await?;
+        balance += ExactMinutes::from_minutes(adjustments_in_partial_month);
     }
 
     // Adjustments landing inside the rendered range, keyed by the day they take
@@ -859,15 +890,21 @@ pub async fn build_flextime_for_user(
         // plus today's diff" stays the definition of the running total — the
         // opening/closing balances in the PDF and CSV are derived that way.
         let adjustment = adjustment_by_day.get(&current_date).copied().unwrap_or(0);
-        let day_diff_min = actual - target + adjustment;
-        cumulative_min += day_diff_min;
+        // The day's whole minutes are read off the rounded balance instead of
+        // being rounded on their own. Rounding each day would leave the days
+        // adding up to something else than the balance beside them.
+        let balance_before_min = balance.rounded();
+        balance += ExactMinutes::from_minutes(actual + adjustment) - target;
+        let cumulative_min = balance.rounded();
+        let day_diff_min = cumulative_min - balance_before_min;
         flextime_days.push(FlextimeDay {
             date: current_date,
             actual_min: actual,
-            target_min: target,
+            target_min: actual + adjustment - day_diff_min,
             adjustment_min: adjustment,
             diff_min: day_diff_min,
             cumulative_min,
+            exact_balance: balance,
             absence,
             holiday,
         });
@@ -1961,16 +1998,15 @@ async fn team_row(
         // balance is the one standing at its end. Taking the admin bookings
         // alone dropped every hour worked, next to the same "as of" date the
         // current month showed with the full balance.
-        None => {
-            cumulative_at_month_end(
-                pool,
-                team_member,
-                context.month_start.year_number(),
-                context.month_start.month_number(),
-                &approved,
-            )
-            .await?
-        }
+        None => cumulative_at_month_end(
+            pool,
+            team_member,
+            context.month_start.year_number(),
+            context.month_start.month_number(),
+            &approved,
+        )
+        .await?
+        .rounded(),
     };
     // (target, actual, diff) of the month as the balance counts it: only
     // fully approved weeks, on the target side as well as on the hours side.
@@ -2239,6 +2275,11 @@ pub fn sort_categories_desc(cats: &mut [CategoryTotal]) {
     });
 }
 
+/// One month of the overtime overview.
+///
+/// All figures are whole minutes read off the rounded balance, so each row's
+/// `diff_min` and `adjustment_min` lead exactly from the previous balance to
+/// this one.
 #[derive(Serialize)]
 pub struct MonthRow {
     pub month: String,
@@ -2252,6 +2293,9 @@ pub struct MonthRow {
     /// Running balance at the end of this month: every earlier month's
     /// `diff_min` and `adjustment_min`, plus this month's.
     pub cumulative_min: i64,
+    /// `cumulative_min` before rounding, for whoever keeps counting from it.
+    #[serde(skip)]
+    pub exact_balance: ExactMinutes,
 }
 
 /// Monthly overtime rows for one calendar year, plus the flextime cutoff date
@@ -2303,6 +2347,7 @@ async fn month_contribution_up_to_cutoff(
             month: month_label.to_string(),
             days: vec![],
             target_min: 0,
+            exact_target: ExactMinutes::ZERO,
             actual_min: 0,
             diff_min: 0,
             logged_min: 0,
@@ -2373,7 +2418,8 @@ async fn build_overtime_rows_with_cutoff(
     // Accumulate all prior-year months to seed the running overtime balance.
     // It starts at zero: a carry-in balance is now an ordinary adjustment
     // dated on the start date, so the start month's bucket already holds it.
-    let mut cumulative_min = 0;
+    // It is kept unrounded, like the ledger's, and rounded once per row.
+    let mut balance = ExactMinutes::ZERO;
     for prior_year in user_start_date.year_number()..year {
         let prior_year_first_month = if prior_year == user_start_date.year_number() {
             user_start_date.month_number()
@@ -2384,8 +2430,8 @@ async fn build_overtime_rows_with_cutoff(
             let month_label = format!("{:04}-{:02}", prior_year, prior_month);
             let month_report =
                 month_contribution_up_to_cutoff(pool, user, &month_label, approved).await?;
-            cumulative_min +=
-                month_report.diff_min + adjustment_by_month.get(&month_label).copied().unwrap_or(0);
+            let adjustment_min = adjustment_by_month.get(&month_label).copied().unwrap_or(0);
+            balance += month_report.exact_diff() + ExactMinutes::from_minutes(adjustment_min);
         }
     }
 
@@ -2394,14 +2440,18 @@ async fn build_overtime_rows_with_cutoff(
         let month_report =
             month_contribution_up_to_cutoff(pool, user, &month_label, approved).await?;
         let adjustment_min = adjustment_by_month.get(&month_label).copied().unwrap_or(0);
-        cumulative_min += month_report.diff_min + adjustment_min;
+        let balance_before_min = balance.rounded();
+        balance += month_report.exact_diff() + ExactMinutes::from_minutes(adjustment_min);
+        let cumulative_min = balance.rounded();
+        let diff_min = cumulative_min - balance_before_min - adjustment_min;
         month_rows.push(MonthRow {
             month: month_label,
-            target_min: month_report.target_min,
+            target_min: month_report.actual_min - diff_min,
             actual_min: month_report.actual_min,
-            diff_min: month_report.diff_min,
+            diff_min,
             adjustment_min,
             cumulative_min,
+            exact_balance: balance,
         });
     }
 
@@ -2413,13 +2463,15 @@ async fn build_overtime_rows_with_cutoff(
 /// week), and only for days whose own week is approved; admin bookings count
 /// on their effective date. Callers pass `approved` in because they have
 /// already resolved it for the same user.
+///
+/// The balance is unrounded, because the ledger keeps counting from it.
 pub async fn cumulative_at_month_end(
     pool: &crate::db::DatabasePool,
     user: &crate::middleware::auth::User,
     year: i32,
     month: u32,
     approved: &ApprovedWeeks,
-) -> AppResult<i64> {
+) -> AppResult<ExactMinutes> {
     let target_user_id = user.id;
     let user_start_date = user.start_date;
     let month_end = month_end_date(year, month)?;
@@ -2435,9 +2487,11 @@ pub async fn cumulative_at_month_end(
     // uses, so a carry-in booked on a start date still to come is not counted
     // here as zero while the ledger already shows it.
     let adjustments_cutoff = month_end.min(flextime_effective_through(pool, user_start_date).await);
-    let adjustments_through_month_end = adjustments_db
-        .sum_through(target_user_id, user_start_date, adjustments_cutoff)
-        .await?;
+    let adjustments_through_month_end = ExactMinutes::from_minutes(
+        adjustments_db
+            .sum_through(target_user_id, user_start_date, adjustments_cutoff)
+            .await?,
+    );
 
     if year < user_start_date.year_number()
         || (year == user_start_date.year_number() && month < user_start_date.month_number())
@@ -2466,17 +2520,19 @@ pub async fn cumulative_at_month_end(
         let last_row_end = month_bounds(&last_row.month)?
             .1
             .min(flextime_effective_through(pool, user_start_date).await);
-        let adjustments_through_last_row = adjustments_db
-            .sum_through(target_user_id, user_start_date, last_row_end)
-            .await?;
+        let adjustments_through_last_row = ExactMinutes::from_minutes(
+            adjustments_db
+                .sum_through(target_user_id, user_start_date, last_row_end)
+                .await?,
+        );
         return Ok(
-            last_row.cumulative_min - adjustments_through_last_row + adjustments_through_month_end
+            last_row.exact_balance - adjustments_through_last_row + adjustments_through_month_end
         );
     }
 
     let key = format!("{:04}-{:02}", year, month);
     if let Some(row) = rows.iter().find(|row| row.month == key) {
-        return Ok(row.cumulative_min);
+        return Ok(row.exact_balance);
     }
 
     // Defensive: the only way to miss the row is a month before the user's
@@ -3054,6 +3110,9 @@ pub struct FlextimeDay {
     /// How much the balance moved on this day: `actual - target + adjustment`.
     pub diff_min: i64,
     pub cumulative_min: i64,
+    /// `cumulative_min` before rounding, for checks against the balance.
+    #[serde(skip)]
+    pub exact_balance: ExactMinutes,
     pub absence: Option<String>,
     pub holiday: Option<String>,
 }

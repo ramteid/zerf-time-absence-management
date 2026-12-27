@@ -315,6 +315,7 @@ fn flextime_bounds(flextime_data: &[FlextimeDay]) -> (Option<i64>, Option<i64>) 
 mod tests {
     use super::*;
     use crate::time_calc::ymd;
+    use crate::time_calc::ExactMinutes;
 
     #[test]
     fn entry_status_label_maps_statuses_and_flags_correctly() {
@@ -354,6 +355,7 @@ mod tests {
                 adjustment_min: 0,
                 diff_min: 30,
                 cumulative_min: 130,
+                exact_balance: ExactMinutes::from_minutes(130),
                 absence: None,
                 holiday: None,
             },
@@ -364,6 +366,7 @@ mod tests {
                 adjustment_min: 0,
                 diff_min: 0,
                 cumulative_min: 130,
+                exact_balance: ExactMinutes::from_minutes(130),
                 absence: None,
                 holiday: None,
             },
@@ -400,6 +403,7 @@ mod tests {
                 holiday: None,
             }],
             target_min: 480,
+            exact_target: ExactMinutes::from_minutes(480),
             actual_min: 450,
             diff_min: -30,
             logged_min: 480,
@@ -423,6 +427,7 @@ mod tests {
             month: "seed".into(),
             days: vec![],
             target_min: 0,
+            exact_target: ExactMinutes::ZERO,
             actual_min: 0,
             diff_min: 0,
             logged_min: 0,

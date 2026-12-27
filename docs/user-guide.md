@@ -589,6 +589,11 @@ and Friday. Hours you book on a day that is not one of your working days count
 in full as flextime gain. A public holiday on one of your working days removes
 that day's target; a holiday on a day you never work changes nothing.
 
+The daily target is not always a whole number of minutes. With 11.7 hours from
+Monday to Friday it is 2 hours and 20.4 minutes. Zerf calculates with the exact
+value and rounds only what it shows. A full week therefore always asks for
+exactly your weekly hours, here 11 hours and 42 minutes.
+
 ### What counts toward flextime actuals
 
 - **Approved crediting entries:** hours count fully.

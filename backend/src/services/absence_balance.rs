@@ -2,6 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::time_calc::ymd;
 use crate::time_calc::CalendarNumbers;
 use crate::time_calc::Days;
+use crate::time_calc::ExactMinutes;
 use jiff::civil::Date;
 
 /// Enforce the backdating window for auto-approve (sick-like) categories.
@@ -617,20 +618,22 @@ async fn carryover_days_into_year_tx(
 /// costs nothing because it was never worked. A contract with no recorded
 /// pattern still sees the whole pool, so it keeps costing exactly what it
 /// costs today.
+///
+/// The cost is unrounded, like the balance it is taken from.
 async fn flextime_cost_minutes(
     pool: &crate::db::DatabasePool,
     schedule: &crate::services::work_schedules::ContractSchedule,
     approved: &crate::services::reports::ApprovedWeeks,
     from: Date,
     to: Date,
-) -> AppResult<i64> {
+) -> AppResult<ExactMinutes> {
     if to < from {
-        return Ok(0);
+        return Ok(ExactMinutes::ZERO);
     }
     let holidays = crate::repository::HolidayDb::new(pool.clone())
         .get_dates_in_range(from, to)
         .await?;
-    let mut minutes = 0i64;
+    let mut minutes = ExactMinutes::ZERO;
     let mut day = std::cmp::max(from, schedule.start_date);
     while day <= to {
         let day_schedule = schedule.history.on(day);
@@ -702,12 +705,15 @@ pub async fn validate_flextime_balance(
     let cutoff_date = approved.cutoff_date;
     let balance_through_cutoff = if cutoff_date < user.start_date {
         // Cutoff is before the start date: no approved history exists yet.
-        0
+        ExactMinutes::ZERO
     } else {
         let (flextime_days, _) =
             crate::services::reports::build_flextime_for_user(pool, user, cutoff_date, cutoff_date)
                 .await?;
-        flextime_days.first().map(|d| d.cumulative_min).unwrap_or(0)
+        flextime_days
+            .first()
+            .map(|day| day.exact_balance)
+            .unwrap_or_default()
     };
 
     let unaccounted_from = cutoff_date + Days::new(1);
@@ -721,7 +727,8 @@ pub async fn validate_flextime_balance(
     let post_cutoff_adjustments_min = crate::repository::FlextimeAdjustmentDb::new(pool.clone())
         .sum_from(user.id, user.start_date, unaccounted_from)
         .await?;
-    let current_balance_min = balance_through_cutoff + post_cutoff_adjustments_min;
+    let current_balance =
+        balance_through_cutoff + ExactMinutes::from_minutes(post_cutoff_adjustments_min);
 
     // (2) Committed-but-not-yet-accounted flextime usage from OTHER absences.
     //
@@ -741,9 +748,9 @@ pub async fn validate_flextime_balance(
     // step 3 below).
     let committed_ranges =
         AbsenceDb::flextime_cost_ranges_after_tx(tx, user.id, user.start_date, exclude_id).await?;
-    let mut committed_cost_min: i64 = 0;
+    let mut committed_cost = ExactMinutes::ZERO;
     for (range_start, range_end) in &committed_ranges {
-        committed_cost_min +=
+        committed_cost +=
             flextime_cost_minutes(pool, &schedule, &approved, *range_start, *range_end).await?;
     }
 
@@ -751,10 +758,14 @@ pub async fn validate_flextime_balance(
     // week were already counted in current_balance with the target preserved
     // (because cost_type='flextime' never removes the target), so approving or
     // creating the absence does not add new cost for those days.
-    let proposed_cost_min =
+    let proposed_cost =
         flextime_cost_minutes(pool, &schedule, &approved, start_date, end_date).await?;
 
-    if current_balance_min - committed_cost_min - proposed_cost_min < floor_min {
+    // Judged in whole minutes, the way the account will show the balance
+    // afterwards. Nobody can work off a fraction of a minute, so a balance that
+    // reads as the floor has reached it.
+    let remaining_balance = current_balance - committed_cost - proposed_cost;
+    if remaining_balance.rounded() < floor_min {
         return Err(AppError::BadRequest(
             "Not enough flextime balance for this absence.".into(),
         ));

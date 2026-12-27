@@ -2661,6 +2661,139 @@ async fn team_report_balance(lead: &TestClient, month: &str, user_id: i64) -> (i
     )
 }
 
+/// A daily target that is not a whole number of minutes must not lose its
+/// fraction. 11.7 hours a week are 702 minutes, or 140.4 on each of five days.
+/// Rounding every day to 140 asked for two minutes less than the contract each
+/// week, so six weeks of 140 minutes a day read as a balance of zero instead of
+/// twelve minutes short.
+#[tokio::test]
+async fn a_daily_target_with_a_fraction_adds_up_to_the_weekly_hours() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, emp_id, emp_pw, _default_monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "exact-target").await;
+    let lead = login_change_pw(&app, "lead-exact-target@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-exact-target@example.com", &emp_pw).await;
+
+    // Six finished weeks, the last one ending right before the running week.
+    // They cross at least one month end. Holidays would move the figures with
+    // the calendar, so the test works without any.
+    let this_week = week_monday(reference_date());
+    let first_week = this_week - Days::new(42);
+    let last_sunday = this_week - Days::new(1);
+    sqlx::query("DELETE FROM holidays")
+        .execute(&app.state.pool)
+        .await
+        .expect("remove the seeded holidays");
+    sqlx::query("UPDATE users SET start_date=$1, weekly_hours=11.7 WHERE id=$2")
+        .bind(first_week.to_sql())
+        .bind(emp_id)
+        .execute(&app.state.pool)
+        .await
+        .expect("11.7 hours a week from the first test week on");
+    let worked_days: Vec<Date> = (0..42i64)
+        .filter(|offset| offset % 7 < 5)
+        .map(|offset| first_week + Days::new(offset))
+        .collect();
+    book_and_approve_days(&emp, &lead, &worked_days, cat_id, 140).await;
+
+    // The time page: the days of a week add up to the weekly hours, while each
+    // day card on its own asks for the same.
+    let (st, week_report) = emp
+        .get(&format!(
+            "/api/v1/reports/range?from={}&to={}",
+            iso(first_week),
+            iso(first_week + Days::new(6))
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "range report: {week_report}");
+    let week_days = week_report["days"].as_array().expect("days of the week");
+    let sum_of = |days: &[serde_json::Value], field: &str| -> i64 {
+        days.iter()
+            .map(|day| day[field].as_i64().expect("whole minutes"))
+            .sum()
+    };
+    assert_eq!(sum_of(week_days, "target_min"), 702);
+    assert_eq!(week_report["target_min"], 702);
+    for day in &week_days[..5] {
+        assert_eq!(day["full_target_min"], 140, "{day}");
+    }
+
+    // The ledger: every row explains its own step, and no step is lost.
+    let (st, ledger) = emp
+        .get(&format!(
+            "/api/v1/reports/flextime?from={}&to={}",
+            iso(first_week),
+            iso(last_sunday)
+        ))
+        .await;
+    assert_eq!(st, StatusCode::OK, "flextime report: {ledger}");
+    let ledger_days = ledger["days"].as_array().expect("ledger days");
+    for day in ledger_days {
+        assert_eq!(
+            day["actual_min"].as_i64().unwrap() - day["target_min"].as_i64().unwrap(),
+            day["diff_min"].as_i64().unwrap(),
+            "{day}"
+        );
+    }
+    assert_eq!(sum_of(ledger_days, "target_min"), 6 * 702);
+    assert_eq!(sum_of(ledger_days, "diff_min"), -12);
+    assert_eq!(ledger_days.last().unwrap()["cumulative_min"], -12);
+
+    // Asking for the last day alone seeds the balance from the months before,
+    // and the team report reads it off the monthly rows. Both end up the same.
+    let settled = (-12, iso(last_sunday));
+    assert_eq!(flextime_balance_on(&emp, last_sunday).await, settled);
+    let this_month = reference_date().strftime("%Y-%m").to_string();
+    assert_eq!(
+        team_report_balance(&lead, &this_month, emp_id).await,
+        settled
+    );
+
+    // Each monthly row leads from the balance before it to its own.
+    let mut balance = 0;
+    for year in first_week.year_number()..=reference_date().year_number() {
+        let (st, overtime) = emp
+            .get(&format!("/api/v1/reports/overtime?year={year}"))
+            .await;
+        assert_eq!(st, StatusCode::OK, "overtime report: {overtime}");
+        for row in overtime["rows"].as_array().expect("monthly rows") {
+            balance += row["diff_min"].as_i64().unwrap();
+            assert_eq!(row["cumulative_min"], balance, "{row}");
+        }
+    }
+    assert_eq!(balance, -12);
+
+    // 152 minutes on top leave 140, shown as 2:20. A day off is priced at 140.4
+    // minutes and shown as 2:20 as well, so one day fits and two do not.
+    let (st, body) = admin
+        .post(
+            &format!("/api/v1/users/{emp_id}/flextime-adjustments"),
+            &json!({"effective_date": iso(reference_date()), "minutes": 152, "reason": "test"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "book the adjustment: {body}");
+    let friday = this_week + Days::new(11);
+    for (first_day, expected) in [
+        (friday - Days::new(1), StatusCode::BAD_REQUEST),
+        (friday, StatusCode::OK),
+    ] {
+        let (st, body) = emp
+            .post(
+                "/api/v1/absences",
+                &json!({
+                    "kind": "flextime_reduction",
+                    "start_date": iso(first_day),
+                    "end_date": iso(friday)
+                }),
+            )
+            .await;
+        assert_eq!(st, expected, "days off from {first_day}: {body}");
+    }
+
+    app.cleanup().await;
+}
+
 /// A month still ahead of today has no worked time of its own, so the team
 /// report shows the balance as it stands. It used to show the admin bookings
 /// alone, dropping every hour worked so far, next to the very "as of" date the

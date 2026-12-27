@@ -529,6 +529,7 @@ mod tests {
             month: "2026-05".to_string(),
             days: vec![day],
             target_min: 480,
+            exact_target: crate::time_calc::ExactMinutes::from_minutes(480),
             actual_min: 120,
             diff_min: -360,
             logged_min: 120,

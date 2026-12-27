@@ -335,6 +335,24 @@ every target is summed **day by day over a range**, never week by week: summing
 whole weeks to build a month puts the week straddling the month's end into both
 months, which is the double count the per-day rule exists to remove.
 
+**Targets are summed exactly and rounded once.** A day's share of the week is
+often no whole minute (11.7 hours over five days are 140.4), and rounding every
+day moved a balance by up to two and a half minutes a week.
+`time_calc::ExactMinutes` therefore keeps targets and balances in hundredths of
+a minute, which any contract with at most two decimals fills without a
+remainder. Everything that keeps counting uses the exact value
+(`MonthReport::exact_target`, `exact_balance` on the ledger days and monthly
+rows, the flextime cost of an absence). The API and the documents get whole
+minutes, read off the *rounded running total*: a ledger day, a monthly row or a
+report day carries the step from one rounded total to the next, so the rows
+always add up to the figure beside them and one day may show a minute more than
+the next. Never round a day and add it up afterwards. `full_target_min` is the
+exception, rounded for its day alone, because a day card shows one day. Rounding
+halves up (not away from zero) is deliberate: whole minutes then never change
+how the rest rounds, and a day without a target never shows one. The balance
+check of a flextime day compares the rounded remainder with the floor, so a day
+that visibly fits is not refused over a fraction of a minute.
+
 `scheduled_day_minutes` is where that rule lives, and both report loops call
 it. Its `excused` argument is the caller's own reason for a day to ask nothing
 — a public holiday, an absence that removes the target, or, for the flextime
