@@ -594,6 +594,10 @@ Monday to Friday it is 2 hours and 20.4 minutes. Zerf calculates with the exact
 value and rounds only what it shows. A full week therefore always asks for
 exactly your weekly hours, here 11 hours and 42 minutes.
 
+Up to 27 December 2026 Zerf rounded the target of every day to whole minutes.
+For those days the lower of the two targets counts, so nobody has lost any
+flextime through the change.
+
 ### What counts toward flextime actuals
 
 - **Approved crediting entries:** hours count fully.

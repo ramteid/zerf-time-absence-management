@@ -2794,6 +2794,71 @@ async fn a_daily_target_with_a_fraction_adds_up_to_the_weekly_hours() {
     app.cleanup().await;
 }
 
+/// Targets are exact from 28 December 2026 on. Before that, every day was
+/// rounded to whole minutes, and the balances people saw were built on it. The
+/// change must not take time away from anybody: an earlier day asks for the
+/// lower of the two targets, a later one for the exact target.
+///
+/// The dates are fixed because the rule is about one fixed day. They lie before
+/// `TEST_REFERENCE_DATE`.
+#[tokio::test]
+async fn the_exact_target_takes_no_time_from_balances_already_shown() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, lead_pw, emp_id, emp_pw, _default_monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "no-time-lost").await;
+    let lead = login_change_pw(&app, "lead-no-time-lost@example.com", &lead_pw).await;
+    let emp = login_change_pw(&app, "emp-no-time-lost@example.com", &emp_pw).await;
+
+    // Two full weeks on either side of the day the exact calculation starts.
+    let first_week = ymd(2026, 12, 14).unwrap();
+    let last_rounded_day = ymd(2026, 12, 27).unwrap();
+    let last_day = ymd(2027, 1, 10).unwrap();
+    sqlx::query("DELETE FROM holidays")
+        .execute(&app.state.pool)
+        .await
+        .expect("remove the seeded holidays");
+    sqlx::query("UPDATE users SET start_date=$1 WHERE id=$2")
+        .bind(first_week.to_sql())
+        .bind(emp_id)
+        .execute(&app.state.pool)
+        .await
+        .expect("start with the first test week");
+    let worked_days: Vec<Date> = (0..28i64)
+        .filter(|offset| offset % 7 < 5)
+        .map(|offset| first_week + Days::new(offset))
+        .collect();
+    book_and_approve_days(&emp, &lead, &worked_days, cat_id, 140).await;
+
+    for (weekly_hours, before, after) in [
+        // 140.4 minutes a day, once shown as 140: ten days even, as they always
+        // read, then ten days that are 0.4 minutes short.
+        (11.7, 0, -4),
+        // 397.8 minutes a day, once shown as 398: the exact target is the lower
+        // one, so it applies to all twenty days.
+        (33.15, -2578, -5156),
+    ] {
+        sqlx::query("UPDATE users SET weekly_hours=$1 WHERE id=$2")
+            .bind(weekly_hours)
+            .bind(emp_id)
+            .execute(&app.state.pool)
+            .await
+            .expect("set the weekly hours");
+        assert_eq!(
+            flextime_balance_on(&emp, last_rounded_day).await.0,
+            before,
+            "{weekly_hours}h before the exact calculation"
+        );
+        assert_eq!(
+            flextime_balance_on(&emp, last_day).await.0,
+            after,
+            "{weekly_hours}h after it"
+        );
+    }
+
+    app.cleanup().await;
+}
+
 /// A month still ahead of today has no worked time of its own, so the team
 /// report shows the balance as it stands. It used to show the admin bookings
 /// alone, dropping every hour worked so far, next to the very "as of" date the
