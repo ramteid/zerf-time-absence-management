@@ -1003,3 +1003,102 @@ async fn reset_password_refuses_an_unknown_token_first() {
     assert_eq!(body["error"], "reset_token_invalid");
     app.cleanup().await;
 }
+
+/// Reset links still open for `user_id`.
+async fn open_reset_links(app: &TestApp, user_id: i64) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM password_reset_tokens WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&app.state.pool)
+        .await
+        .expect("count reset links")
+}
+
+/// A reset link is a second way to set a password. One that was issued
+/// earlier must stop working as soon as the password is set by another route
+/// or the address it was mailed to is replaced; otherwise whoever holds the
+/// old link, or still reads the old mailbox, could take the account back for
+/// as long as the link has not expired.
+#[tokio::test]
+async fn open_reset_links_end_with_a_new_password_or_a_new_address() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let start = reference_date() - Days::new(200);
+    let (st, body) = admin
+        .post(
+            "/api/v1/users",
+            &json!({
+                "email": "reset-stale@example.com",
+                "first_name": "Reset", "last_name": "Stale",
+                "role": "employee", "weekly_hours": 40.0,
+                "start_date": start.strftime("%Y-%m-%d").to_string(),
+                "approver_ids": [1],
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "create: {body}");
+    let user_id = body["id"].as_i64().expect("id of the new user");
+    // `login_change_pw` leaves the account with this password.
+    let own_session = login_change_pw(&app, "reset-stale@example.com", &temp_pw(&body)).await;
+
+    // The person changes their own password.
+    insert_reset_token(&app, user_id, "stale-after-own-change", "1 hour").await;
+    let (st, body) = own_session
+        .change_password("GoodPass!234", "ChangedPass!234")
+        .await;
+    assert_eq!(st, StatusCode::OK, "own password change: {body}");
+    let (st, body) = app
+        .client()
+        .post(
+            "/api/v1/auth/reset-password",
+            &json!({"token": "stale-after-own-change", "password": "TakenBack!234"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "old link after own change");
+    assert_eq!(body["error"], "reset_token_invalid");
+
+    // An admin hands out a new password.
+    insert_reset_token(&app, user_id, "stale-after-admin-reset", "1 hour").await;
+    let (st, body) = admin
+        .post(
+            &format!("/api/v1/users/{user_id}/reset-password"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "admin reset: {body}");
+    assert_eq!(
+        open_reset_links(&app, user_id).await,
+        0,
+        "an admin reset withdraws the links still open"
+    );
+
+    // Saving the same address again keeps a link somebody has just asked for.
+    insert_reset_token(&app, user_id, "kept-with-same-address", "1 hour").await;
+    let (st, body) = admin
+        .put(
+            &format!("/api/v1/users/{user_id}"),
+            &json!({"email": "Reset-Stale@example.com"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "save with the same address: {body}");
+    assert_eq!(
+        open_reset_links(&app, user_id).await,
+        1,
+        "an unchanged address keeps its link"
+    );
+
+    // A new address withdraws it: the link sits in the old mailbox.
+    let (st, body) = admin
+        .put(
+            &format!("/api/v1/users/{user_id}"),
+            &json!({"email": "reset-moved@example.com"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "change of address: {body}");
+    assert_eq!(
+        open_reset_links(&app, user_id).await,
+        0,
+        "a new address withdraws the links mailed to the old one"
+    );
+
+    app.cleanup().await;
+}

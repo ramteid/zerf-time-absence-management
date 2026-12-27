@@ -578,6 +578,12 @@ pub async fn update_basic_tx(
     allow_submission_without_approval: Option<bool>,
     tracks_time: Option<bool>,
 ) -> Result<(), crate::db::SqlxError> {
+    // Reset links were mailed to the address on file. When that address is
+    // replaced, the links still open are withdrawn first, so the old mailbox
+    // cannot set this account's password any more.
+    if let Some(new_email) = email.as_deref() {
+        SessionDb::delete_reset_tokens_if_email_changes_tx(&mut *tx, user_id, new_email).await?;
+    }
     UserDb::update_basic(
         tx,
         user_id,
@@ -664,13 +670,17 @@ pub async fn delete_tx(tx: &mut crate::db::PgConnection, user_id: i64) -> AppRes
     UserDb::delete_tx(tx, user_id).await
 }
 
+/// Set a user's password and withdraw every reset link still open for them:
+/// a link issued before an admin handed out a new password must not be able
+/// to replace that password afterwards.
 pub async fn update_password_tx(
     tx: &mut crate::db::PgConnection,
     user_id: i64,
     password_hash: &str,
     must_change_password: bool,
 ) -> AppResult<()> {
-    UserDb::update_password(tx, user_id, password_hash, must_change_password).await
+    UserDb::update_password(&mut *tx, user_id, password_hash, must_change_password).await?;
+    SessionDb::delete_reset_tokens_for_user_tx(tx, user_id).await
 }
 
 /// Generate a 16-char temporary password with at least one of each class

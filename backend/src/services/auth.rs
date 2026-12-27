@@ -203,6 +203,9 @@ pub async fn change_password(
     let mut transaction = app_state.db.users.begin().await?;
     UserDb::update_password(&mut transaction, user.id, &new_password_hash, false).await?;
     SessionDb::delete_except_tx(&mut transaction, user.id, &current_token_hash).await?;
+    // A reset link issued before this change must not be able to replace the
+    // password that was just chosen.
+    SessionDb::delete_reset_tokens_for_user_tx(&mut transaction, user.id).await?;
     transaction.commit().await?;
     Ok(())
 }

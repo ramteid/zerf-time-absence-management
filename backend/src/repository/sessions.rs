@@ -348,6 +348,46 @@ impl SessionDb {
             .await
     }
 
+    /// Remove every password-reset link still open for one user. A link is
+    /// a second way to set the password, so it has to go whenever the
+    /// password is set by another route: otherwise a link issued earlier
+    /// could replace the new password for as long as it has not expired.
+    pub async fn delete_reset_tokens_for_user_tx(
+        tx: &mut sqlx::PgConnection,
+        user_id: i64,
+    ) -> AppResult<()> {
+        sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1")
+            .bind(user_id)
+            .execute(tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Remove a user's open password-reset links when `new_email` differs
+    /// from the address on file. The links were mailed to the old address;
+    /// once it is replaced, whoever still reads that mailbox must not be able
+    /// to set the password. Must run before the address is updated, because
+    /// it compares against the stored one. An unchanged address keeps its
+    /// links, so saving the user form does not undo a reset somebody has just
+    /// asked for.
+    pub async fn delete_reset_tokens_if_email_changes_tx(
+        tx: &mut sqlx::PgConnection,
+        user_id: i64,
+        new_email: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "DELETE FROM password_reset_tokens AS reset_link \
+             USING users AS account \
+             WHERE reset_link.user_id = $1 AND account.id = reset_link.user_id \
+               AND lower(account.email) <> lower($2)",
+        )
+        .bind(user_id)
+        .bind(new_email)
+        .execute(tx)
+        .await?;
+        Ok(())
+    }
+
     /// Whether `token_hash` names a reset token that has not expired yet.
     /// Asked before the new password is hashed, so a made-up token costs the
     /// server no hashing work. Consuming the token checks it again, atomically.
