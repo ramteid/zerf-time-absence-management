@@ -16,6 +16,7 @@
 import { test, expect } from "@playwright/test";
 import {
   collectPageErrors,
+  openCustomRange,
   pastBookableDateOffset,
   selectAbsenceKind,
   setDate,
@@ -83,7 +84,7 @@ test.describe("team lead reads another person's employee report", () => {
     // the default month: near the start of a month the current month may hold
     // no past workday at all, which would silently drop the absence out of the
     // chart and make this test pass for the wrong reason.
-    await page.getByRole("button", { name: "Custom range" }).click();
+    await openCustomRange(page);
     await setDate(page, "reports-period-from", sickDate);
 
     // Arm the wait before the edit that completes the range, so the response

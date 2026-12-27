@@ -376,6 +376,16 @@ export async function changeTempPassword(
   await context.storageState({ path: storageStatePath(role) });
 }
 
+/**
+ * Switch the report's period picker from a month to a freely chosen range.
+ *
+ * The name is matched exactly: the help button of the Submissions tile carries
+ * its whole text as its name, and that text speaks of a custom range as well.
+ */
+export async function openCustomRange(page) {
+  await page.getByRole("button", { name: "Custom range", exact: true }).click();
+}
+
 // Drives the app's flatpickr-backed DatePicker (src/DatePicker.svelte)
 // directly through its own flatpickr instance, bypassing the calendar UI.
 //

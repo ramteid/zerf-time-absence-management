@@ -16,6 +16,7 @@ import {
   collectPageErrors,
   createUserViaAdminUi,
   isoOffset,
+  openCustomRange,
   pastBookableDateOffset,
   setDate,
   settingsListRow,
@@ -452,7 +453,7 @@ test.describe("the employee's own views are unaffected by the correction", () =>
 
     // Pin the report to the correction's own day. Relying on the default
     // month would make the test depend on which day of the month it runs on.
-    await page.getByRole("button", { name: "Custom range" }).click();
+    await openCustomRange(page);
     await setDate(page, "reports-period-from", correctionDate);
 
     const flextimeLoaded = page.waitForResponse((r) => {

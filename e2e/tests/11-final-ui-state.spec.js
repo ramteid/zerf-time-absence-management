@@ -13,6 +13,7 @@ import {
   assistantAbsenceDay,
   employeeAbsenceDates,
   openAbsencesForYear,
+  openCustomRange,
   setDate,
   storageStatePath,
 } from "./helpers.js";
@@ -68,7 +69,7 @@ test.describe("employee sees the final state of their items", () => {
     // the future and "From" may not pass "To", so "To" moves first.
     const { education } = await employeeAbsenceDates(page.request);
     await page.goto("/reports");
-    await page.getByRole("button", { name: "Custom range" }).click();
+    await openCustomRange(page);
     await setDate(page, "reports-period-to", education);
     await setDate(page, "reports-period-from", education);
     await expect(
