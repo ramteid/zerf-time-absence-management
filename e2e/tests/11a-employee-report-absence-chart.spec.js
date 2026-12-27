@@ -185,3 +185,48 @@ test.describe("team lead reads another person's employee report", () => {
     expect(pageErrors).toEqual([]);
   });
 });
+
+test.describe("flextime chart on a phone", () => {
+  test.use({
+    storageState: storageStatePath("employee"),
+    viewport: { width: 360, height: 740 },
+  });
+
+  test("employee: the details of every day stay on the screen", async ({
+    page,
+  }) => {
+    // The card with the balance of the selected day used to have a fixed
+    // width. For a day in the middle of a narrow chart it fitted on neither
+    // side and ran past the edge of the screen. Only a real browser lays the
+    // card out, so its size and text are measured here.
+    //
+    // The tiles above the chart load on their own and push it down. Waiting
+    // for them keeps the chart from moving away under the pointer.
+    await page.goto("/dashboard", { waitUntil: "networkidle" });
+    const chart = page.locator(".chart-root svg");
+    await expect(chart).toBeVisible();
+    const chartWidth = (await chart.boundingBox()).width;
+    expect(chartWidth).toBeLessThanOrEqual(360);
+
+    const tooltip = page.locator(".chart-tooltip");
+    // The plot area starts 54px from the left and ends 16px before the right.
+    for (let x = 56; x <= chartWidth - 18; x += 12) {
+      await chart.hover({ position: { x, y: 60 } });
+      await expect(tooltip).toBeVisible();
+
+      const chartBox = await chart.boundingBox();
+      const card = await tooltip.boundingBox();
+      // One pixel of tolerance for rounded positions.
+      expect(card.x, `left edge at ${x}px`).toBeGreaterThanOrEqual(
+        chartBox.x - 1,
+      );
+      expect(card.x + card.width, `right edge at ${x}px`).toBeLessThanOrEqual(
+        chartBox.x + chartBox.width + 1,
+      );
+      const textFits = await tooltip.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      );
+      expect(textFits, `text inside the card at ${x}px`).toBe(true);
+    }
+  });
+});

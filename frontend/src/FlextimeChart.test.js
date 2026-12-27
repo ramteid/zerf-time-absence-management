@@ -265,6 +265,85 @@ describe("FlextimeChart", () => {
     expect((linePathD.match(/L/g) || []).length).toBe(4);
   });
 
+  // A phone's chart is about 300px wide. The card used to be 190px wide
+  // whatever the room, and only the right edge was checked, so for a day in
+  // the middle it ran past the left edge of the screen.
+  it("keeps the tooltip inside a narrow chart for every day", async () => {
+    const chartWidth = 300;
+    const width = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(chartWidth);
+    try {
+      component = mount(FlextimeChart, {
+        target,
+        props: {
+          data: Array.from({ length: 28 }, (_, index) =>
+            day(`2030-01-${String(index + 1).padStart(2, "0")}`),
+          ),
+        },
+      });
+      await settle();
+
+      const svg = target.querySelector("svg");
+      const sides = new Set();
+      // From the first to the last day of the plot area.
+      for (let pointerX = 54; pointerX <= chartWidth - 16; pointerX += 5) {
+        svg.dispatchEvent(new MouseEvent("mousemove", { clientX: pointerX }));
+        await settle();
+
+        const { left, right, maxWidth } =
+          target.querySelector(".chart-tooltip").style;
+        const side = left === "auto" ? "left" : "right";
+        sides.add(side);
+        // Distance between the chart edge behind the selected day and the
+        // card, plus the widest the card may get.
+        const offset = parseFloat(side === "left" ? right : left);
+        expect(offset).toBeGreaterThan(0);
+        // The tolerance only absorbs floating-point noise.
+        expect(offset + parseFloat(maxWidth)).toBeLessThanOrEqual(
+          chartWidth + 0.01,
+        );
+        // Still wide enough to read.
+        expect(parseFloat(maxWidth)).toBeGreaterThanOrEqual(100);
+      }
+      expect([...sides]).toEqual(["right", "left"]);
+    } finally {
+      width.mockRestore();
+    }
+  });
+
+  it("names the day, its balance and an admin booking in the tooltip", async () => {
+    component = mount(FlextimeChart, {
+      target,
+      props: {
+        data: [
+          day("2030-01-07", {
+            holiday: "Epiphany",
+            cumulative_min: 90,
+            diff_min: -30,
+            adjustment_min: -30,
+          }),
+        ],
+      },
+    });
+    await settle();
+    expect(target.querySelector(".chart-tooltip")).toBeFalsy();
+
+    const svg = target.querySelector("svg");
+    svg.dispatchEvent(new MouseEvent("mousemove", { clientX: 54 }));
+    await settle();
+
+    const tooltip = target.querySelector(".chart-tooltip").textContent;
+    expect(tooltip).toContain("Epiphany");
+    expect(tooltip).toMatch(/Balance: \+1:30/);
+    expect(tooltip).toMatch(/Daily diff: -0:30/);
+    expect(tooltip).toMatch(/Flextime adjustment: -0:30/);
+
+    svg.dispatchEvent(new MouseEvent("mouseleave"));
+    await settle();
+    expect(target.querySelector(".chart-tooltip")).toBeFalsy();
+  });
+
   it("renders an empty state instead of a chart without data", async () => {
     component = mount(FlextimeChart, { target, props: { data: [] } });
     await settle();

@@ -260,21 +260,23 @@
   $: hoverPt = hoverIdx !== null ? pts[hoverIdx] : null;
 
   // ── Tooltip ──────────────────────────────────────────────────────────────
-  const tooltipWidth = 190;
-  const tooltipBaseHeight = 70;
-  const tooltipLineHeight = 17;
-  // An admin booking on the hovered day gets its own line, so the card grows
-  // by one row rather than overflowing its background.
+  // Space between the selected day and the card beside it.
+  const tooltipGap = 10;
+  // Keeps the card compact on wide screens; longer text wraps.
+  const tooltipMaxWidth = 240;
   $: hoverAdjustmentMin = hoverD?.adjustment_min || 0;
-  $: tooltipHeight =
-    tooltipBaseHeight + (hoverAdjustmentMin ? tooltipLineHeight : 0);
 
-  $: tooltipX =
-    hoverPt && hoverPt.x + tooltipWidth + marginRight + 10 > containerW
-      ? hoverPt.x - tooltipWidth - 8
-      : hoverPt
-        ? hoverPt.x + 10
-        : 0;
+  // The card stands on the side of the selected day that has more room, and is
+  // never wider than that room. Both halves of the rule are needed on a phone:
+  // a card of fixed width fits on neither side of a day in the middle of a
+  // narrow chart, so merely switching sides pushed it past the screen edge.
+  $: tooltipOnRight = hoverPt ? hoverPt.x <= containerW / 2 : true;
+  $: tooltipRoom = hoverPt
+    ? (tooltipOnRight ? containerW - hoverPt.x : hoverPt.x) - tooltipGap
+    : 0;
+
+  // Measured, because wrapped text and an admin booking add lines.
+  let tooltipHeight = 0;
   $: tooltipY = hoverPt
     ? Math.max(
         marginTop,
@@ -507,8 +509,8 @@
         </text>
       {/each}
 
-      <!-- ── Crosshair + tooltip ── -->
-      {#if hoverIdx !== null && hoverPt && hoverD}
+      <!-- ── Crosshair ── -->
+      {#if hoverPt && hoverD}
         <!-- Vertical crosshair line -->
         <line
           x1={hoverPt.x}
@@ -538,63 +540,42 @@
           stroke="white"
           stroke-width="1.5"
         />
+      {/if}
+    </svg>
 
-        <!-- Tooltip card -->
-        <rect
-          x={tooltipX}
-          y={tooltipY}
-          width={tooltipWidth}
-          height={tooltipHeight}
-          rx="4"
-          fill="var(--bg-surface)"
-          stroke="var(--border-strong)"
-          stroke-width="1"
-          filter="drop-shadow(0 2px 6px rgba(0,0,0,0.1))"
-        />
+    <!-- ── Tooltip ── -->
+    <!-- HTML rather than SVG, because SVG text does not wrap: a long holiday
+         or category name ran out of the card. -->
+    {#if hoverPt && hoverD}
+      <div
+        class="chart-tooltip"
+        bind:offsetHeight={tooltipHeight}
+        style:left={tooltipOnRight ? `${hoverPt.x + tooltipGap}px` : "auto"}
+        style:right={tooltipOnRight
+          ? "auto"
+          : `${containerW - hoverPt.x + tooltipGap}px`}
+        style:top={`${tooltipY}px`}
+        style:max-width={`${Math.min(tooltipMaxWidth, tooltipRoom)}px`}
+      >
         <!-- Date (+ absence/holiday/weekend label) -->
-        <text
-          x={tooltipX + 9}
-          y={tooltipY + 17}
-          font-size="11"
-          font-weight="600"
-          fill="var(--text-primary)"
-        >
+        <div class="chart-tooltip-date">
           {fmtDateWeekday(hoverD.date)}{dayContextLabel(hoverD)
             ? " · " + dayContextLabel(hoverD)
             : ""}
-        </text>
-        <!-- Balance -->
-        <text
-          x={tooltipX + 9}
-          y={tooltipY + 34}
-          font-size="11"
-          fill="var(--text-secondary)"
-        >
+        </div>
+        <div class="chart-tooltip-balance">
           {$t("Balance")}: {fmtBal(hoverD.cumulative_min)}
-        </text>
-        <!-- Daily diff -->
-        <text
-          x={tooltipX + 9}
-          y={tooltipY + 51}
-          font-size="11"
-          fill="var(--text-tertiary)"
-        >
-          {$t("Daily diff")}: {fmtBal(hoverD.diff_min)}
-        </text>
+        </div>
+        <div>{$t("Daily diff")}: {fmtBal(hoverD.diff_min)}</div>
         <!-- Admin booking: part of the daily diff above, named separately so
              a jump the worked hours cannot explain is never a mystery. -->
         {#if hoverAdjustmentMin}
-          <text
-            x={tooltipX + 9}
-            y={tooltipY + 68}
-            font-size="11"
-            fill="var(--text-tertiary)"
-          >
+          <div>
             {$t("Flextime adjustment")}: {fmtBal(hoverAdjustmentMin)}
-          </text>
+          </div>
         {/if}
-      {/if}
-    </svg>
+      </div>
+    {/if}
 
     <!-- ── Legend ── -->
     {#if legendItems.length}
@@ -617,6 +598,8 @@
 <style>
   /* Chart area: drags/taps should never select surrounding text. */
   .chart-root {
+    /* The tooltip is placed relative to the chart. */
+    position: relative;
     user-select: none;
     -webkit-user-select: none;
   }
@@ -624,6 +607,31 @@
   .chart-svg {
     display: block;
     overflow: visible;
+  }
+
+  .chart-tooltip {
+    position: absolute;
+    width: max-content;
+    padding: 6px 9px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-md);
+    color: var(--text-tertiary);
+    font-size: 0.6875rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    /* The chart underneath keeps following the pointer. */
+    pointer-events: none;
+  }
+
+  .chart-tooltip-date {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .chart-tooltip-balance {
+    color: var(--text-secondary);
   }
 
   .chart-legend {
