@@ -504,7 +504,10 @@
           error = $t("Weekly hours are required.");
           return;
         }
-        if (parsed <= 0) {
+        // Somebody who tracks no time has no target hours, so 0 is a normal
+        // value for them and must not block saving the rest of the form. Only
+        // admins can be without time tracking.
+        if (parsed < 0 || (parsed === 0 && tracks_time)) {
           error = $t("Weekly hours must be greater than 0 for this role.");
           return;
         }

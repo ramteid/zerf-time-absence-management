@@ -2762,6 +2762,8 @@ re-validated server-side, independent of what the client sends:
 
 - Admins with `tracks_time=false` cannot create, view, or export their own
   time entries, absences, or reports.
+- They have no target hours, so their weekly hours can be 0. Hours are only
+  required once time tracking is switched on for them.
 - They retain full access to team management, approval workflows, the calendar,
   and the Settings panel.
 - The navigation bar automatically hides Time and Absences links for these

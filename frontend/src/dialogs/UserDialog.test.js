@@ -692,6 +692,69 @@ describe("UserDialog", () => {
     );
   });
 
+  it("saves an admin without time tracking whose weekly hours are 0", async () => {
+    // Somebody who tracks no time has no target hours and is stored with 0.
+    // The dialog used to insist on more than 0, so nothing about such an
+    // account could be changed, not even its email address. Once time tracking
+    // is switched on, the hours are a target again and have to be entered.
+    apiMock.mockImplementation(async (path) => {
+      if (path === "/users") return [];
+      if (path === "/users/7/leave-accounts") return userLeaveAccounts();
+      return {};
+    });
+    component = mount(UserDialog, {
+      target,
+      props: {
+        template: {
+          id: 7,
+          first_name: "Pat",
+          last_name: "Pureadmin",
+          role: "admin",
+          email: "pat@example.com",
+          weekly_hours: 0,
+          workdays_per_week: 5,
+          start_date: "2023-01-01",
+          approver_ids: [],
+          active: true,
+          tracks_time: false,
+        },
+        onClose: vi.fn(),
+      },
+    });
+    await waitForText(target, "Edit User");
+    await settle();
+
+    const saveButton = [...target.querySelectorAll("button")].find(
+      (button) => button.textContent.trim() === "Save",
+    );
+    const timeTrackingToggle = target.querySelector(".field-toggle-row button");
+    const updateCalls = () =>
+      apiMock.mock.calls.filter(
+        ([path, options]) => path === "/users/7" && options?.method === "PUT",
+      );
+    apiMock.mockClear();
+
+    timeTrackingToggle.click();
+    await settle();
+    saveButton.click();
+    await settle();
+    expect(target.textContent).toContain(
+      "Weekly hours must be greater than 0 for this role.",
+    );
+    expect(updateCalls()).toHaveLength(0);
+
+    timeTrackingToggle.click();
+    await settle();
+    saveButton.click();
+    await settle();
+    expect(updateCalls()).toHaveLength(1);
+    expect(updateCalls()[0][1].body).toMatchObject({
+      role: "admin",
+      weekly_hours: 0,
+      tracks_time: false,
+    });
+  });
+
   it("dates a change of working days and sends no date when nothing changed", async () => {
     // Hours and working days change from one date. Before this the days had
     // no date at all and always changed on the day of saving, so hours dated
