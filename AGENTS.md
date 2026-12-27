@@ -1218,7 +1218,8 @@ Supported languages: `en` (en-US) and `de` (de-DE). Stored in localStorage key `
 - **Data at rest**: [pg_tde](https://docs.percona.com/pg-tde/) (Percona Transparent Data Encryption) encrypts all tables and WAL segments at the PostgreSQL storage layer. The pg_tde principal key is auto-generated on first start, then encrypted with `ZERF_DB_ENCRYPTION_KEY` (AES-256-CBC, PBKDF2) and stored as `pg_tde_keyring.enc` in the data volume. On each container start the custom entrypoint decrypts the blob into a Docker-managed in-memory tmpfs (`/var/lib/pg_tde_keyring`); no elevated container capabilities are needed.
 - **Backups**: Each backup is a zip archive (`zerf-<ts>.zip`) whose `dump.enc` entry is AES-256-CBC encrypted (PBKDF2, 100 000 iterations) using the same `ZERF_DB_ENCRYPTION_KEY`. One key governs both layers.
 - **Audit log**: All mutations logged with JSON snapshots; passwords and secrets never logged
-- **Password reset**: One-time 1h tokens, forced change on first login
+- **Password reset**: One-time 1h tokens, forced change on first login. Open reset links are withdrawn whenever the password is set another way (own change, admin reset) or the email address changes (`SessionDb::delete_reset_tokens_for_user_tx`, `delete_reset_tokens_if_email_changes_tx`)
+- **Outbound uploads**: the Nextcloud client connects only to addresses it has checked (no private or reserved ranges) and follows a redirect only on that same host over https (`services::nextcloud::same_host_redirects`)
 
 ## Deployment
 

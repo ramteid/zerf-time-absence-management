@@ -59,8 +59,11 @@ Out of scope (v1): payroll integrations, SSO, multi-tenant isolation.
 * **Generated temporary passwords** (16 chars, mixed-class) come from `OsRng`
   (the OS CSPRNG), never from the thread RNG.
 * **Self-service password reset** requires SMTP plus `ZERF_PUBLIC_URL`, stores
-  only SHA-256 token hashes, allows one live token per user, and consumes the
-  token atomically during password change.
+  only SHA-256 token hashes, and consumes the token atomically during password
+  change. Using one link withdraws the user's other open links. So does every
+  other way the password is set (the user's own change, an admin reset) and a
+  change of the email address the links were sent to, so an older link cannot
+  undo a newer password and an old mailbox cannot take the account over.
 
 ## Sessions
 
@@ -150,7 +153,9 @@ server-forced approver.
   must be `https` share URLs, and the target host is resolved and **rejected when
   it maps to a loopback, private, link-local, or cloud-metadata address**
   (`169.254.169.254`), with the validated IPs pinned for the request as a
-  DNS-rebinding defence.
+  DNS-rebinding defence. A redirect is followed only while it stays on that
+  validated host over `https`; any other redirect ends the upload, so a share
+  URL that passes the check cannot hand the request on to an internal address.
 
 ## Transport & HTTP hardening
 

@@ -8,10 +8,24 @@
 # stable across Percona major releases.  An unplanned upgrade would make the
 # live database unreadable until a dump-upgrade-restore cycle is performed.
 #
-# To upgrade: (1) take a backup, (2) update this digest, (3) rebuild,
-# (4) wipe the postgres volumes, (5) start postgres (fresh init), (6) restore
-# from the backup with scripts/restore.sh.
-FROM percona/percona-distribution-postgresql:18@sha256:27a1dba816fcc4cec88f216d54e3ec86db4c1d4b16799f49800055c41606e11e
+# Currently pinned: Percona Distribution for PostgreSQL 18.7.1 (PostgreSQL
+# 18.7, pg_tde 2.2.2).
+#
+# Two kinds of upgrade, and they are not handled the same way:
+#
+# * A minor release of the same major version that keeps the pg_tde version
+#   (18.6 -> 18.7 was one) leaves the data files as they are. Take a backup,
+#   update this digest, stop the old container (it shuts down cleanly, see
+#   stop_signal in docker-compose-local.yml) and start the new image on the
+#   same volumes. Going back to the previous digest works the same way.
+#   Check the release notes first: they say when a minor release needs more
+#   than new binaries.
+#
+# * A new major version, or a release that changes pg_tde, cannot read the
+#   old data directory: (1) take a backup, (2) update this digest,
+#   (3) rebuild, (4) wipe the postgres volumes, (5) start postgres (fresh
+#   init), (6) restore from the backup with scripts/restore.sh.
+FROM percona/percona-distribution-postgresql:18@sha256:9df9e96bac437b2964f77119aaa697fb4774de35c89d43b47f4933b83bd6fc4e
 
 # We need root to install packages and copy our scripts into system paths.
 # The base image switches to USER 26 (postgres) before its ENTRYPOINT;

@@ -8,6 +8,16 @@ services:
       dockerfile: postgres.Dockerfile
     container_name: zerf-postgres
     restart: unless-stopped
+    # Stop with SIGINT, PostgreSQL's "fast shutdown": open transactions are
+    # rolled back, connections are closed and the server writes a clean
+    # checkpoint. Docker's default SIGTERM is the "smart shutdown", which
+    # waits for every client to disconnect on its own. The app keeps its
+    # connections open, so that wait never ended and Docker killed the
+    # server after ten seconds, leaving the next start to run crash recovery.
+    # The grace period is generous on purpose: a checkpoint on a slow disk
+    # must not be cut short.
+    stop_signal: SIGINT
+    stop_grace_period: 2m
     security_opt:
       - no-new-privileges:true
     # Drop all Linux capabilities, then re-add only the minimal set the
