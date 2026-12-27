@@ -253,11 +253,13 @@ impl AbsenceCategoryDb {
         .await?)
     }
 
-    /// Replace the full set of employees enabled for an absence category, in
-    /// the caller-owned transaction. Duplicate ids in `user_ids` are
-    /// tolerated (deduplicated) rather than raising a primary-key conflict;
-    /// an id that doesn't correspond to a real user raises a client-facing
-    /// `BadRequest` instead of a generic 500.
+    /// Replace the set of employees enabled for an absence category, in the
+    /// caller-owned transaction. Archived people are left as they are, whether
+    /// the list names them or not: they are not offered in the dialog that
+    /// saves it, and they need their categories back when they are restored.
+    /// Duplicate ids in `user_ids` are tolerated (deduplicated) rather than
+    /// raising a primary-key conflict; an id that doesn't correspond to a real
+    /// user raises a client-facing `BadRequest` instead of a generic 500.
     ///
     /// The caller owns the transaction (rather than this method opening its
     /// own, as it used to) because for leave-account categories the access
@@ -269,11 +271,15 @@ impl AbsenceCategoryDb {
         user_ids: &[i64],
     ) -> AppResult<()> {
         let unique_ids: std::collections::HashSet<i64> = user_ids.iter().copied().collect();
-        sqlx::query("DELETE FROM user_absence_category_access WHERE category_id = $1")
-            .bind(category_id)
-            .execute(&mut *tx)
-            .await?;
-        for user_id in unique_ids {
+        let archived_ids = super::UserDb::archived_user_ids_tx(&mut *tx).await?;
+        sqlx::query(
+            "DELETE FROM user_absence_category_access WHERE category_id = $1 \
+             AND user_id IN (SELECT id FROM users WHERE archived_at IS NULL)",
+        )
+        .bind(category_id)
+        .execute(&mut *tx)
+        .await?;
+        for user_id in unique_ids.difference(&archived_ids).copied() {
             sqlx::query(
                 "INSERT INTO user_absence_category_access (user_id, category_id) VALUES ($1, $2)",
             )

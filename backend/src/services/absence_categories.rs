@@ -171,10 +171,18 @@ pub async fn set_category_users(
 
     let current_year = crate::services::settings::app_current_year(&app_state.pool).await;
     let next_year = current_year + 1;
-    let new_ids: std::collections::HashSet<i64> = user_ids.iter().copied().collect();
 
     let mut transaction = app_state.db.users.begin().await?;
     crate::services::auth::lock_user_graph(&mut transaction).await?;
+    // Archived people keep their access and their leave account. They are not
+    // offered in the dialog, so the list says nothing about them, and zeroing
+    // their account would falsify it for good.
+    let archived_ids = UserDb::archived_user_ids_tx(&mut transaction).await?;
+    let new_ids: std::collections::HashSet<i64> = user_ids
+        .iter()
+        .copied()
+        .filter(|user_id| !archived_ids.contains(user_id))
+        .collect();
     // Read the current access set under the lock, not before it, so a
     // concurrent access edit for the same category cannot make this diff
     // stale between the read and the write below.
@@ -182,6 +190,7 @@ pub async fn set_category_users(
         AbsenceCategoryDb::enabled_user_ids_tx(&mut transaction, category_id)
             .await?
             .into_iter()
+            .filter(|user_id| !archived_ids.contains(user_id))
             .collect();
     let removed_ids: Vec<i64> = previous_ids.difference(&new_ids).copied().collect();
     let added_ids: Vec<i64> = new_ids.difference(&previous_ids).copied().collect();

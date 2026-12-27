@@ -1081,6 +1081,18 @@ impl UserDb {
         Ok(())
     }
 
+    /// Ids of everybody in the archive. The category dialogs do not list these
+    /// people, so a list saved there says nothing about them.
+    pub async fn archived_user_ids_tx(
+        tx: &mut sqlx::PgConnection,
+    ) -> AppResult<std::collections::HashSet<i64>> {
+        let ids: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM users WHERE archived_at IS NOT NULL")
+                .fetch_all(tx)
+                .await?;
+        Ok(ids.into_iter().collect())
+    }
+
     /// Archive a user: set active=FALSE and archived_at=NOW().
     /// Archived users cannot log in and are excluded from active user lists.
     pub async fn archive_tx(tx: &mut sqlx::PgConnection, id: i64) -> AppResult<()> {

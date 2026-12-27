@@ -729,3 +729,84 @@ async fn new_user_excluded_from_leave_account_seeds_zero_entitlement() {
 
     app.cleanup().await;
 }
+
+/// Whether `user_id` is on the access list `path` returns.
+async fn has_access(admin: &crate::common::TestClient, path: &str, user_id: i64) -> bool {
+    let (st, body) = admin.get(path).await;
+    assert_eq!(st, StatusCode::OK, "{path}: {body}");
+    body.as_array()
+        .expect("user ids array")
+        .iter()
+        .any(|value| value.as_i64() == Some(user_id))
+}
+
+/// The category dialogs do not list archived people, so the list they save
+/// says nothing about them. Taking it as "not ticked" removed every archived
+/// person from the category and set their leave account to zero the next time
+/// anybody saved it, and restoring the person did not bring either back.
+#[tokio::test]
+async fn saving_a_category_leaves_archived_people_untouched() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (lead_id, _lead_pw, emp_id, _emp_pw, _monday_iso, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "archacc").await;
+
+    let (st, body) = admin
+        .post(
+            "/api/v1/absence-categories",
+            &json!({
+                "name": "Archived Access Account", "color": "#336699",
+                "cost_type": "vacation",
+                "leave_account_default_days": 4,
+                "leave_account_carryover_expiry": "12-31"
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "create leave-account category: {body}");
+    let leave_cat_id = id(&body);
+
+    let (st, body) = admin
+        .post(&format!("/api/v1/users/{emp_id}/archive"), &json!({}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "archive: {body}");
+
+    // Both lists are saved without the archived person, as the dialogs do.
+    let category_users = format!("/api/v1/categories/{cat_id}/users");
+    let absence_category_users = format!("/api/v1/absence-categories/{leave_cat_id}/users");
+    for path in [&category_users, &absence_category_users] {
+        let (st, body) = admin.put(path, &json!({"user_ids": [1]})).await;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+        assert!(
+            has_access(&admin, path, emp_id).await,
+            "the archived person keeps access: {path}"
+        );
+        assert!(
+            !has_access(&admin, path, lead_id).await,
+            "somebody the dialog lists and nobody ticked loses it: {path}"
+        );
+    }
+
+    // Restored, the person has the category and the leave days as before.
+    let (st, body) = admin
+        .post(
+            &format!("/api/v1/users/{emp_id}/restore"),
+            &json!({"approver_ids": [lead_id]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "restore: {body}");
+    let (st, accounts) = admin
+        .get(&format!("/api/v1/users/{emp_id}/leave-accounts"))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let account = accounts
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["category_id"].as_i64() == Some(leave_cat_id))
+        })
+        .expect("the leave account is still there");
+    assert_eq!(account["base_days"].as_i64(), Some(4), "{account}");
+    assert_eq!(account["current_year_days"].as_i64(), Some(4), "{account}");
+
+    app.cleanup().await;
+}
