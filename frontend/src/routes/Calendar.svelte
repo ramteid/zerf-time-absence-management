@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from "svelte";
   import { api } from "../api.js";
   import {
     path,
@@ -20,6 +21,7 @@
     appTodayIsoDate,
     fmtDate,
   } from "../format.js";
+  import { onTabReturn } from "../lib/app/tabReturn.js";
   import Icon from "../Icons.svelte";
   import Dialog from "../Dialog.svelte";
   import {
@@ -193,6 +195,7 @@
         ].join(":")
       : "";
   $: loadKey && load().catch(() => {});
+  onDestroy(onTabReturn(() => load().catch(() => {})));
 
   $: holidayByDate = new Map(
     holidays.map((holiday) => [holiday.holiday_date, holiday.name]),

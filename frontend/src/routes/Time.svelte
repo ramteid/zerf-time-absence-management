@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from "svelte";
   import {
     categories,
     currentUser,
@@ -9,6 +10,7 @@
   } from "../stores.js";
   import { t, formatHours } from "../i18n.js";
   import { confirmDialog } from "../confirm.js";
+  import { onTabReturn } from "../lib/app/tabReturn.js";
   import {
     monday,
     addDays,
@@ -127,6 +129,7 @@
   $: if ($path.startsWith("/time")) {
     loadWeek(requestedWeek);
   }
+  onDestroy(onTabReturn(() => loadWeek(requestedWeek)));
 
   function gotoWeek(offsetDays) {
     if (!weekFrom) return;

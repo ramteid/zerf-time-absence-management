@@ -1,10 +1,11 @@
 <script>
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { get } from "svelte/store";
   import { categories, currentUser, path, settings, toast } from "../stores.js";
   import { t } from "../i18n.js";
   import { isoDate, appTodayDate, addDays } from "../format.js";
   import { confirmDialog } from "../confirm.js";
+  import { onTabReturn } from "../lib/app/tabReturn.js";
   import { isAssistantUser, tracksOwnTime } from "../rolePolicy.js";
   import {
     approveAbsenceById,
@@ -337,10 +338,14 @@
     loadPayrollContent();
   }
 
-  load();
-  loadChart();
-  loadOvertimeSummary();
-  loadPastMonthSubmissionStatus();
+  function loadAll() {
+    load();
+    loadChart();
+    loadOvertimeSummary();
+    loadPastMonthSubmissionStatus();
+  }
+  loadAll();
+  onDestroy(onTabReturn(loadAll));
 
   // ── Reactive derivations: overtime balance ────────────────────────────────────
 

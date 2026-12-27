@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import {
     api,
     csrfToken,
@@ -29,11 +29,10 @@
   import Login from "./routes/Login.svelte";
   import Setup from "./routes/Setup.svelte";
   import SettingsNav from "./routes/SettingsNav.svelte";
-  import {
-    canOpenSettings,
-    firstSettingsPage,
-    settingsRouteAccess,
-  } from "./lib/app/settingsNav.js";
+  import { canOpenSettings } from "./lib/app/settingsNav.js";
+  import { resolveTargetPath } from "./lib/app/routeTarget.js";
+  import { announceTabReturn } from "./lib/app/tabReturn.js";
+  import { appTodayIsoDate } from "./format.js";
 
   let booting = true;
   let bootNetworkError = false;
@@ -163,7 +162,21 @@
         handleSessionExpired();
       }
       // Network errors during tab-focus check are intentionally ignored.
+      return;
     }
+    // Pages remember which day it is. Somebody who comes back on a later day
+    // gets the page built anew, except in the settings, which know no "today"
+    // and may hold unsaved changes.
+    const today = appTodayIsoDate($settings?.timezone);
+    if (today !== pageDay && !isSettings) {
+      pageDay = today;
+      return;
+    }
+    // Otherwise the page stays as it is. Pages that show other people's
+    // changes reload their data in place, once a page this person may no
+    // longer open has been replaced.
+    await tick();
+    announceTabReturn();
   }
 
   onMount(async () => {
@@ -174,6 +187,7 @@
       _sessionExpiredHandling = false;
     });
     await loadSettings();
+    pageDay = appTodayIsoDate($settings?.timezone);
     try {
       const status = await api("/auth/setup-status");
       needsSetup = !!status?.needs_setup;
@@ -255,49 +269,26 @@
     "/settings/audit-log": () => import("./routes/AdminAuditLog.svelte"),
     "/settings/system-log": () => import("./routes/AdminSystemLog.svelte"),
   };
-  // Addresses that moved. "/settings/upload" held backups and timesheets on
-  // one page; a bookmark to it now opens the backups page.
-  const movedRoutes = {
-    "/settings/upload": "/settings/backups",
-  };
   const notFoundLoader = () => import("./routes/NotFound.svelte");
 
-  const routeAccess = {
-    "/time": (user) => user?.tracks_time !== false,
-    "/absences": (user) => user?.tracks_time !== false,
-    "/calendar": (user) =>
-      user?.tracks_time !== false || !!user?.permissions?.can_view_team_reports,
-    "/dashboard": (user) => !!user?.permissions?.can_view_dashboard,
-    "/reports": (user) => !!user?.permissions?.can_view_reports,
-    // One check per settings page, taken from the same list the settings menu
-    // is built from, so the menu and the guard cannot disagree.
-    ...settingsRouteAccess(),
-  };
-
-  $: routePromise = resolveRoute(pathname, $currentUser);
+  // The page depends on this path alone, not on the user object. The user is
+  // re-read every time the browser tab is shown again; as long as the path
+  // stays the same, the open page is kept, including everything typed into it.
+  $: targetPath = resolveTargetPath(pathname, $currentUser);
+  $: routePromise = targetPath === null ? null : loadRoute(targetPath);
+  // The day the open page was built on; see onFocus.
+  let pageDay = appTodayIsoDate();
+  $: pageKey = `${targetPath} ${pageDay}`;
+  $: if (targetPath !== null && targetPath !== pathname) {
+    correctAddress(targetPath);
+  }
   $: document.title = $settings?.organization_name
     ? `${$t("Time tracking")} - ${$settings.organization_name}`
     : $t("Time tracking");
   // Show the settings menu whenever the user is in the /settings/* area and
   // may open at least one settings page (admins and team leads).
   $: isSettings =
-    pathname.startsWith("/settings") && canOpenSettings($currentUser);
-
-  function preferredHome(user) {
-    const dashboardAvailable = (user?.nav || []).some(
-      (item) => item?.key === "Dashboard" || item?.href === "/dashboard",
-    );
-    return user?.home && user.home !== "/" && user.home !== ""
-      ? user.home
-      : dashboardAvailable
-        ? "/dashboard"
-        : "/time";
-  }
-
-  function canAccessRoute(path, user) {
-    const check = routeAccess[path];
-    return check ? check(user) : true;
-  }
+    !!targetPath?.startsWith("/settings") && canOpenSettings($currentUser);
 
   function componentFromModule(loader) {
     return loader().then((module) => module.default);
@@ -307,70 +298,11 @@
     return componentFromModule(routeLoaders[path] || notFoundLoader);
   }
 
-  function resolveRoute(p, user) {
-    debugLog("route:resolve", {
-      inputPath: p,
-      userHome: user?.home ?? null,
-      mustChangePassword: !!user?.must_change_password,
-      mustConfigureSettings: !!user?.must_configure_settings,
-    });
-    if (!user) return null;
-
-    // Resolve redirects without side-effects — just return the target component
-    // directly so the reactive chain never yields null for a logged-in user.
-    if (p === "/" || p === "" || p === "/settings") {
-      // "/settings" (no sub-path) leads to the first page of this person's
-      // settings menu; somebody without any settings page goes home.
-      const settingsDest = firstSettingsPage(user) ?? preferredHome(user);
-      const dest = user.must_change_password
-        ? "/account"
-        : user.must_configure_settings
-          ? "/settings/general"
-          : p === "/settings"
-            ? settingsDest
-            : preferredHome(user);
-      debugLog("route:redirect-home", { dest });
-      // Update the URL bar (deferred so we don't mutate stores mid-reactive-cycle)
-      setTimeout(() => go(dest, false), 0);
-      return loadRoute(dest);
-    }
-    if (user.must_change_password && p !== "/account") {
-      debugLog("route:redirect-password-change");
-      setTimeout(() => go("/account", false), 0);
-      return loadRoute("/account");
-    }
-    // Only redirect to settings setup when the password is already in order,
-    // so an admin with both flags can complete the password change first.
-    if (
-      user.must_configure_settings &&
-      !user.must_change_password &&
-      p !== "/settings/general"
-    ) {
-      debugLog("route:redirect-configure-settings");
-      setTimeout(() => go("/settings/general", false), 0);
-      return loadRoute("/settings/general");
-    }
-    if (movedRoutes[p]) {
-      const dest = movedRoutes[p];
-      debugLog("route:redirect-moved", { inputPath: p, dest });
-      setTimeout(() => go(dest, false), 0);
-      return resolveRoute(dest, user);
-    }
-    if (routeLoaders[p] && !canAccessRoute(p, user)) {
-      const dest = preferredHome(user);
-      debugLog("route:redirect-unauthorized", {
-        inputPath: p,
-        dest,
-      });
-      setTimeout(() => go(dest, false), 0);
-      return loadRoute(dest);
-    }
-    const routeExists = !!routeLoaders[p];
-    debugLog("route:resolved", {
-      inputPath: p,
-      resolved: routeExists ? p : "not-found",
-    });
-    return loadRoute(p);
+  // Deferred, so that no store changes while Svelte is still working through
+  // the statements that led here.
+  function correctAddress(target) {
+    debugLog("route:redirect", { target });
+    setTimeout(() => go(target, false), 0);
   }
 
   // Intercept data-link clicks
@@ -421,7 +353,7 @@
       <div class="settings-shell">
         <SettingsNav />
         <div class="settings-main">
-          {#key pathname}
+          {#key pageKey}
             {#await routePromise}
               <p class="zf-loading">{$t("Loading...")}</p>
             {:then route}
@@ -431,7 +363,7 @@
         </div>
       </div>
     {:else}
-      {#key pathname}
+      {#key pageKey}
         {#await routePromise}
           <p class="zf-loading">{$t("Loading...")}</p>
         {:then route}

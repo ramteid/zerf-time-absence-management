@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from "svelte";
   import { api } from "../api.js";
   import { currentUser, settings, toast } from "../stores.js";
   import { t, absenceKindLabel, statusLabel, formatDayCount } from "../i18n.js";
@@ -7,6 +8,7 @@
   import AbsenceDialog from "../dialogs/AbsenceDialog.svelte";
   import AbsenceDetailDialog from "../dialogs/AbsenceDetailDialog.svelte";
   import { confirmDialog } from "../confirm.js";
+  import { onTabReturn } from "../lib/app/tabReturn.js";
   import LeaveAccountCard from "../lib/ui/LeaveAccountCard.svelte";
 
   let absences = [];
@@ -62,6 +64,7 @@
   $: if (selectedYear) {
     load();
   }
+  onDestroy(onTabReturn(load));
 
   function handleDialogClose(changed, savedAbsence = null) {
     showDialog = null;
