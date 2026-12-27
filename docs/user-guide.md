@@ -780,6 +780,13 @@ month is missing. Only the month's own days count, so whatever you are still
 booking in the new month never makes the old one look unfinished, and handing
 in the last days of a month settles it even though the week itself runs on.
 
+If you did not book the last days of the old month at all, handing in the rest
+of the week settles the old month too: the week is submitted, and which of its
+days you worked makes no difference. For example, the month ends on a Monday
+you had no hours on, and you hand in Tuesday to Friday. It does not work the
+other way round: handing in the last days of the old month early says nothing
+about the first days of the new one, so the new month still waits for them.
+
 ### Important: non-crediting entries affect completeness
 
 Non-crediting entries count toward the submission check just like crediting
@@ -1151,8 +1158,10 @@ Zerf distinguishes between workflow coverage and work-credit math.
   whole: a week that reaches beyond the start or the end of the period is
   counted completely, and it makes no difference on how many days of it you
   booked. In a month view only that month's own days decide — hand in the last
-  days of the month and the week counts, whatever you book afterwards. A freely
-  chosen range judges its boundary weeks as whole weeks. Weeks in which you had
+  days of the month and the week counts, whatever you book afterwards. If you
+  booked nothing on those last days, the week counts once you hand in its days
+  in the new month. A freely chosen range judges its boundary weeks as whole
+  weeks. Weeks in which you had
   nothing to hand in are not counted. For example, a month that begins on a
   Saturday does not count its first weekend as a week. The same goes for a week
   in which public holidays and absences cover all your working days. A week in
@@ -1161,7 +1170,8 @@ Zerf distinguishes between workflow coverage and work-credit math.
   currently working joins the count on its Friday. You can submit it earlier,
   as soon as you know you will not book anything else in it. Missing weeks are
   always named first; the note about the current week only appears when
-  nothing else is missing. The tile is not shown for assistants or for users
+  nothing else is missing, and not at all in a week in which public holidays and
+  absences cover all your working days. The tile is not shown for assistants or for users
   without weekly hours, who have no submission duty.
 - Team leads and admins additionally see an **Employee** / **Team** switch at
   the top of the page. The Employee tab shows one person's report at a time

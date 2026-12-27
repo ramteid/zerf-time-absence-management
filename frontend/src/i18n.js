@@ -92,7 +92,7 @@ const TRANSLATIONS = {
       "Used to calculate the prorated leave-account entitlement for employees who already worked before they started using the application. Leave empty to use the start date.",
     "Counts as work": "Counts as work",
     help_submission_status:
-      "How many weeks of the selected period have been submitted. A week counts as submitted no matter how many days were booked in it; a week that overlaps the start or end of the period counts as a whole week. Weeks in which there was nothing to submit are not counted, for example when only a weekend of the week falls into the period, or when public holidays and absences cover all of its working days. The week currently running counts from its Friday, when it is effectively over and can be submitted.",
+      "How many weeks of the selected period have been submitted. A week counts as submitted no matter how many days were booked in it. A week that runs across the turn of a month belongs to both months: once it is submitted it is settled for the old month, even if only days of the new month were booked, while the new month waits for its own days. In a custom range such a week counts as a whole. Weeks in which there was nothing to submit are not counted, for example when only a weekend of the week falls into the period, or when public holidays and absences cover all of its working days. The week currently running counts from its Friday, when it is effectively over and can be submitted.",
     Approvals: "Approvals",
     "All approved": "All approved",
     Incomplete: "Incomplete",
@@ -1391,7 +1391,7 @@ const TRANSLATIONS = {
     help_medical_certificate_relevant:
       "Tage dieser Kategorie zählen als Krankheitstage am Stück. Ab wie vielen Tagen eine Krankschreibung (eAU) nötig ist, steht unter Einstellungen → Regeln. Ist die Zahl erreicht, zeigt der Antrag den Hinweis, eine eAU zu besorgen. Mit den anderen Optionen hier hat das nichts zu tun.",
     help_submission_status:
-      "Zeigt, wie viele Wochen des gewählten Zeitraums eingereicht sind. Eine Woche zählt als eingereicht, egal an wie vielen Tagen gebucht wurde; eine Woche, die über Anfang oder Ende des Zeitraums hinausragt, zählt als ganze Woche. Wochen, in denen nichts einzureichen war, zählen nicht mit, etwa wenn von der Woche nur ein Wochenende in den Zeitraum fällt oder wenn Feiertage und Abwesenheiten alle ihre Arbeitstage abdecken. Die laufende Woche zählt ab ihrem Freitag mit, wenn sie praktisch vorbei ist und eingereicht werden kann.",
+      "Zeigt, wie viele Wochen des gewählten Zeitraums eingereicht sind. Eine Woche zählt als eingereicht, egal an wie vielen Tagen gebucht wurde. Eine Woche über den Monatswechsel gehört zu beiden Monaten: Ist sie eingereicht, ist sie für den alten Monat erledigt, auch wenn nur Tage im neuen Monat gebucht wurden. Der neue Monat wartet auf seine eigenen Tage. Bei freiem Zeitraum zählt eine solche Woche als Ganzes. Wochen, in denen nichts einzureichen war, zählen nicht mit, etwa wenn von der Woche nur ein Wochenende in den Zeitraum fällt oder wenn Feiertage und Abwesenheiten alle ihre Arbeitstage abdecken. Die laufende Woche zählt ab ihrem Freitag mit, wenn sie praktisch vorbei ist und eingereicht werden kann.",
     Approvals: "Genehmigungen",
     "All approved": "Alle genehmigt",
     Incomplete: "Unvollständig",

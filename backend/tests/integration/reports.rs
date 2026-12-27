@@ -3060,6 +3060,132 @@ async fn a_finished_month_is_settled_by_its_own_days() {
     app.cleanup().await;
 }
 
+/// The month's last day falls in a week that runs on into the new month. Nobody
+/// worked on it, and the days of the new month are handed in: the week is
+/// submitted, so the old month has nothing left to ask for. It used to read
+/// "weeks missing" for good, on every screen, and its timesheet was never
+/// archived.
+#[tokio::test]
+async fn a_week_handed_in_after_the_month_end_settles_the_old_month() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (lead_id, lead_pw, _emp_id, _emp_pw, _monday, cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "month-turn").await;
+    let lead = login_change_pw(&app, "lead-month-turn@example.com", &lead_pw).await;
+
+    // A finished month whose last day is a Monday. The year before the
+    // reference date has no seeded holidays, and every calendar year has at
+    // least one such month before December.
+    let previous_year = reference_date().year_number() - 1;
+    let month_end = (1..=11)
+        .filter_map(|month| ymd(previous_year, month, 1))
+        .map(|first_day| first_day.last_of_month())
+        .find(|day| day.weekday() == jiff::civil::Weekday::Monday)
+        .expect("every calendar year has a month before December that ends on a Monday");
+    let old_month = month_end.strftime("%Y-%m").to_string();
+    let new_month_day = month_end + Days::new(1);
+
+    // Starting on that Monday leaves the old month exactly one week to judge.
+    let (st, body) = admin
+        .post(
+            "/api/v1/users",
+            &json!({
+                "email": "month-turn@example.com",
+                "first_name": "Mia",
+                "last_name": "Monthturn",
+                "role": "employee",
+                "weekly_hours": 39,
+                "start_date": iso(month_end),
+                "approver_ids": [lead_id],
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "create employee: {body}");
+    let employee_id = id(&body);
+    let employee = login_change_pw(&app, "month-turn@example.com", &temp_pw(&body)).await;
+    let export_ready = || async {
+        zerf::services::reports::all_weeks_ready_for_timesheet_export(
+            &app.state.pool,
+            employee_id,
+            month_end.first_of_month(),
+            month_end,
+            month_end,
+            false,
+        )
+        .await
+        .expect("export gate")
+    };
+
+    assert_eq!(month_week_counts(&employee, &old_month).await, (0, 1));
+    assert!(!export_ready().await, "nothing of the week is handed in");
+
+    book_and_approve_days(&employee, &lead, &[new_month_day], cat_id, 240).await;
+
+    assert_eq!(
+        month_week_counts(&employee, &old_month).await,
+        (1, 1),
+        "the week is handed in, so the old month counts it"
+    );
+    let (st, report) = employee
+        .get(&format!("/api/v1/reports/month?month={old_month}"))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(report["weeks_all_submitted"], json!(true), "{report}");
+    assert_eq!(report["weeks_all_approved"], json!(true), "{report}");
+    assert!(
+        export_ready().await,
+        "and its timesheet is no longer held back"
+    );
+
+    app.cleanup().await;
+}
+
+/// Somebody who is away for the whole running week has nothing to submit, so the
+/// week has no status. It used to be announced as a draft.
+#[tokio::test]
+async fn a_running_week_with_nothing_due_has_no_status() {
+    let app = TestApp::spawn().await;
+    let admin = admin_login(&app).await;
+    let (_lead_id, _lead_pw, _emp_id, emp_pw, _monday, _cat_id) =
+        bootstrap_team_with_suffix(&app, &admin, false, "away-this-week").await;
+    let employee = login_change_pw(&app, "emp-away-this-week@example.com", &emp_pw).await;
+
+    let today = reference_date();
+    let running_monday = zerf::time_calc::week_monday(today);
+    let month = today.strftime("%Y-%m").to_string();
+    let week_status = || async {
+        let (st, report) = employee
+            .get(&format!("/api/v1/reports/month?month={month}"))
+            .await;
+        assert_eq!(st, StatusCode::OK, "month report: {report}");
+        report["current_week_status"].clone()
+    };
+    let request_leave = |from: Date, to: Date| {
+        let body = json!({"kind": "vacation", "start_date": iso(from), "end_date": iso(to)});
+        let employee = &employee;
+        async move {
+            let (st, body) = employee.post("/api/v1/absences", &body).await;
+            assert_eq!(st, StatusCode::OK, "request leave: {body}");
+        }
+    };
+
+    request_leave(running_monday, running_monday + Days::new(3)).await;
+    assert_eq!(
+        week_status().await,
+        json!("draft"),
+        "the Friday is still to be worked"
+    );
+
+    request_leave(running_monday + Days::new(4), running_monday + Days::new(4)).await;
+    assert_eq!(
+        week_status().await,
+        serde_json::Value::Null,
+        "every working day is covered, so there is nothing to submit"
+    );
+
+    app.cleanup().await;
+}
+
 /// A contract's target follows the weekdays it actually works.
 ///
 /// This is the rule fixed working days exist for. Somebody on Tuesday to Friday

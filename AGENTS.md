@@ -542,6 +542,14 @@ still-awaiting-a-decision query behind it: both are bounded to the month, or the
 dashboard contradicts the Submissions tile in the very same response. A freely chosen date range does *not* clamp — it is a window
 somebody is looking through, not an accounting period, so its boundary weeks are
 judged whole (`build_range_for_page` passes `None`, `build_month` clamps).
+The clamp has one deliberate exception, in `week_is_accounted_for`: a day handed
+in *after* the month's end settles the old month's days of the same week. The
+week has been handed in, so a last day of the month without a booking is a day
+nobody worked, as it would be mid-month. Without the exception such a month read
+"weeks missing" for good, with nothing left to submit in it, and its timesheet
+was never archived. It does not work forward: people hand in the last days of a
+month before the week is over, so those say nothing about the new month's days.
+A draft or rejection on the old month's own days still holds that month.
 `reports::judged_period_end` bounds the entry-status questions the same way.
 A month boundary is where the week rule and the calendar collide: a month ending
 on a Monday puts its last day in a week that is not over until after the payroll
@@ -791,7 +799,9 @@ handed in. Counting it as handed in made a month beginning on a Saturday read
 "1 of 6 weeks" for somebody who had handed in nothing, because the week before
 it reaches in with two weekend days. Bookings keep a week in the count so the
 tile cannot read "all handed in" while `check_weeks_all_submitted` still sees a
-draft on a day off.
+draft on a day off. `current_week_status` asks the same question about the
+running week: with no booking and nothing due in it there is no status, so
+somebody who is away all week is not told their week is a draft.
 
 **System Log and admin alerts** (`log_capture.rs`): every `warn!` and `error!`
 lands in `app_logs`, the admins' System Log, and every captured *error* is

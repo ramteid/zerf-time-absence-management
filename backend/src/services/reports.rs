@@ -1095,6 +1095,9 @@ async fn load_export_week_check_data(
 /// clamp, a draft booked on the 1st would hold the previous month's payroll
 /// report hostage, and handing in the month's last day would be impossible
 /// without also finishing a week that has not happened yet.
+///
+/// One thing outside the period does count: a day handed in *after* it settles
+/// the days of the same week inside it (see [`week_is_accounted_for`]).
 pub type JudgedDays = Option<(Date, Date)>;
 
 fn day_is_judged(day: Date, judged: JudgedDays) -> bool {
@@ -1115,6 +1118,15 @@ fn day_is_judged(day: Date, judged: JudgedDays) -> bool {
 /// quota: a part-timer who does their whole week in two long days had every
 /// week rejected as "incomplete" even though nothing was missing.
 ///
+/// That proof reaches back over a month's end, but not forward. A week whose
+/// days in the new month are handed in has been handed in, so a last day of the
+/// old month without a booking is a day nobody worked, exactly as it would be in
+/// the middle of a month. Looking at the old month's days alone left such a
+/// month "weeks missing" for good: there was nothing left to submit in it, and
+/// its timesheet was never archived. The other direction proves nothing, because
+/// people are asked to hand in the last days of a month before the week is over:
+/// the new month's days may simply not be booked yet.
+///
 /// A week without any such day is only accounted for when there was nothing to
 /// hand in at all: every potential workday is a public holiday, covered by an
 /// absence, or lies before the user's start date.
@@ -1134,27 +1146,29 @@ fn week_is_accounted_for(
     history: &crate::time_calc::WorkScheduleHistory,
     judged: JudgedDays,
 ) -> bool {
-    let week_days = || {
-        (0..7i64)
-            .map(|d| week_monday + Days::new(d))
-            .filter(|day| day_is_judged(*day, judged))
-    };
-
-    // One day with the required status carries the entire week. A row from
-    // before the start date is hidden everywhere and hands nothing in.
-    if week_days().any(|day| day >= user_start_date && status_check_dates.contains(&day)) {
+    // One day with the required status carries the entire week, also when it lies
+    // after the judged period (see above). A row from before the start date is
+    // hidden everywhere and hands nothing in.
+    let proof_from = judged.map_or(user_start_date, |(from, _)| from.max(user_start_date));
+    if (0..7i64)
+        .map(|d| week_monday + Days::new(d))
+        .any(|day| day >= proof_from && status_check_dates.contains(&day))
+    {
         return true;
     }
 
     // Nothing was handed in — that is only fine if nothing was due. An empty
     // iterator passes, which is the right answer for a week whose judged part
     // holds no days at all.
-    week_days().all(|day| {
-        !history.on(day).covers(day)
-            || day < user_start_date
-            || holiday_set.contains(&day)
-            || absent_days.contains(&day)
-    })
+    (0..7i64)
+        .map(|d| week_monday + Days::new(d))
+        .filter(|day| day_is_judged(*day, judged))
+        .all(|day| {
+            !history.on(day).covers(day)
+                || day < user_start_date
+                || holiday_set.contains(&day)
+                || absent_days.contains(&day)
+        })
 }
 
 /// The set of weeks (identified by their Monday) that are "fully approved" —
@@ -1483,6 +1497,11 @@ pub fn compute_current_week_status(
 /// Mirrors `submission_exempt` from `submission_status_for_month` so the
 /// dashboard's "current week open" warning is suppressed for the same users the
 /// reminder system already exempts.
+///
+/// `None` as well for a week without a booking in which nothing is due, because
+/// public holidays and absences cover every working day. Such a week has nothing
+/// to submit; calling it a draft told somebody on sick leave or on holiday that
+/// they still had a week to hand in.
 pub async fn current_week_status(
     pool: &crate::db::DatabasePool,
     user_id: i64,
@@ -1506,6 +1525,26 @@ pub async fn current_week_status(
     let (has_draft, has_submitted, has_approved, has_rejected) = reports_db
         .week_status_flags(user_id, week_monday.max(user_start_date), week_sunday)
         .await?;
+    let nothing_booked = !(has_draft || has_submitted || has_approved || has_rejected);
+    if nothing_booked {
+        // Requested absences are excused too, as everywhere the employee's own
+        // completeness is shown: they cannot book on a day a request covers.
+        let (holiday_set, absent_days, submitted_dates, incomplete_dates, schedule_history) =
+            load_week_check_data(pool, user_id, &[week_monday], true).await?;
+        let something_is_due = week_asks_for_submission(
+            week_monday,
+            &holiday_set,
+            &absent_days,
+            &submitted_dates,
+            &incomplete_dates,
+            user_start_date,
+            &schedule_history,
+            None,
+        );
+        if !something_is_due {
+            return Ok(None);
+        }
+    }
     Ok(Some(
         compute_current_week_status(has_draft, has_submitted, has_approved, has_rejected)
             .to_string(),
@@ -3573,6 +3612,63 @@ mod tests {
                 None,
             ));
         }
+    }
+
+    /// The week across a month's end. November 2026 ends on a Monday, so its last
+    /// day shares a week with 1 to 6 December.
+    ///
+    /// Somebody who did not work that Monday and hands in the days of December
+    /// has handed the week in; November used to stay "weeks missing" for good.
+    /// The other way round nothing is proven: the Monday is handed in early, as
+    /// the month-end reminder asks, and December's days may still be missing.
+    #[test]
+    fn a_week_handed_in_after_the_month_end_settles_the_old_month_only() {
+        let monday = ymd(2026, 11, 30).unwrap();
+        let november = Some((ymd(2026, 11, 1).unwrap(), monday));
+        let december = Some((ymd(2026, 12, 1).unwrap(), ymd(2026, 12, 31).unwrap()));
+        let long_ago = ymd(2020, 1, 1).unwrap();
+        let nothing = HashSet::new();
+        let handed_in = |submitted: &HashSet<Date>,
+                         incomplete: &HashSet<Date>,
+                         start_date: Date,
+                         judged: JudgedDays| {
+            check_weeks_all_submitted(
+                &[monday],
+                &nothing,
+                &nothing,
+                submitted,
+                incomplete,
+                start_date,
+                &day_count(5),
+                judged,
+            )
+        };
+
+        let tuesday_to_friday: HashSet<Date> = (1..5).map(|d| monday + Days::new(d)).collect();
+        assert!(handed_in(&tuesday_to_friday, &nothing, long_ago, november));
+        assert!(handed_in(&tuesday_to_friday, &nothing, long_ago, december));
+
+        let monday_only: HashSet<Date> = [monday].into();
+        assert!(handed_in(&monday_only, &nothing, long_ago, november));
+        assert!(!handed_in(&monday_only, &nothing, long_ago, december));
+
+        // Nothing handed in anywhere, or only drafts in December: still missing.
+        assert!(!handed_in(&nothing, &nothing, long_ago, november));
+        assert!(!handed_in(&nothing, &tuesday_to_friday, long_ago, november));
+        // A draft on November's own day has to be handed in, whatever December says.
+        assert!(!handed_in(
+            &tuesday_to_friday,
+            &monday_only,
+            long_ago,
+            november
+        ));
+        // A row from before the start date hands nothing in.
+        assert!(!handed_in(
+            &[monday + Days::new(1)].into(),
+            &nothing,
+            monday + Days::new(2),
+            december
+        ));
     }
 
     /// A week only joins the Submissions count when its judged days asked
