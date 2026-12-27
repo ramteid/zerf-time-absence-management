@@ -81,10 +81,12 @@ pub async fn team_settings_list(
     Ok(Json(settings_list))
 }
 
+/// A policy that is not sent stays as it is, so ticking one box never writes
+/// back an outdated value of the other.
 #[derive(Deserialize)]
 pub struct UpdateTeamSettings {
-    pub allow_reopen_without_approval: bool,
-    pub allow_submission_without_approval: bool,
+    pub allow_reopen_without_approval: Option<bool>,
+    pub allow_submission_without_approval: Option<bool>,
 }
 
 pub async fn team_settings_update(

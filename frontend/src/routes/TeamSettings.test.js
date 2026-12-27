@@ -207,10 +207,10 @@ describe("TeamSettings", () => {
     );
     expect(putCall).toBeTruthy();
     expect(putCall[0]).toBe("/team-settings/2");
-    // Both values travel together; only the one that was clicked changed.
+    // Only the box that was clicked is sent. The other one could be outdated
+    // by now, and sending it would undo what somebody else changed.
     expect(putCall[1].body).toEqual({
       allow_submission_without_approval: false,
-      allow_reopen_without_approval: true,
     });
   });
 });

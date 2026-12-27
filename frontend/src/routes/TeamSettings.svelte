@@ -27,16 +27,15 @@
   }
   load();
 
-  async function toggle(row) {
+  // Sends the one box that was ticked and nothing else. The other one may have
+  // been changed by somebody else since this page was opened, and sending the
+  // old value along would undo that.
+  async function toggle(row, setting) {
     saving = { ...saving, [row.user_id]: true };
     try {
       await api(`/team-settings/${row.user_id}`, {
         method: "PUT",
-        body: {
-          allow_reopen_without_approval: row.allow_reopen_without_approval,
-          allow_submission_without_approval:
-            row.allow_submission_without_approval,
-        },
+        body: { [setting]: row[setting] },
       });
       toast($t("Settings saved."), "ok");
     } catch (e) {
@@ -95,7 +94,8 @@
               <input
                 type="checkbox"
                 bind:checked={row.allow_submission_without_approval}
-                on:change={() => toggle(row)}
+                on:change={() =>
+                  toggle(row, "allow_submission_without_approval")}
                 disabled={rowDisabled(row)}
               />
               <span>{$t("Weeks")}</span>
@@ -104,7 +104,7 @@
               <input
                 type="checkbox"
                 bind:checked={row.allow_reopen_without_approval}
-                on:change={() => toggle(row)}
+                on:change={() => toggle(row, "allow_reopen_without_approval")}
                 disabled={rowDisabled(row)}
               />
               <span>{$t("Edit requests")}</span>

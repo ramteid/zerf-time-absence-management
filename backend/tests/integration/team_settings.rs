@@ -100,6 +100,29 @@ async fn team_settings_full_workflow() {
             row["allow_reopen_without_approval"], false,
             "the two policies are independent"
         );
+
+        // The page sends only the box that was ticked; the other policy must
+        // survive that, or an outdated page would undo somebody else's change.
+        let (st, _) = admin
+            .put(
+                &format!("/api/v1/team-settings/{}", emp_id),
+                &json!({"allow_reopen_without_approval": true}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "send one policy only");
+
+        let (_, body) = admin.get("/api/v1/team-settings").await;
+        let row = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["user_id"] == emp_id)
+            .expect("employee row present");
+        assert_eq!(row["allow_reopen_without_approval"], true);
+        assert_eq!(
+            row["allow_submission_without_approval"], true,
+            "a policy that is not sent stays as it is"
+        );
     }
 
     app.cleanup().await;

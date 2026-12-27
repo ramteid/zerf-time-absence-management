@@ -733,8 +733,8 @@ pub async fn team_settings_update(
     app_state: &AppState,
     requester: &User,
     target_id: i64,
-    allow_reopen_without_approval: bool,
-    allow_submission_without_approval: bool,
+    allow_reopen_without_approval: Option<bool>,
+    allow_submission_without_approval: Option<bool>,
 ) -> AppResult<()> {
     if !requester.is_lead() {
         return Err(AppError::Forbidden);
@@ -768,8 +768,8 @@ pub async fn team_settings_update(
         None, // workdays_per_week
         None, // start_date
         None, // hire_date
-        Some(allow_reopen_without_approval),
-        Some(allow_submission_without_approval),
+        allow_reopen_without_approval,
+        allow_submission_without_approval,
         None, // tracks_time
     )
     .await?;
@@ -785,8 +785,10 @@ pub async fn team_settings_update(
             "allow_submission_without_approval": previous_user.allow_submission_without_approval,
         })),
         Some(serde_json::json!({
-            "allow_reopen_without_approval": allow_reopen_without_approval,
-            "allow_submission_without_approval": allow_submission_without_approval,
+            "allow_reopen_without_approval": allow_reopen_without_approval
+                .unwrap_or(previous_user.allow_reopen_without_approval),
+            "allow_submission_without_approval": allow_submission_without_approval
+                .unwrap_or(previous_user.allow_submission_without_approval),
         })),
     )
     .await;
