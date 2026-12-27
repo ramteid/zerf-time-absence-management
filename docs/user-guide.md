@@ -2481,7 +2481,9 @@ Categories define what employees can book time against.
 - Each category has a name and a crediting flag.
 - Inactive categories are hidden from time entry forms but remain visible to
   admins for maintenance.
-- A category must be active to be used in a new time entry.
+- A category must be active to be used in a new time entry. An entry that
+  already uses the category can still be corrected and keep it, for example
+  after its week was reopened.
 - Deleting a category with existing time entries is not possible; deactivate
   instead.
 - Once a category has at least one time entry (any user, any status), the
@@ -2495,7 +2497,8 @@ Categories define what employees can book time against.
   deselecting someone is the only action needed to restrict access; new
   employees default to every existing category. Disabling a category for an
   employee only blocks *new* entries — their existing time entries in that
-  category are unaffected, and reports/exports are unchanged.
+  category stay as they are and can still be corrected, and reports/exports
+  are unchanged.
 
 #### Absence categories
 

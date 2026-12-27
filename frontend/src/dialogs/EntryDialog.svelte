@@ -20,6 +20,17 @@
   let start_time = template.start_time?.slice(0, 5) || "08:00";
   let end_time = template.end_time?.slice(0, 5) || "12:00";
   let category_id = template.category_id ?? $categories[0]?.id ?? null;
+  // An entry may keep the category it was booked on after that category was
+  // deactivated or withdrawn. The list of bookable categories no longer holds
+  // it then, so it is offered on top; without it the field would be empty.
+  $: selectableCategories =
+    template.category_id == null ||
+    $categories.some((category) => category.id === template.category_id)
+      ? $categories
+      : [
+          { id: template.category_id, name: template.category_name || "?" },
+          ...$categories,
+        ];
   let comment = template.comment || "";
   let error = "";
   let errorElement;
@@ -216,12 +227,12 @@
         id="entry-category"
         class="zf-select"
         bind:value={category_id}
-        disabled={$categories.length === 0}
+        disabled={selectableCategories.length === 0}
       >
-        {#if $categories.length === 0}
+        {#if selectableCategories.length === 0}
           <option value={null}>{$t("No categories available.")}</option>
         {:else}
-          {#each $categories as c (c.id)}<option value={c.id}>
+          {#each selectableCategories as c (c.id)}<option value={c.id}>
               {$t(c.name)}
             </option>{/each}
         {/if}

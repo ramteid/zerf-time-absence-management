@@ -4,7 +4,7 @@ use crate::i18n;
 use crate::middleware::auth::User;
 use crate::services::reopen_requests::cancel_zombie_reopen_requests;
 use crate::services::time_entries::{
-    attach_counts_as_work, clear_submission_pending_for_weeks, log_week_status_audit,
+    attach_category_details, clear_submission_pending_for_weeks, log_week_status_audit,
     notification_language, notify_week_status_change, repo_entry_to_service, require_tracks_time,
     timesheet_submission_reference_type, week_start, TeamTimeEntry, TimeEntry,
 };
@@ -62,7 +62,7 @@ pub async fn list(
         .list_for_user(requester.id, query.from, query.to)
         .await?;
     let mut mapped: Vec<TimeEntry> = entries.into_iter().map(repo_entry_to_service).collect();
-    attach_counts_as_work(&app_state, &mut mapped).await?;
+    attach_category_details(&app_state, &mut mapped).await?;
     Ok(Json(mapped))
 }
 
@@ -125,7 +125,7 @@ pub async fn list_all(
         user_names.push(entry.user_name);
         mapped.push(repo_entry_to_service(entry.time_entry));
     }
-    attach_counts_as_work(&app_state, &mut mapped).await?;
+    attach_category_details(&app_state, &mut mapped).await?;
     Ok(Json(
         mapped
             .into_iter()

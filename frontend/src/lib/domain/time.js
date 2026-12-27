@@ -30,13 +30,18 @@ const ENTRY_BLOCKING_ABSENCE_STATUSES = [
   "requested",
 ];
 
-export function categoryById(categoryId, categoryRows) {
-  return (
-    (categoryRows || []).find((category) => category.id === categoryId) || {
-      name: "?",
-      color: "#999",
-    }
+// The category shown on an entry. The rows hold only what the viewer may book on
+// today, so an entry whose category was deactivated or withdrawn since is shown
+// with the name and colour the server sent along with it.
+export function entryCategory(entry, categoryRows) {
+  const listed = (categoryRows || []).find(
+    (category) => category.id === entry.category_id,
   );
+  if (listed) return listed;
+  return {
+    name: entry.category_name || "?",
+    color: entry.category_color || "#999",
+  };
 }
 
 export function categoryCountsAsWork(categoryId, categoryRows) {

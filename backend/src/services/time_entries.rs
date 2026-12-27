@@ -21,6 +21,13 @@ pub struct TimeEntry {
     pub end_time: String,
     pub category_id: i64,
     pub counts_as_work: Option<bool>,
+    /// Name and colour of the entry's own category. The owner's category list
+    /// holds only what they may book on today, so a category that was
+    /// deactivated or withdrawn since cannot be looked up there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_color: Option<String>,
     pub comment: Option<String>,
     pub status: String,
     pub submitted_at: Option<Timestamp>,
@@ -60,7 +67,10 @@ pub fn repo_entry_to_service(e: crate::repository::TimeEntry) -> TimeEntry {
         start_time: e.start_time,
         end_time: e.end_time,
         category_id: e.category_id,
-        counts_as_work: None, // filled by attach_counts_as_work
+        // The category's own fields are filled by attach_category_details.
+        counts_as_work: None,
+        category_name: None,
+        category_color: None,
         comment: e.comment,
         status: e.status,
         submitted_at: e.submitted_at,
@@ -155,28 +165,26 @@ pub async fn clear_submission_pending_for_weeks(
     }
 }
 
-/// Enrich entries with the `counts_as_work` flag from their category.
-/// Fetches each distinct category only once to minimise DB round-trips.
-/// Missing categories (deleted or race) default to false so we never
-/// inflate credited hours.
-pub async fn attach_counts_as_work(
+/// Enrich entries with the `counts_as_work` flag, name and colour of their
+/// category. Fetches each distinct category only once to minimise DB
+/// round-trips. Missing categories (deleted or race) count as not work so we
+/// never inflate credited hours.
+pub async fn attach_category_details(
     app_state: &AppState,
     entries: &mut [TimeEntry],
 ) -> AppResult<()> {
     let category_ids: HashSet<i64> = entries.iter().map(|e| e.category_id).collect();
-    let mut map: HashMap<i64, bool> = HashMap::new();
-    for cat_id in category_ids {
-        let flag = app_state
-            .db
-            .categories
-            .find_by_id(cat_id)
-            .await?
-            .map(|c| c.counts_as_work)
-            .unwrap_or(false);
-        map.insert(cat_id, flag);
+    let mut categories = HashMap::new();
+    for category_id in category_ids {
+        if let Some(category) = app_state.db.categories.find_by_id(category_id).await? {
+            categories.insert(category_id, category);
+        }
     }
     for entry in entries {
-        entry.counts_as_work = Some(*map.get(&entry.category_id).unwrap_or(&false));
+        let category = categories.get(&entry.category_id);
+        entry.counts_as_work = Some(category.is_some_and(|c| c.counts_as_work));
+        entry.category_name = category.map(|c| c.name.clone());
+        entry.category_color = category.map(|c| c.color.clone());
     }
     Ok(())
 }
@@ -460,7 +468,8 @@ pub async fn update(
     entry_id: i64,
     input: TimeEntryInput,
 ) -> AppResult<TimeEntry> {
-    let owner_id = app_state.db.time_entries.get_user_id(entry_id).await?;
+    let stored_entry = app_state.db.time_entries.find_by_id(entry_id).await?;
+    let owner_id = stored_entry.user_id;
     // Always validate against the entry owner, not just the requester.
     // For self-edits this is the requester, for admin corrections it is the target user.
     let owner = app_state
@@ -472,11 +481,14 @@ pub async fn update(
     if !owner.tracks_time {
         return Err(AppError::Forbidden);
     }
-    if !app_state
-        .db
-        .categories
-        .is_enabled_for_user(input.category_id, owner_id)
-        .await?
+    // An entry may keep the category it was booked on, also when the owner may
+    // no longer book new time on it. Only a change of category is a new choice.
+    if input.category_id != stored_entry.category_id
+        && !app_state
+            .db
+            .categories
+            .is_enabled_for_user(input.category_id, owner_id)
+            .await?
     {
         return Err(AppError::BadRequest(
             "Category not available for you.".into(),
@@ -574,7 +586,7 @@ mod tests {
 
     /// Every field from the repository row must reach the service DTO unchanged;
     /// `counts_as_work` is left as `None` because it is filled later by
-    /// `attach_counts_as_work` (separate DB call per distinct category).
+    /// `attach_category_details` (separate DB call per distinct category).
     #[test]
     fn repo_entry_to_service_maps_all_fields() {
         let repo = sample_repo_entry(7, "submitted");
@@ -591,7 +603,7 @@ mod tests {
         assert!(svc.rejection_resolved_by.is_none());
         assert!(
             svc.counts_as_work.is_none(),
-            "counts_as_work is filled later by attach_counts_as_work"
+            "counts_as_work is filled later by attach_category_details"
         );
     }
 

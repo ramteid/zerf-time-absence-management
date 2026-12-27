@@ -269,6 +269,18 @@ async fn category_per_user_access_workflow() {
         .expect("pre-existing entry must still be present");
     assert_eq!(still_there["category_id"].as_i64(), Some(cat_id));
 
+    // It can still be corrected, as long as it keeps its category.
+    let (st, body) = emp
+        .put(
+            &format!("/api/v1/time-entries/{existing_entry_id}"),
+            &json!({
+                "entry_date": &work_day, "start_time":"08:00","end_time":"11:30",
+                "category_id": cat_id, "comment":"corrected"
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "correct the existing entry: {body}");
+
     // Re-enabling restores both.
     let (st, _) = admin
         .put(

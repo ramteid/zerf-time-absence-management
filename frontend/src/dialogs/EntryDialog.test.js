@@ -118,6 +118,40 @@ describe("EntryDialog", () => {
     expect(options).toContain("Training");
   });
 
+  it("keeps the category of an entry that can no longer be booked on", async () => {
+    // Its category was deactivated or withdrawn after the entry was booked. A
+    // reopened week must still let the employee correct the times of that work.
+    apiMock.mockResolvedValue({ id: 20 });
+    component = mount(EntryDialog, {
+      target,
+      props: {
+        template: {
+          id: 20,
+          entry_date: "2024-01-15",
+          start_time: "08:00",
+          end_time: "12:00",
+          category_id: 9,
+          category_name: "Old project",
+        },
+        onClose: vi.fn(),
+      },
+    });
+    await settle();
+
+    const select = target.querySelector("#entry-category");
+    expect(select.selectedOptions[0].textContent.trim()).toBe("Old project");
+    expect(select.options).toHaveLength(3);
+
+    [...target.querySelectorAll("button")]
+      .find((button) => button.textContent.trim() === "Save")
+      .click();
+    await settle();
+    expect(apiMock).toHaveBeenCalledWith("/time-entries/20", {
+      method: "PUT",
+      body: expect.objectContaining({ category_id: 9 }),
+    });
+  });
+
   it("selects the first category when categories arrive after the dialog opens", async () => {
     categories.set([]);
     component = mount(EntryDialog, {

@@ -186,15 +186,24 @@ pub(crate) async fn validate_entry(
     }
     // Only the category's active flag matters here. Whether it counts as work is
     // irrelevant now that there is no per-day hour cap to compute.
-    let category_active: Option<bool> =
-        sqlx::query_scalar("SELECT active FROM categories WHERE id = $1")
-            .bind(te.category_id)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let Some(category_active) = category_active else {
+    //
+    // An entry being edited may keep the category it already has after that
+    // category was deactivated. Correcting its times books nothing new on the
+    // category, and refusing it left a reopened entry that could only be
+    // deleted or moved to a category the work does not belong to.
+    let category_usable: Option<bool> = sqlx::query_scalar(
+        "SELECT c.active OR EXISTS ( \
+             SELECT 1 FROM time_entries te WHERE te.id = $2 AND te.category_id = c.id \
+         ) FROM categories c WHERE c.id = $1",
+    )
+    .bind(te.category_id)
+    .bind(exclude_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(category_usable) = category_usable else {
         return Err(AppError::bad_request("Category not found."));
     };
-    if !category_active {
+    if !category_usable {
         return Err(AppError::bad_request("Category is inactive."));
     }
     let app_now = app_now(conn).await?;

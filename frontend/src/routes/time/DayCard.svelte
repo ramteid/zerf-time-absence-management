@@ -8,9 +8,9 @@
     absenceColor,
     buildBreakRules,
     canAddEntryForDay,
-    categoryById,
     computeDayBreakInfo,
     creditedEntryMinutes,
+    entryCategory,
     entryCountsAsWork,
   } from "../../lib/domain/time.js";
   import { settings } from "../../stores.js";
@@ -191,7 +191,7 @@
     {/if}
 
     {#each day.items as entry (entry.id)}
-      {@const category = categoryById(entry.category_id, categories)}
+      {@const category = entryCategory(entry, categories)}
       <EntryBlock
         {entry}
         {category}

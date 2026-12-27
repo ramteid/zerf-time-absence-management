@@ -1216,7 +1216,7 @@ async fn reopen_full_workflow() {
     // category only blocks *new* entries; it must not retroactively lock an
     // existing week out of the reopen workflow.
     {
-        let (_lead_id, lead_pw, _emp_id, emp_pw, monday_iso, _cat_id) =
+        let (_lead_id, lead_pw, _emp_id, emp_pw, monday_iso, cat_id) =
             bootstrap_team_with_suffix(&app, &admin, true, "9").await;
         let emp = login_change_pw(&app, "emp-9@example.com", &emp_pw).await;
         let lead = login_change_pw(&app, "lead-9@example.com", &lead_pw).await;
@@ -1272,6 +1272,38 @@ async fn reopen_full_workflow() {
             reopened_entry["status"], "draft",
             "reopen resets the approved entry back to draft"
         );
+        // The employee's category list no longer holds this category, so the
+        // entry has to bring its name and colour along.
+        assert_eq!(reopened_entry["category_name"], "Soon Deactivated 9");
+        assert_eq!(reopened_entry["category_color"], "#334455");
+
+        // The reopened entry can be corrected and keeps its category.
+        let correction = |category_id: i64| {
+            json!({
+                "entry_date": monday_iso, "start_time": "08:00", "end_time": "11:00",
+                "category_id": category_id, "comment": "corrected"
+            })
+        };
+        let entry_path = format!("/api/v1/time-entries/{entry_id}");
+        let (st, body) = emp.put(&entry_path, &correction(dedicated_cat_id)).await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "times can be corrected on the entry's own category: {body}"
+        );
+        assert_eq!(body["end_time"], "11:00");
+        assert_eq!(body["category_id"], dedicated_cat_id);
+
+        // Nothing new can be booked on it, and once the entry has left the
+        // category it cannot return.
+        let (st, body) = emp
+            .post("/api/v1/time-entries", &correction(dedicated_cat_id))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "new entry refused: {body}");
+        let (st, body) = emp.put(&entry_path, &correction(cat_id)).await;
+        assert_eq!(st, StatusCode::OK, "move to an active category: {body}");
+        let (st, body) = emp.put(&entry_path, &correction(dedicated_cat_id)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "no way back: {body}");
     }
 
     app.cleanup().await;

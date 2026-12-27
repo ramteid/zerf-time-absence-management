@@ -988,7 +988,10 @@ so the day read) still lies before their own start date.
 
 A week is judged only once it is over: `approved_weeks` never looks at the week
 containing today, because "every required day is approved" would be a verdict on
-a week that can still gain entries.
+a week that can still gain entries. The first week judged is the one that holds
+the start date, whichever weekday that is. Days before the start date are hidden
+everywhere, so a row left on one of them decides nothing: neither the week's
+approval nor whether a week or month is handed in.
 
 An absence request still waiting for a decision (`requested`, or
 `cancellation_pending`) on one of a week's target days keeps that week out too,
