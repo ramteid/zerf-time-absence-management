@@ -276,7 +276,7 @@ test.describe("team lead browses the Who is absent tile", () => {
     // second response for week -2, and overwrites the display with the
     // wrong (or emptier) week's data even though the header already reads
     // week -2's range.
-    // Wait for the tile's own *initial* load (status=approved) to fully
+    // Wait for the tile's own *initial* load (status=in_effect) to fully
     // settle before installing the delayed route below — Playwright only
     // intercepts requests issued after the route is registered, but an
     // explicit wait here removes any doubt that the interceptor could catch
@@ -287,7 +287,7 @@ test.describe("team lead browses the Who is absent tile", () => {
     const initialLoad = page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname === "/api/v1/absences/all" &&
-        new URL(r.url()).searchParams.get("status") === "approved",
+        new URL(r.url()).searchParams.get("status") === "in_effect",
     );
     await page.goto("/dashboard");
     await expect(sliderCard(page)).toBeVisible();
