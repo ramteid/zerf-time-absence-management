@@ -8,6 +8,7 @@ import { get } from "svelte/store";
 import TeamReport from "./TeamReport.svelte";
 import { currentUser, settings, toasts } from "../../stores.js";
 import { setLanguage, setAbsenceCategoryCache } from "../../i18n.js";
+import { announceTabReturn } from "../../lib/app/tabReturn.js";
 
 vi.mock("svelte", async () => {
   return await import("../../../node_modules/svelte/src/index-client.js");
@@ -755,5 +756,52 @@ describe("TeamReport", () => {
     await settle();
 
     expect(get(toasts)).toEqual([]);
+  });
+
+  it("reads all three tables again when the reader comes back to the tab", async () => {
+    const categories = (projectMinutes) => [
+      {
+        user_id: 1,
+        name: "Alice Smith",
+        categories: [
+          { category: "Project", color: "#222", minutes: projectMinutes },
+          { category: "Admin", color: "#111", minutes: 30 },
+        ],
+      },
+    ];
+    getTeamCategoryReport.mockResolvedValue(categories(120));
+    component = mount(TeamReport, {
+      target,
+      props: { users, periodMode: "month", month: "2026-05", from: "", to: "" },
+    });
+    const cells = () =>
+      [
+        ...[...target.querySelectorAll("tbody tr")]
+          .find((row) => row.textContent.includes("Alice Smith"))
+          .querySelectorAll("td"),
+      ].map((cell) => cell.textContent.trim());
+    await waitForText(target, "Alice Smith");
+    [...target.querySelectorAll("button")]
+      .find((button) => button.textContent.includes("Filter"))
+      .click();
+    await settle();
+    target.querySelectorAll(".filter-check input[type=checkbox]")[1].click();
+    await settle();
+    expect(cells()).toEqual(["Alice Smith", "2:00", "2:00"]);
+
+    const newCategories = deferred();
+    getTeamCategoryReport.mockReturnValue(newCategories.promise);
+    announceTabReturn();
+    await settle();
+    // The table stays on screen until the new numbers are there.
+    expect(cells()).toEqual(["Alice Smith", "2:00", "2:00"]);
+    newCategories.resolve(categories(180));
+    await settle();
+
+    // New numbers, and the category that was unticked is still left out.
+    expect(cells()).toEqual(["Alice Smith", "3:00", "3:00"]);
+    expect(getTeamReport).toHaveBeenCalledTimes(2);
+    expect(getTeamCategoryReport).toHaveBeenCalledTimes(2);
+    expect(getAbsenceReport).toHaveBeenCalledTimes(2);
   });
 });

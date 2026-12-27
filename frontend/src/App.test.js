@@ -1,13 +1,18 @@
 // Tests for what happens to the open page when the reader comes back to the
 // browser tab. Coming back re-reads the signed-in person; the page must survive
-// that, or everything typed into a settings form is gone.
+// that, or everything typed into a settings form is gone. It must not survive
+// when it is outdated or belongs to somebody else.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, unmount } from "svelte";
 import App from "./App.svelte";
 import { currentUser, go } from "./stores.js";
 
-const state = vi.hoisted(() => ({ me: null }));
+const state = vi.hoisted(() => ({
+  me: null,
+  organizationName: "Forest Kindergarten",
+  today: "2026-06-15",
+}));
 
 const apiMock = vi.hoisted(() =>
   vi.fn(async (path) => {
@@ -20,7 +25,7 @@ const apiMock = vi.hoisted(() =>
         timezone: "Europe/Berlin",
         country: "DE",
         region: "",
-        organization_name: "Forest Kindergarten",
+        organization_name: state.organizationName,
         default_weekly_hours: 39,
       };
     }
@@ -34,6 +39,12 @@ const apiMock = vi.hoisted(() =>
 
 vi.mock("svelte", async () => {
   return await import("../node_modules/svelte/src/index-client.js");
+});
+
+// The day the app believes it is, so a test can let one pass.
+vi.mock("./format.js", async () => {
+  const actual = await vi.importActual("./format.js");
+  return { ...actual, appTodayIsoDate: () => state.today };
 });
 
 vi.mock("./api.js", async () => {
@@ -86,6 +97,8 @@ describe("coming back to the browser tab", () => {
     target = document.createElement("div");
     document.body.appendChild(target);
     apiMock.mockClear();
+    state.organizationName = "Forest Kindergarten";
+    state.today = "2026-06-15";
     Object.defineProperty(document, "hidden", {
       configurable: true,
       get: () => false,
@@ -96,6 +109,8 @@ describe("coming back to the browser tab", () => {
       last_name: "Admin",
       role: "admin",
       home: "/dashboard",
+      start_date: "2020-01-01",
+      weekly_hours: 0,
       tracks_time: false,
       nav: [],
       permissions: { is_admin: true, can_manage_settings: true },
@@ -134,6 +149,66 @@ describe("coming back to the browser tab", () => {
     expect(target.querySelector("#settings-org-name")).toBe(field);
     expect(field.value).toBe("New name");
     expect(callCount("/settings")).toBe(1);
+  });
+
+  it("shows a colleague's change on a settings page nobody has touched", async () => {
+    // Saving sends the whole form, so an outdated page would undo the change.
+    await openGeneralSettings();
+    state.organizationName = "River Kindergarten";
+
+    await comeBackToTab();
+
+    await waitFor(
+      () =>
+        target.querySelector("#settings-org-name")?.value ===
+        "River Kindergarten",
+      "the colleague's organization name",
+    );
+  });
+
+  it("starts over when somebody else has signed in in another tab", async () => {
+    const field = await openGeneralSettings();
+    field.value = "Typed by Ada";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    const categoryLoads = callCount("/categories");
+
+    state.me = { ...state.me, id: 2, first_name: "Grace" };
+    await comeBackToTab();
+
+    await waitFor(() => {
+      const current = target.querySelector("#settings-org-name");
+      return current && current !== field && current.value !== "";
+    }, "a new settings page");
+    expect(target.querySelector("#settings-org-name").value).toBe(
+      "Forest Kindergarten",
+    );
+    // The categories of the person before are not kept either.
+    expect(callCount("/categories")).toBe(categoryLoads + 1);
+  });
+
+  it("builds a page anew only on a later day than it was opened", async () => {
+    await openGeneralSettings();
+    // The next day another page is opened. It knows the new day, so coming
+    // back on that same day must not replace it.
+    state.today = "2026-06-16";
+    go("/account");
+    const field = await waitFor(
+      () => target.querySelector("#account-new-password"),
+      "password field",
+    );
+    field.value = "half a password";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+
+    await comeBackToTab();
+    expect(target.querySelector("#account-new-password")).toBe(field);
+    expect(field.value).toBe("half a password");
+
+    state.today = "2026-06-17";
+    await comeBackToTab();
+    await waitFor(() => {
+      const current = target.querySelector("#account-new-password");
+      return current && current !== field;
+    }, "a new account page");
   });
 
   it("closes a page the person may no longer open", async () => {

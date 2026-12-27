@@ -38,6 +38,7 @@
     downloadBlob,
     safeFileNamePart,
   } from "../lib/domain/timesheetCsv.js";
+  import { onTabReturn } from "../lib/app/tabReturn.js";
 
   // Leads and admins load all users for the dropdown. Other roles only see
   // their own data.
@@ -417,6 +418,28 @@
     latestUsersLoadRequest += 1;
     initUsers(loadKey, latestUsersLoadRequest, user);
   }
+
+  // Reads the list of people again when the reader comes back to the browser
+  // tab. The old list stays until the new one arrives, and for good if it does
+  // not: taking the list away would take the open report away with it.
+  async function refreshUsers() {
+    if (userListLoadFailed) return retryUsers();
+    if (!userListLoadCompleted) return;
+    const loadKey = lastUsersLoadKey;
+    latestUsersLoadRequest += 1;
+    const requestId = latestUsersLoadRequest;
+    try {
+      const loadedUsers = await getUsersForReports(
+        canViewTeamReports,
+        $currentUser,
+      );
+      if (loadKey === lastUsersLoadKey && requestId === latestUsersLoadRequest)
+        users = loadedUsers;
+    } catch {
+      // The reports below report their own errors.
+    }
+  }
+  onDestroy(onTabReturn(refreshUsers));
 
   // --- Export: acts on whatever the Employee tab currently shows ---
   let exportInProgress = false;

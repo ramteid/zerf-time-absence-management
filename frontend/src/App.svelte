@@ -10,6 +10,7 @@
     currentUser,
     categories,
     absenceCategories,
+    earliestStartDate,
     settings,
     theme,
     path,
@@ -140,10 +141,31 @@
   let _unsubBroadcast = null;
   let _focusListener = null;
 
+  // Somebody else signed in from another tab of this browser. Nothing of the
+  // person before may stay, neither the open page nor the lists behind it, so
+  // everything is read again as it is at the start.
+  async function startOverAsSomebodyElse() {
+    booting = true;
+    stopNotifications();
+    categories.set([]);
+    absenceCategories.set([]);
+    earliestStartDate.set(null);
+    pageBuild += 1;
+    await loadMe();
+    booting = false;
+  }
+
   async function onFocus() {
     if (!$currentUser) return;
+    const openPage = pageKey;
     try {
       const validatedUser = await api("/auth/me");
+      // Signed out while the answer was on its way: do not sign back in.
+      if (!$currentUser) return;
+      if (validatedUser.id !== $currentUser.id) {
+        await startOverAsSomebodyElse();
+        return;
+      }
       // Refresh the full user object so that permission changes made by an
       // admin while this tab was in the background (e.g. enabling
       // allow_team_lead_manage_assistants) are reflected immediately without
@@ -164,18 +186,24 @@
       // Network errors during tab-focus check are intentionally ignored.
       return;
     }
-    // Pages remember which day it is. Somebody who comes back on a later day
-    // gets the page built anew, except in the settings, which know no "today"
-    // and may hold unsaved changes.
-    const today = appTodayIsoDate($settings?.timezone);
-    if (today !== pageDay && !isSettings) {
-      pageDay = today;
+    // A page this person may no longer open has been replaced by now. The new
+    // one is up to date.
+    await tick();
+    if (pageKey !== openPage) return;
+    // A settings page may hold changes that are not saved yet, so it stays as
+    // soon as somebody has clicked or typed on it. Untouched, it is built anew:
+    // it would otherwise show, and later send back, what a colleague has
+    // changed in the meantime. Every other page remembers which day it is and
+    // is built anew on a later day.
+    const outdated = isSettings
+      ? !pageUsed
+      : appTodayIsoDate($settings?.timezone) !== pageDay;
+    if (outdated) {
+      pageBuild += 1;
       return;
     }
-    // Otherwise the page stays as it is. Pages that show other people's
-    // changes reload their data in place, once a page this person may no
-    // longer open has been replaced.
-    await tick();
+    // Otherwise the page stays as it is, and those that show other people's
+    // changes reload their data in place.
     announceTabReturn();
   }
 
@@ -187,7 +215,6 @@
       _sessionExpiredHandling = false;
     });
     await loadSettings();
-    pageDay = appTodayIsoDate($settings?.timezone);
     try {
       const status = await api("/auth/setup-status");
       needsSetup = !!status?.needs_setup;
@@ -276,9 +303,18 @@
   // stays the same, the open page is kept, including everything typed into it.
   $: targetPath = resolveTargetPath(pathname, $currentUser);
   $: routePromise = targetPath === null ? null : loadRoute(targetPath);
-  // The day the open page was built on; see onFocus.
-  let pageDay = appTodayIsoDate();
-  $: pageKey = `${targetPath} ${pageDay}`;
+  // Raised to build the open page anew although its path stays the same.
+  let pageBuild = 0;
+  $: pageKey = `${targetPath} ${pageBuild}`;
+  // The day the open page was built on, and whether anybody has clicked or
+  // typed on it since; see onFocus.
+  let pageDay = null;
+  let pageUsed = false;
+  $: rememberNewPage(pageKey);
+  function rememberNewPage() {
+    pageDay = appTodayIsoDate($settings?.timezone);
+    pageUsed = false;
+  }
   $: if (targetPath !== null && targetPath !== pathname) {
     correctAddress(targetPath);
   }
@@ -305,6 +341,10 @@
     setTimeout(() => go(target, false), 0);
   }
 
+  function noteSettingsPageUse(event) {
+    if (event.target.closest?.(".settings-main")) pageUsed = true;
+  }
+
   // Intercept data-link clicks
   function onClick(event) {
     const linkElement = event.target.closest("a[data-link]");
@@ -315,7 +355,12 @@
   }
 </script>
 
-<svelte:window on:click={onClick} />
+<!-- Noted on the way down, so that no component can keep an event to itself. -->
+<svelte:window
+  on:click={onClick}
+  on:click|capture={noteSettingsPageUse}
+  on:input|capture={noteSettingsPageUse}
+/>
 
 {#if booting}
   <p class="zf-loading">{$t("Loading...")}</p>

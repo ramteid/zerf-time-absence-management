@@ -279,7 +279,9 @@ somebody works four is wrong whatever the days were booked as.
 people who are not archived. `CategoryDb` and `AbsenceCategoryDb` therefore
 leave archived people out of the comparison (`UserDb::archived_user_ids_tx`):
 reading their absence from the list as "access withdrawn" took every category
-and leave entitlement from somebody who was restored later.
+and leave entitlement from somebody who was restored later. A new category goes
+to everybody who is active and tracks time; the dialogs tick exactly those
+(`userIdsGivenNewCategories`), because an untouched list is not sent.
 
 **A leave day is worth one of the contract's own working days.** It did not
 use to be: a leave day removed one *potential* day of target
@@ -538,13 +540,14 @@ error rather than as the edge case it is.
 `reports::weeks_in_month_to_judge` decides *which* weeks a completeness check
 sees: every week that overlaps the period and has already started, the one being
 worked included. A week belongs to a month as soon as any of its days do.
-Days on which the contract had no work target (`WeeklyHoursHistory::has_target_on`
-is false: somebody was an assistant then, or time tracking was off) ask for
-nothing. `reports::excuse_days_without_target` puts them next to the holidays
-and absences in every week check, the approval of a week and the submission
-reminder included. Without it, everybody promoted from assistant had each empty
-week of the earlier time counted as missing, for good. Bookings on those days
-still have to be handed in and decided.
+Days on which the contract asked for no hours (`WeeklyHoursHistory::on` is zero:
+somebody was an assistant then, time tracking was off, or the contract had zero
+weekly hours) ask for no week either, just as `has_submission_obligation` says
+of such a contract while it lasts. `reports::excuse_days_without_target` puts
+them next to the holidays and absences in every week check, the approval of a
+week and the submission reminder included. Without it, everybody promoted from
+assistant had each empty week of the earlier time counted as missing, for good.
+Bookings on those days still have to be handed in and decided.
 Whether a week is already *due* is `reports::due_through`: **from its Friday**,
 when the working week is effectively over and can be handed in — the rule the
 month-end reminder (`unsubmitted_weeks_in_month`) always applied to the week
@@ -1149,6 +1152,8 @@ Every settings page has the same anatomy, and a new one must follow it:
 - **Save stays disabled until the stored settings are on the page** (`loaded`),
   and a failed load says so. An empty form that can be saved wipes what is
   stored. The global `settings` store gets a copy, never the form's own object.
+- **A box that saves on its own sends only itself.** Auto-approval has two boxes
+  per person; sending both wrote back an outdated value of the other.
 - **A number that cannot be used is refused with a message**
   (`isWholeNumberBetween` in `lib/domain/numbers.js`), never replaced by a
   default. `parseInt(x) || 5` saved a number nobody had entered.
@@ -1172,11 +1177,21 @@ Every settings page has the same anatomy, and a new one must follow it:
 ### Coming back to the browser tab
 
 `App.svelte` re-reads the signed-in person whenever the tab is shown again. The
-open page must survive that, so it depends on a plain path and the day it was
-built on, never on the user object: `lib/app/routeTarget.js` works out the path
-a person gets to see. Pages that show other people's changes register their
-reload with `onTabReturn` (`lib/app/tabReturn.js`) and refresh in place.
-Settings pages do not register, because a reload would replace unsaved input.
+open page must survive that, so it depends on a plain path, never on the user
+object: `lib/app/routeTarget.js` works out the path a person gets to see. Pages
+that show other people's changes register their reload with `onTabReturn`
+(`lib/app/tabReturn.js`) and refresh in place, keeping what is on screen until
+the answer arrives. Three things build the open page anew (`pageBuild`):
+
+- A later day than the one the page was built on, because pages remember which
+  day it is. That day is noted whenever a page is built, not only at the start:
+  otherwise a page opened today in a tab from yesterday was replaced at the next
+  return, together with an open dialog.
+- A settings page nobody has clicked or typed on. Its form sends all its fields
+  and its dialogs start from the listed rows, so an outdated one would undo what
+  a colleague has changed. A page that was used stays, unsaved input included.
+- Somebody else having signed in from another tab. Then everything is read again
+  as at the start, categories and notifications included.
 
 ### Styling
 

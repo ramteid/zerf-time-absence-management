@@ -8,6 +8,7 @@ import Reports from "./Reports.svelte";
 import { api } from "../api.js";
 import { currentUser, absenceCategories, path, toasts } from "../stores.js";
 import { setLanguage, setAbsenceCategoryCache } from "../i18n.js";
+import { announceTabReturn } from "../lib/app/tabReturn.js";
 
 const mockState = vi.hoisted(() => ({
   monthReport: null,
@@ -1557,5 +1558,39 @@ describe("Reports", () => {
     expect(api.mock.calls.some(([p]) => p.startsWith("/reports/range?"))).toBe(
       false,
     );
+  }, 20000);
+
+  it("offers a new employee once the reader comes back to the tab", async () => {
+    currentUser.set({
+      id: 7,
+      role: "team_lead",
+      first_name: "Ada",
+      last_name: "Lead",
+      weekly_hours: 40,
+      start_date: "2020-01-01",
+      permissions: { can_view_team_reports: true },
+    });
+    const lead = {
+      id: 7,
+      first_name: "Ada",
+      last_name: "Lead",
+      role: "team_lead",
+    };
+    mockState.users = [lead];
+    component = mount(Reports, { target });
+    const offeredIds = () =>
+      [...(target.querySelector("#reports-user-select")?.options ?? [])].map(
+        (option) => option.value,
+      );
+    await waitFor(() => offeredIds().join() === "7");
+
+    mockState.users = [
+      lead,
+      { id: 8, first_name: "Ben", last_name: "Employee", role: "employee" },
+    ];
+    announceTabReturn();
+
+    await waitFor(() => offeredIds().join() === "7,8");
+    expect(target.querySelector("#reports-user-select").value).toBe("7");
   }, 20000);
 });

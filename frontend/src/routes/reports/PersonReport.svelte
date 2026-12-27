@@ -55,6 +55,7 @@
     weeklyHoursSpansToShow,
   } from "../../lib/domain/reports.js";
   import { findUserById } from "../../lib/domain/users.js";
+  import { onTabReturn } from "../../lib/app/tabReturn.js";
 
   export let userId = null;
   export let users = [];
@@ -326,6 +327,25 @@
     }
   }
 
+  // Reads the shown report again when the reader comes back to the browser tab.
+  // It stays on screen until the answer arrives. One that is still loading is
+  // about to be up to date anyway.
+  function reloadShownReport() {
+    if (!lastLoadKey || loading) return;
+    latestRequestId += 1;
+    runLoad(
+      lastLoadKey,
+      latestRequestId,
+      userId,
+      selectedUser,
+      periodMode,
+      month,
+      from,
+      to,
+    );
+  }
+  onDestroy(onTabReturn(reloadShownReport));
+
   // --- Flextime chart: its own range, independent of the report period. ---
   // Seeded from the period each time a report finishes loading, then steerable
   // with the same quick ranges the dashboard chart offers.
@@ -342,12 +362,24 @@
   // reuses the ledger that load already fetched.
   function syncChartWithReport(data) {
     if (data === lastSyncedReport) return;
+    const previousRange = lastSyncedReport?.chartRange;
     lastSyncedReport = data;
     // A manually requested chart may still be in flight while the selected
     // report changes. Its response belongs to the old person or period and
     // must not overwrite the chart reseeded from the new report.
     chartRequestId += 1;
     chartLoading = false;
+    // Another person or period clears the report first. One report directly
+    // after another is therefore the same one read again, and a range the
+    // reader has chosen for the chart stays.
+    const chartHasOwnRange =
+      data &&
+      previousRange &&
+      (chartFrom !== previousRange.from || chartTo !== previousRange.to);
+    if (chartHasOwnRange) {
+      loadChart();
+      return;
+    }
     chartFrom = data?.chartRange?.from ?? "";
     chartTo = data?.chartRange?.to ?? "";
     chartDays = data?.flextimeChartData ?? [];

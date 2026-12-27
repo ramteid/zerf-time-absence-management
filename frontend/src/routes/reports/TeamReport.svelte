@@ -23,6 +23,7 @@
   } from "../../lib/api/reportsApi.js";
   import { periodBounds } from "../../lib/domain/reportPeriod.js";
   import { isReportRangeTooLong } from "../../lib/domain/dates.js";
+  import { onTabReturn } from "../../lib/app/tabReturn.js";
   import {
     categoryColumnsFromTeamReport,
     filterTeamCategoryColumns,
@@ -137,15 +138,23 @@
     );
   }
 
+  function categoryNames(report) {
+    return categoryColumnsFromTeamReport(report).map((c) => c.category);
+  }
+
   async function loadCategories(key, requestId, catFrom, catTo) {
     try {
       const loaded = await getTeamCategoryReport({ from: catFrom, to: catTo });
       if (isCurrentCategoryRequest(key, requestId)) {
+        // Every category starts ticked. When the same period is read again,
+        // the ones the reader has unticked stay so.
+        const unticked = categoryNames(teamCatReport).filter(
+          (name) => !catFilteredCategories.includes(name),
+        );
         teamCatReport = loaded || [];
-        catFilteredCategories = categoryColumnsFromTeamReport(
-          teamCatReport,
-        ).map((c) => c.category);
-        catShowFilter = false;
+        catFilteredCategories = categoryNames(teamCatReport).filter(
+          (name) => !unticked.includes(name),
+        );
       }
     } catch (e) {
       if (isCurrentCategoryRequest(key, requestId)) {
@@ -310,6 +319,38 @@
       clearAbsenceLoad();
     }
   }
+
+  // Reads the shown period again when the reader comes back to the browser tab.
+  // The tables stay on screen until the answers arrive. One that is still
+  // loading is about to be up to date anyway.
+  function reloadShownPeriod() {
+    if (lastTeamKey && !teamLoading) {
+      latestTeamRequestId += 1;
+      teamLoading = true;
+      loadTeam(lastTeamKey, latestTeamRequestId, month);
+    }
+    if (lastCatKey && !catLoading) {
+      latestCategoryRequestId += 1;
+      catLoading = true;
+      loadCategories(
+        lastCatKey,
+        latestCategoryRequestId,
+        catBounds.from,
+        catBounds.to,
+      );
+    }
+    if (lastAbsenceKey && !absencesLoading) {
+      latestAbsenceRequestId += 1;
+      absencesLoading = true;
+      loadAbsences(
+        lastAbsenceKey,
+        latestAbsenceRequestId,
+        catBounds.from,
+        catBounds.to,
+      );
+    }
+  }
+  onDestroy(onTabReturn(reloadShownPeriod));
 
   function userName(userId) {
     const u = users.find((user) => user.id === userId);

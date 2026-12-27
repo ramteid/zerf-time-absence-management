@@ -2089,7 +2089,8 @@ Auto-approval page for the people they approve and, if an admin allowed it, a
 Users page for their own assistants. With a single page there is no menu.
 
 Coming back to Zerf from another browser tab or app keeps what you have entered
-on a settings page but not saved yet.
+on a settings page but not saved yet. A settings page you have not touched is
+refreshed, so you see what others have changed in the meantime.
 
 Every page is built the same way. Related fields sit together in a box with a
 heading. A form with fields has one **Save** button at the bottom right, and
@@ -2510,7 +2511,7 @@ Categories define what employees can book time against.
 - Each category can also be enabled or disabled per employee: both the
   creation and edit dialogs show a table of all employees with a checkbox per
   row. Only checked employees can see and use the category in the
-  time-entry form. The table is pre-checked for every employee by default, so
+  time-entry form. For a new category everybody who tracks time is checked, so
   deselecting someone is the only action needed to restrict access; new
   employees default to every existing category. Disabling a category for an
   employee only blocks *new* entries — their existing time entries in that

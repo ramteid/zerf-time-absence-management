@@ -21,6 +21,7 @@ import {
   formatHours,
 } from "../../i18n.js";
 import { fmtDate } from "../../format.js";
+import { announceTabReturn } from "../../lib/app/tabReturn.js";
 import { MASKED_ABSENCE_COLOR } from "../../colors.js";
 
 vi.mock("svelte", async () => {
@@ -1219,6 +1220,34 @@ describe("PersonReport", () => {
     // The month report is untouched: the chart range is independent of the
     // period the rest of the page reports on.
     expect(getMonthReport).not.toHaveBeenCalled();
+  });
+
+  it("reads the report again when the reader comes back to the tab", async () => {
+    component = mount(PersonReport, {
+      target,
+      props: { userId: 1, users, periodMode: "month", month: "2026-06" },
+    });
+    await waitForText(target, formatHours(8));
+    const lastRange = () => getFlextimeReport.mock.calls.at(-1)[0];
+    [...target.querySelectorAll("button")]
+      .find((button) => button.textContent.includes("Last 90 days"))
+      .click();
+    await settle();
+    const chosenRange = lastRange();
+    expect(chosenRange.from).not.toBe("2026-06-01");
+
+    const newReport = deferred();
+    getMonthReport.mockReturnValue(newReport.promise);
+    announceTabReturn();
+    await settle();
+    // The report stays on screen until the new one is there.
+    expect(target.textContent).toContain(formatHours(8));
+    newReport.resolve(monthReportFixture({ logged_min: 570 }));
+    await waitForText(target, formatHours(9.5));
+
+    // The chart keeps the range the reader has chosen for it.
+    await settle();
+    expect(lastRange()).toEqual(chosenRange);
   });
 
   it("discards a stale chart response after the report context changes", async () => {
