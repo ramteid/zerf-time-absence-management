@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from "svelte";
   import { fly } from "svelte/transition";
   import { currentUser, settings } from "../../stores.js";
   import { t, absenceKindLabel } from "../../i18n.js";
@@ -12,6 +13,7 @@
   } from "../../format.js";
   import Icon from "../../Icons.svelte";
   import { getTeamAbsences } from "../../lib/api/dashboardApi.js";
+  import { onTabReturn } from "../../lib/app/tabReturn.js";
   import {
     compareUsersByRoleThenName,
     findUserById,
@@ -77,6 +79,7 @@
   }
 
   loadWeek(week);
+  onDestroy(onTabReturn(() => loadWeek(week)));
 
   // Order absence rows by the same role grouping (team lead, employee,
   // assistant, admin) then name used for every other user list in the app.

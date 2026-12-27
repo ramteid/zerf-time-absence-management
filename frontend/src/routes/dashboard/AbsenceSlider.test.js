@@ -19,6 +19,7 @@ vi.mock("../../lib/api/dashboardApi.js", () => ({
 }));
 
 import { getTeamAbsences } from "../../lib/api/dashboardApi.js";
+import { announceTabReturn } from "../../lib/app/tabReturn.js";
 
 // jsdom does not implement the Web Animations API, but the component's
 // week-change block uses Svelte's `fly` transition, which calls
@@ -88,6 +89,27 @@ describe("AbsenceSlider", () => {
     component = mount(AbsenceSlider, { target, props: { users: [] } });
     await settle();
     expect(getTeamAbsences.mock.calls[0][0].get("status")).toBe("in_effect");
+  });
+
+  it("reads the week on show again when the browser tab is shown again", async () => {
+    // The dashboard stays open in the background for hours. Coming back must
+    // refresh the list, and stay on the week the reader had moved to.
+    currentUser.set({
+      id: 1,
+      role: "team_lead",
+      permissions: { can_approve: true },
+    });
+    component = mount(AbsenceSlider, { target, props: { users: [] } });
+    await settle();
+    target.querySelector('[aria-label="Next week"]').click();
+    await settle();
+    const weekOnShow = getTeamAbsences.mock.calls.at(-1)[0].get("from");
+    getTeamAbsences.mockClear();
+
+    announceTabReturn();
+    await settle();
+    expect(getTeamAbsences).toHaveBeenCalledTimes(1);
+    expect(getTeamAbsences.mock.calls[0][0].get("from")).toBe(weekOnShow);
   });
 
   it("does not call getTeamAbsences for employees without approve permission", async () => {
