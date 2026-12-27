@@ -727,7 +727,10 @@ describe("UserDialog", () => {
     const saveButton = [...target.querySelectorAll("button")].find(
       (button) => button.textContent.trim() === "Save",
     );
-    const timeTrackingToggle = target.querySelector(".field-toggle-row button");
+    // The direct child only: the info button beside the label comes first.
+    const timeTrackingToggle = target.querySelector(
+      ".field-toggle-row > button",
+    );
     const updateCalls = () =>
       apiMock.mock.calls.filter(
         ([path, options]) => path === "/users/7" && options?.method === "PUT",
