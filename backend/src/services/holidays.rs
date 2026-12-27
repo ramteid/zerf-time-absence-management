@@ -32,6 +32,42 @@ pub struct PreparedHoliday {
 
 const NAGER_BASE_URL: &str = "https://date.nager.at/api/v3";
 
+/// Longest wait for one answer from the holiday API. It normally answers
+/// within a second. Without a limit a connection that stalls would keep the
+/// weekly holiday run, and an admin's settings page, waiting for good.
+const NAGER_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Requests one JSON document from the holiday API.
+async fn fetch_nager_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, AppError> {
+    fetch_json_within(url, NAGER_REQUEST_TIMEOUT).await
+}
+
+/// Requests one JSON document and gives up after `time_limit`. The limit
+/// covers the whole exchange: connecting, the status line and the body.
+async fn fetch_json_within<T: serde::de::DeserializeOwned>(
+    url: &str,
+    time_limit: std::time::Duration,
+) -> Result<T, AppError> {
+    let client = reqwest::Client::builder()
+        .timeout(time_limit)
+        .build()
+        .map_err(|e| AppError::Internal(format!("Nager API client could not be built: {e}")))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Nager API request failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Internal(format!(
+            "Nager API returned status {}",
+            resp.status()
+        )));
+    }
+    resp.json()
+        .await
+        .map_err(|e| AppError::Internal(format!("Nager parse failed: {e}")))
+}
+
 fn prepared_holiday_from_tuple(
     year: i32,
     (holiday_date, name, local_name): (Date, String, String),
@@ -88,19 +124,7 @@ fn prepared_holidays_match_existing_auto(
 }
 
 pub async fn fetch_available_countries() -> Result<Vec<NagerCountry>, AppError> {
-    let url = format!("{}/AvailableCountries", NAGER_BASE_URL);
-    let resp = reqwest::get(&url)
-        .await
-        .map_err(|e| AppError::Internal(format!("Nager API request failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(AppError::Internal(format!(
-            "Nager API returned status {}",
-            resp.status()
-        )));
-    }
-    resp.json()
-        .await
-        .map_err(|e| AppError::Internal(format!("Nager parse failed: {e}")))
+    fetch_nager_json(&format!("{}/AvailableCountries", NAGER_BASE_URL)).await
 }
 
 fn collect_region_codes(holidays: &[NagerHoliday]) -> Vec<String> {
@@ -145,18 +169,7 @@ fn validate_region_selection(region: &str, available_regions: &[String]) -> AppR
 /// Fetch raw holidays from the Nager.Date API for a given country and year.
 async fn fetch_nager_holidays(country: &str, year: i32) -> Result<Vec<NagerHoliday>, AppError> {
     let url = format!("{}/PublicHolidays/{}/{}", NAGER_BASE_URL, year, country);
-    let resp = reqwest::get(&url)
-        .await
-        .map_err(|e| AppError::Internal(format!("Nager API request failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(AppError::Internal(format!(
-            "Nager API returned status {}",
-            resp.status()
-        )));
-    }
-    resp.json()
-        .await
-        .map_err(|e| AppError::Internal(format!("Nager parse failed: {e}")))
+    fetch_nager_json(&url).await
 }
 
 /// Fetch holidays from https://date.nager.at for a given year and country.
@@ -589,5 +602,31 @@ mod tests {
         let err = validate_region_selection("DE-ZZ", &available).unwrap_err();
         // Ensure the error is a BadRequest variant
         assert!(matches!(err, AppError::BadRequest(_)));
+    }
+
+    #[tokio::test]
+    async fn a_holiday_api_that_never_answers_ends_in_an_error() {
+        // A listener that is never read from: the connection is accepted by
+        // the system, the request is sent, and no answer ever comes back.
+        let silent_server = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind a local port");
+        let url = format!(
+            "http://{}/",
+            silent_server.local_addr().expect("local address")
+        );
+
+        let started = std::time::Instant::now();
+        let outcome: Result<Vec<NagerCountry>, AppError> =
+            fetch_json_within(&url, std::time::Duration::from_millis(300)).await;
+
+        assert!(
+            matches!(outcome, Err(AppError::Internal(_))),
+            "a request without an answer must fail instead of waiting"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the request must stop at its time limit"
+        );
     }
 }

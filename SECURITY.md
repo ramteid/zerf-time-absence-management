@@ -149,7 +149,9 @@ server-forced approver.
   blocks injected and inline scripts. The session cookie is HttpOnly and the
   CSRF token is held in memory, not `localStorage`.
 * **Outbound requests (SSRF)**: holiday lookups go only to a hardcoded upstream
-  host with a validated 2-letter country code; Nextcloud backup/report uploads
+  host with a validated 2-letter country code, and each lookup ends after 20
+  seconds, so a stalled upstream cannot keep a request or the weekly holiday
+  run waiting for good; Nextcloud backup/report uploads
   must be `https` share URLs, and the target host is resolved and **rejected when
   it maps to a loopback, private, link-local, or cloud-metadata address**
   (`169.254.169.254`), with the validated IPs pinned for the request as a
