@@ -7,6 +7,7 @@ const mockState = vi.hoisted(() => ({
   requests: [],
   usersGate: Promise.resolve(),
   failUsersPutOnce: false,
+  failUsersLoad: false,
 }));
 
 function requestFor(path, method) {
@@ -38,13 +39,16 @@ vi.mock("../api.js", () => ({
     }
     if (path === "/users") {
       await mockState.usersGate;
+      if (mockState.failUsersLoad) throw new Error("Network error");
       return [
         { id: 1, first_name: "Ada", last_name: "Lovelace" },
         { id: 2, first_name: "Grace", last_name: "Hopper" },
       ];
     }
     if (path.endsWith("/users")) {
-      return [1];
+      // Person 99 has access but no row in the list, e.g. because they were
+      // archived.
+      return [1, 99];
     }
     if (path === "/absence-categories" && options?.method === "POST") {
       return { id: 42, ...options.body };
@@ -69,6 +73,7 @@ describe("AbsenceCategoryDialog", () => {
     mockState.requests = [];
     mockState.usersGate = Promise.resolve();
     mockState.failUsersPutOnce = false;
+    mockState.failUsersLoad = false;
   });
 
   afterEach(() => {
@@ -105,8 +110,7 @@ describe("AbsenceCategoryDialog", () => {
     expect(rows.length).toBe(2);
   });
 
-  it("saves the selected user ids to the absence category users endpoint", async () => {
-    const onClose = vi.fn();
+  function mountExisting(onClose = vi.fn()) {
     component = mount(AbsenceCategoryDialog, {
       target,
       props: {
@@ -121,15 +125,77 @@ describe("AbsenceCategoryDialog", () => {
         onClose,
       },
     });
+    return onClose;
+  }
 
+  function accessCheckbox(userId) {
+    return target.querySelector(
+      `table tbody input[type=checkbox][value="${userId}"]`,
+    );
+  }
+
+  it("saves the changed user ids to the absence category users endpoint", async () => {
+    mountExisting();
     await settle();
 
+    expect(accessCheckbox(1).checked).toBe(true);
+    expect(accessCheckbox(2).checked).toBe(false);
+    accessCheckbox(2).click();
+    await settle();
     target.querySelector("button.zf-btn.zf-btn-primary").click();
     await settle();
 
     const usersRequest = requestFor("/absence-categories/9/users", "PUT");
     expect(usersRequest).toBeDefined();
-    expect(usersRequest.options.body).toEqual({ user_ids: [1] });
+    expect([...usersRequest.options.body.user_ids].sort()).toEqual([1, 2]);
+  });
+
+  it("leaves access alone when nobody was ticked or unticked", async () => {
+    // Sending the untouched list back could undo what another admin saved
+    // while this dialog was open.
+    const onClose = mountExisting();
+    await settle();
+
+    target.querySelector("button.zf-btn.zf-btn-primary").click();
+    await settle();
+
+    expect(requestFor("/absence-categories/9", "PUT")).toBeDefined();
+    expect(requestFor("/absence-categories/9/users", "PUT")).toBeUndefined();
+    expect(onClose).toHaveBeenCalledWith(true);
+  });
+
+  it("keeps everybody's access when the employee list cannot be loaded", async () => {
+    // The list used to count as empty, so saving took the category away from
+    // every employee.
+    mockState.failUsersLoad = true;
+    const onClose = mountExisting();
+    await settle();
+
+    expect(target.textContent).toContain(
+      "Could not load the list of employees.",
+    );
+    target.querySelector("button.zf-btn.zf-btn-primary").click();
+    await settle();
+
+    expect(requestFor("/absence-categories/9", "PUT")).toBeDefined();
+    expect(requestFor("/absence-categories/9/users", "PUT")).toBeUndefined();
+    expect(onClose).toHaveBeenCalledWith(true);
+  });
+
+  it("keeps everybody's access when Save is clicked before the list arrived", async () => {
+    let releaseUsers;
+    mockState.usersGate = new Promise((resolve) => {
+      releaseUsers = resolve;
+    });
+    mountExisting();
+
+    target.querySelector("button.zf-btn.zf-btn-primary").click();
+    await settle();
+    releaseUsers();
+    await settle();
+
+    expect(requestFor("/absence-categories/9", "PUT")).toBeDefined();
+    expect(requestFor("/absence-categories/9/users", "PUT")).toBeUndefined();
   });
 
   it("loads and renders the per-employee access table when creating a new category, pre-selecting everyone", async () => {
@@ -294,6 +360,22 @@ describe("AbsenceCategoryDialog", () => {
     expect(fieldUpdate.options.body).toMatchObject({
       name: "Renamed after failure",
     });
+  });
+
+  it("shows the translated name but keeps the stored one", async () => {
+    // Saving with a German screen must not rename "Vacation" to "Urlaub" for
+    // everybody.
+    setLanguage("de");
+    mountExisting();
+    await settle();
+
+    expect(target.querySelector("#abscat-name").value).toBe("Urlaub");
+    target.querySelector("button.zf-btn.zf-btn-primary").click();
+    await settle();
+
+    expect(requestFor("/absence-categories/9", "PUT").options.body.name).toBe(
+      "Vacation",
+    );
   });
 
   it("only shows the Unpaid checkbox for cost_type 'none' and includes it in the save payload", async () => {

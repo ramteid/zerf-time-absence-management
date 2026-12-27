@@ -11,6 +11,7 @@
   import { t } from "../i18n.js";
   import { fmtDateTime } from "../format.js";
   import { passwordPayload } from "../lib/api/settingsApi.js";
+  import { isWholeNumberBetween } from "../lib/domain/numbers.js";
   import FormSection from "../lib/ui/FormSection.svelte";
   import FormField from "../lib/ui/FormField.svelte";
   import CheckField from "../lib/ui/CheckField.svelte";
@@ -18,6 +19,9 @@
   import InfoTip from "../lib/ui/InfoTip.svelte";
 
   let backupSettings = {};
+  // False until the stored settings are on the page. Saving before that would
+  // write the empty form over them.
+  let loaded = false;
   let saving = false;
   let requestingBackup = false;
   let backupPollTimer = null;
@@ -27,8 +31,12 @@
   let clearPassword = false;
 
   async function load() {
-    backupSettings = await api("/settings");
-    return backupSettings;
+    try {
+      backupSettings = await api("/settings");
+      loaded = true;
+    } catch (e) {
+      toast(e?.message || $t("Error"), "error");
+    }
   }
   load();
 
@@ -98,10 +106,20 @@
   }
 
   async function save() {
-    if (
-      backupSettings.backup_upload_enabled &&
-      !(backupSettings.backup_upload_url || "").trim()
-    ) {
+    const uploadEnabled = !!backupSettings.backup_upload_enabled;
+    const uploadUrl = (backupSettings.backup_upload_url || "").trim();
+    if (!isWholeNumberBetween(backupSettings.backup_interval_days, 1, 365)) {
+      toast(
+        $t("{field}: enter a whole number from {min} to {max}.", {
+          field: $t("Days between backups"),
+          min: 1,
+          max: 365,
+        }),
+        "error",
+      );
+      return;
+    }
+    if (uploadEnabled && !uploadUrl) {
       toast(
         $t(
           "A Nextcloud share URL is required to enable database backup upload.",
@@ -113,11 +131,16 @@
     saving = true;
     try {
       const body = {
-        backup_interval_days:
-          parseInt(backupSettings.backup_interval_days) || 1,
-        backup_upload_enabled: !!backupSettings.backup_upload_enabled,
-        backup_upload_url: backupSettings.backup_upload_url || "",
-        backup_upload_password: passwordPayload(uploadPassword, clearPassword),
+        backup_interval_days: backupSettings.backup_interval_days,
+        backup_upload_enabled: uploadEnabled,
+        // The fields below the box are locked while it is off, so nobody can
+        // correct them there. What they still hold is left out, and the server
+        // keeps what it has; only an emptied link is sent, to remove it.
+        backup_upload_url: uploadEnabled || !uploadUrl ? uploadUrl : undefined,
+        backup_upload_password: passwordPayload(
+          uploadEnabled ? uploadPassword : "",
+          clearPassword,
+        ),
       };
       backupSettings = await api("/settings/uploads", { method: "PUT", body });
       uploadPassword = "";
@@ -167,6 +190,7 @@
           class="zf-input zf-input-short"
           type="number"
           min="1"
+          max="365"
           bind:value={backupSettings.backup_interval_days}
           placeholder="1"
         />
@@ -177,7 +201,7 @@
         <button
           class="zf-btn zf-btn-accent-soft"
           on:click={backupNow}
-          disabled={requestingBackup || saving}
+          disabled={requestingBackup || saving || !loaded}
         >
           {requestingBackup ? $t("Requesting...") : $t("Back up now")}
         </button>
@@ -227,7 +251,11 @@
   </FormSection>
 
   <div class="zf-form-actions">
-    <button class="zf-btn zf-btn-primary" on:click={save} disabled={saving}>
+    <button
+      class="zf-btn zf-btn-primary"
+      on:click={save}
+      disabled={saving || !loaded}
+    >
       {saving ? $t("Saving...") : $t("Save")}
     </button>
   </div>

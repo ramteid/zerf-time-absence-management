@@ -31,6 +31,9 @@
         ? fmtDecimal(Number(s.default_weekly_hours), 2)
         : "";
   }
+  // False until the stored settings are on the page. Saving before that would
+  // write the empty form over them.
+  let loaded = false;
   let saving = false;
   let adminFirstName = "";
   let adminLastName = "";
@@ -57,6 +60,22 @@
           "America/Los_Angeles",
           "Asia/Tokyo",
         ];
+
+  // The stored country and timezone are always on offer, also when the lists do
+  // not hold them: the countries come from an outside service that may be down,
+  // and browsers leave out some timezones, such as "UTC". Without its option a
+  // field looks empty although a value is stored.
+  let storedCountry = "";
+  let storedTimezone = "";
+  $: countryOptions =
+    !storedCountry ||
+    countries.some((option) => option.countryCode === storedCountry)
+      ? countries
+      : [{ countryCode: storedCountry, name: storedCountry }, ...countries];
+  $: timezoneChoices =
+    !storedTimezone || timezoneOptions.includes(storedTimezone)
+      ? timezoneOptions
+      : [storedTimezone, ...timezoneOptions];
 
   function sortCountriesByName(items) {
     return [...items].sort((a, b) => a.name.localeCompare(b.name));
@@ -117,49 +136,87 @@
     void syncRegionsFor(selectedCountry);
   }
 
+  // Puts settings the server returned into the form and into the app.
+  function showStored(storedSettings) {
+    storedCountry = storedSettings.country || "";
+    storedTimezone = storedSettings.timezone || "";
+    settingsForm = storedSettings;
+    // Apply the language before formatting the hours, so that their decimal
+    // separator matches it from the first render.
+    if (storedSettings.ui_language) setLanguage(storedSettings.ui_language);
+    syncFloatStrings(storedSettings);
+    // A copy: the form writes into its own object while the admin types, and
+    // the rest of the app must only see what is stored.
+    appSettings.set({ ...storedSettings });
+  }
+
   async function load() {
-    const [loadedSettings, allCountries] = await Promise.all([
-      api("/settings"),
-      api("/holidays/countries"),
-    ]);
-    if (!loadedSettings.timezone) {
-      loadedSettings.timezone = "Europe/Berlin";
+    try {
+      const loadedSettings = await api("/settings");
+      if (!loadedSettings.timezone) {
+        loadedSettings.timezone = "Europe/Berlin";
+      }
+      showStored(loadedSettings);
+      loaded = true;
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
     }
-    settingsForm = loadedSettings;
-    appSettings.set(loadedSettings);
-    // Apply the stored language before formatting floats so the decimal separator
-    // matches the saved UI language from the first render.
-    if (settingsForm.ui_language) setLanguage(settingsForm.ui_language);
-    syncFloatStrings(settingsForm);
-    countries = sortCountriesByName(allCountries);
+  }
+
+  // Loaded on its own: the list comes from an outside service, and a failure
+  // there must not keep the rest of the page empty.
+  async function loadCountries() {
+    try {
+      countries = sortCountriesByName(await api("/holidays/countries"));
+    } catch {
+      toast($t("Could not load the list of countries."), "error");
+    }
   }
   load();
+  loadCountries();
+
+  // What is wrong with the form, as a translation key, or null when it can be
+  // saved.
+  function validationError() {
+    if (needsName && (!adminFirstName.trim() || !adminLastName.trim())) {
+      return "Please enter your first name and last name.";
+    }
+    if (!settingsForm.country) return "Please select a country.";
+    if (!settingsForm.timezone) return "Please select a timezone.";
+    if (regionLoading) return "Please wait for regions to load.";
+    if (defaultWeeklyHoursStr == null || defaultWeeklyHoursStr === "") {
+      return "Please enter default weekly hours.";
+    }
+    // Text that is no number would reach the server as "no value" and quietly
+    // clear the stored hours.
+    const defaultWeeklyHours = parseDecimal(defaultWeeklyHoursStr);
+    if (!(defaultWeeklyHours >= 0 && defaultWeeklyHours <= 168)) {
+      return "Default weekly hours must be between 0 and 168.";
+    }
+    return null;
+  }
+
+  // The first admin gives their name on this page. It is saved before the
+  // settings: those end the first setup, and with it this field goes away, so
+  // a name that failed afterwards could not have been entered again here.
+  async function saveOwnName() {
+    const name = {
+      first_name: adminFirstName.trim(),
+      last_name: adminLastName.trim(),
+    };
+    await api(`/users/${$currentUser.id}`, { method: "PUT", body: name });
+    currentUser.update((userState) => ({ ...userState, ...name }));
+  }
 
   async function save() {
-    if (needsName) {
-      if (!adminFirstName.trim() || !adminLastName.trim()) {
-        toast($t("Please enter your first name and last name."), "error");
-        return;
-      }
-    }
-    if (!settingsForm.country) {
-      toast($t("Please select a country."), "error");
-      return;
-    }
-    if (!settingsForm.timezone) {
-      toast($t("Please select a timezone."), "error");
-      return;
-    }
-    if (regionLoading) {
-      toast($t("Please wait for regions to load."), "error");
-      return;
-    }
-    if (defaultWeeklyHoursStr == null || defaultWeeklyHoursStr === "") {
-      toast($t("Please enter default weekly hours."), "error");
+    const problem = validationError();
+    if (problem) {
+      toast($t(problem), "error");
       return;
     }
     saving = true;
     try {
+      if (needsName) await saveOwnName();
       // Only what this page shows. Every other setting is left out on purpose:
       // the server keeps what it has stored for a field it is not sent.
       const body = {
@@ -172,27 +229,7 @@
         // Parse the locale-formatted string back to a number before sending.
         default_weekly_hours: parseDecimal(defaultWeeklyHoursStr),
       };
-      const saved = await api("/settings", { method: "PUT", body });
-      settingsForm = saved;
-      // Apply the new language before re-formatting floats so the decimal separator
-      // reflects the freshly saved language setting.
-      if (saved.ui_language) setLanguage(saved.ui_language);
-      syncFloatStrings(saved);
-      appSettings.set(saved);
-      if (needsName) {
-        await api(`/users/${$currentUser.id}`, {
-          method: "PUT",
-          body: {
-            first_name: adminFirstName.trim(),
-            last_name: adminLastName.trim(),
-          },
-        });
-        currentUser.update((userState) => ({
-          ...userState,
-          first_name: adminFirstName.trim(),
-          last_name: adminLastName.trim(),
-        }));
-      }
+      showStored(await api("/settings", { method: "PUT", body }));
       if (isFirstSetup) {
         currentUser.update((userState) => ({
           ...userState,
@@ -290,7 +327,7 @@
           }}
         >
           <option value="">{$t("- Please select -")}</option>
-          {#each countries as countryOption (countryOption.countryCode)}
+          {#each countryOptions as countryOption (countryOption.countryCode)}
             <option value={countryOption.countryCode}>
               {countryOption.name}
             </option>
@@ -363,7 +400,7 @@
           class="zf-select"
           bind:value={settingsForm.timezone}
         >
-          {#each timezoneOptions as tz (tz)}
+          {#each timezoneChoices as tz (tz)}
             <option value={tz}>{tz}</option>
           {/each}
         </select>
@@ -393,7 +430,7 @@
     <button
       class="zf-btn zf-btn-primary"
       on:click={save}
-      disabled={saving || regionLoading}
+      disabled={saving || regionLoading || !loaded}
     >
       {saving ? $t("Saving...") : $t("Save")}
     </button>

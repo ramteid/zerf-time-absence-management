@@ -23,7 +23,7 @@ const toastMock = vi.hoisted(() => vi.fn());
 const apiMock = vi.hoisted(() =>
   vi.fn(async (path, opts = {}) => {
     if (path === "/settings" && (!opts.method || opts.method === "GET")) {
-      return mockState.settings;
+      return { ...mockState.settings };
     }
     if (path === "/settings/smtp" && opts.method === "PUT") {
       mockState.settings = {
@@ -39,7 +39,7 @@ const apiMock = vi.hoisted(() =>
             ? opts.body.smtp_password !== ""
             : mockState.settings.smtp_password_set,
       };
-      return mockState.settings;
+      return { ...mockState.settings };
     }
     if (path === "/settings/smtp/test" && opts.method === "POST") {
       return { ok: true };
@@ -70,11 +70,13 @@ async function settle() {
 describe("AdminEmail", () => {
   let component;
   let target;
+  let originalSettings;
 
   beforeEach(() => {
     target = document.createElement("div");
     document.body.appendChild(target);
     setLanguage("en");
+    originalSettings = { ...mockState.settings };
     apiMock.mockClear();
     toastMock.mockClear();
   });
@@ -84,6 +86,7 @@ describe("AdminEmail", () => {
       unmount(component);
       component = null;
     }
+    mockState.settings = originalSettings;
     target.remove();
   });
 
@@ -220,19 +223,67 @@ describe("AdminEmail", () => {
     );
   });
 
-  it("offers the reminders only while email is switched on", async () => {
-    mockState.settings = { ...mockState.settings, smtp_enabled: true };
+  it("offers the reminders without email as well", async () => {
+    // Reminders also appear in the app. Locked with email off, they went on
+    // there and nobody could switch them off.
+    mockState.settings = {
+      ...mockState.settings,
+      smtp_enabled: false,
+      submission_reminders_enabled: true,
+      approval_reminders_enabled: true,
+    };
     component = mount(AdminEmail, { target });
     await settle();
 
     expect(checkboxLabelled(submissionRemindersLabel).disabled).toBe(false);
     expect(checkboxLabelled(approvalRemindersLabel).disabled).toBe(false);
 
-    checkboxLabelled("Send emails").click();
+    checkboxLabelled(submissionRemindersLabel).click();
+    await settle();
+    buttonLabelled("Save").click();
     await settle();
 
-    expect(checkboxLabelled(submissionRemindersLabel).disabled).toBe(true);
-    expect(checkboxLabelled(approvalRemindersLabel).disabled).toBe(true);
+    const saveCall = apiMock.mock.calls.find(
+      ([path, opts]) => path === "/settings/smtp" && opts?.method === "PUT",
+    );
+    expect(saveCall[1].body.smtp_enabled).toBe(false);
+    expect(saveCall[1].body.submission_reminders_enabled).toBe(false);
+    expect(saveCall[1].body.approval_reminders_enabled).toBe(true);
+  });
+
+  it("refuses an unusable port instead of saving another one", async () => {
+    // Anything that was no number used to be saved as 587.
+    component = mount(AdminEmail, { target });
+    await settle();
+
+    const port = target.querySelector("#smtp-port");
+    for (const unusable of ["", "0", "65536"]) {
+      toastMock.mockClear();
+      port.value = unusable;
+      port.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      buttonLabelled("Save").click();
+      await settle();
+
+      expect(toastMock, `"${unusable}"`).toHaveBeenCalledWith(
+        expect.stringContaining("enter a whole number from 1 to 65535."),
+        "error",
+      );
+    }
+    expect(apiMock.mock.calls.some(([, opts]) => opts?.method === "PUT")).toBe(
+      false,
+    );
+  });
+
+  it("cannot be saved when the stored settings did not load", async () => {
+    // The empty form would otherwise replace the stored mail server.
+    apiMock.mockRejectedValueOnce(new Error("Error"));
+    component = mount(AdminEmail, { target });
+    await settle();
+
+    expect(buttonLabelled("Save").disabled).toBe(true);
+    expect(buttonLabelled("Test Connection").disabled).toBe(true);
+    expect(toastMock).toHaveBeenCalledWith("Error", "error");
   });
 
   it("saves a reminder that was switched off", async () => {

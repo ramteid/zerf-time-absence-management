@@ -110,7 +110,7 @@
   </div>
   <p class="text-note">
     {$t(
-      "Restore this archived account? The user will receive a temporary password and must change it on first login.",
+      "Restore this archived account? The previous password still works and has to be changed at the next login.",
     )}
   </p>
 
@@ -161,7 +161,7 @@
   {#if requiresApprover && !restoreApiPath}
     <div class="mt-14">
       <span class="zf-label">
-        {$t("Approver")}
+        {$t("Approvers")}
         {#if approverIds.length === 0}
           <span class="text-danger"> *</span>
         {/if}
@@ -180,7 +180,7 @@
         {/each}
         {#if eligibleApprovers.length === 0}
           <div class="user-empty">
-            {$t("No active users available.")}
+            {$t("No eligible approvers found.")}
           </div>
         {/if}
       </div>

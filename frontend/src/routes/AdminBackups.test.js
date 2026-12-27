@@ -5,6 +5,7 @@ import { setLanguage } from "../i18n.js";
 
 const mockState = vi.hoisted(() => ({
   settings: {},
+  failLoad: false,
 }));
 
 const toastMock = vi.hoisted(() => vi.fn());
@@ -12,10 +13,15 @@ const toastMock = vi.hoisted(() => vi.fn());
 const apiMock = vi.hoisted(() =>
   vi.fn(async (path, opts = {}) => {
     if (path === "/settings" && (!opts.method || opts.method === "GET")) {
+      if (mockState.failLoad) throw new Error("Error");
       return { ...mockState.settings };
     }
     if (path === "/settings/uploads" && opts.method === "PUT") {
-      mockState.settings = { ...mockState.settings, ...opts.body };
+      // Like the server: a field that is not sent keeps its stored value.
+      const sent = Object.fromEntries(
+        Object.entries(opts.body).filter(([, value]) => value !== undefined),
+      );
+      mockState.settings = { ...mockState.settings, ...sent };
       return { ...mockState.settings };
     }
     if (path === "/settings/uploads/backup/run-now" && opts.method === "POST") {
@@ -54,6 +60,7 @@ describe("AdminBackups", () => {
     setLanguage("en");
     apiMock.mockClear();
     toastMock.mockClear();
+    mockState.failLoad = false;
     mockState.settings = {
       backup_interval_days: 2,
       backup_upload_enabled: true,
@@ -218,6 +225,63 @@ describe("AdminBackups", () => {
     expect(target.querySelector("#backup-upload-password").disabled).toBe(
       false,
     );
+  });
+
+  it("sends nothing it cannot save while the upload is switched off", async () => {
+    // The address is locked while the box is off. Sent along anyway, a bad one
+    // would be refused and nothing on the page could be saved any more.
+    mockState.settings = {
+      ...mockState.settings,
+      backup_upload_enabled: false,
+      backup_upload_url: "not a share link",
+    };
+    component = mount(AdminBackups, { target });
+    await settle();
+
+    enter(target.querySelector("#backup-interval"), "3");
+    await settle();
+    buttonLabelled("Save").click();
+    await settle();
+
+    expect(savedBody()).toEqual({
+      backup_interval_days: 3,
+      backup_upload_enabled: false,
+      backup_upload_url: undefined,
+      backup_upload_password: undefined,
+    });
+  });
+
+  it("refuses an unusable number of days instead of saving another one", async () => {
+    // Anything that was no number used to be saved as 1.
+    component = mount(AdminBackups, { target });
+    await settle();
+
+    for (const unusable of ["", "0", "366", "1.5"]) {
+      toastMock.mockClear();
+      enter(target.querySelector("#backup-interval"), unusable);
+      await settle();
+      buttonLabelled("Save").click();
+      await settle();
+
+      expect(toastMock, `"${unusable}"`).toHaveBeenCalledWith(
+        "Days between backups: enter a whole number from 1 to 365.",
+        "error",
+      );
+    }
+    expect(apiMock.mock.calls.some(([, opts]) => opts?.method === "PUT")).toBe(
+      false,
+    );
+  });
+
+  it("cannot be saved when the stored settings did not load", async () => {
+    // The empty form would otherwise replace what is stored.
+    mockState.failLoad = true;
+    component = mount(AdminBackups, { target });
+    await settle();
+
+    expect(buttonLabelled("Save").disabled).toBe(true);
+    expect(buttonLabelled("Back up now").disabled).toBe(true);
+    expect(toastMock).toHaveBeenCalledWith("Error", "error");
   });
 
   it("says that no backup has run yet", async () => {

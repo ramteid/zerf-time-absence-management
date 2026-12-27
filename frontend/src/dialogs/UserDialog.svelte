@@ -27,7 +27,16 @@
   let first_name = template.first_name || "";
   let last_name = template.last_name || "";
   let role = lockedRole || template.role || "employee";
-  let weekly_hours = fmtDecimal(template.weekly_hours ?? 39, 2);
+  // The field shows two decimals, the stored value can have more.
+  const storedWeeklyHoursText = fmtDecimal(template.weekly_hours ?? 39, 2);
+  let weekly_hours = storedWeeklyHoursText;
+  // While the field reads what it was opened with, the stored value counts.
+  // Reading the rounded text back would turn 38.333 hours into 38.33 with
+  // every save and record that as a change of the contract.
+  $: enteredWeeklyHours =
+    template.weekly_hours != null && weekly_hours === storedWeeklyHoursText
+      ? Number(template.weekly_hours)
+      : parseDecimal(weekly_hours);
   // Contract hours and working days are a dated history: a change applies
   // from a chosen day on, one date for both, and the weeks before it keep the
   // hours and days they were worked under. Defaults to today; only sent (and
@@ -44,8 +53,8 @@
     : 0;
   $: weeklyHoursChanged =
     !isNew &&
-    Number.isFinite(parseDecimal(weekly_hours)) &&
-    Math.abs(parseDecimal(weekly_hours) - previousWeeklyHours) > 1e-9;
+    Number.isFinite(enteredWeeklyHours) &&
+    Math.abs(enteredWeeklyHours - previousWeeklyHours) > 1e-9;
   // Which weekdays this contract works, as ISO numbers: 1 is Monday, 5 Friday.
   // A contract recorded before working days were stored has none, so fall back
   // to counting up from Monday — the same guess the server made for the roster
@@ -118,12 +127,12 @@
   let approver_ids = Array.isArray(template.approver_ids)
     ? template.approver_ids.map(Number)
     : [];
-  let active = template.active ?? true;
   let tracks_time = template.tracks_time ?? true;
   // Admin-only: opt in to technical system-error notifications. Default off.
   let receives_error_notifications =
     template.receives_error_notifications ?? false;
   let error = "";
+  let saving = false;
   let approvers = [];
   let allCategories = [];
   let allAbsenceCategories = [];
@@ -258,11 +267,6 @@
     role = normalizedNextRole;
   }
 
-  $: if (isAssistantRole) {
-    weekly_hours = fmtDecimal(0, 2);
-    flextime_opening_balance_hours = fmtDecimal(0, 2);
-  }
-
   // The carry-in balance is only asked for on accounts that will actually have
   // a flextime ledger: not for assistants (no flextime account) and not for a
   // pure-admin account created with time tracking switched off.
@@ -369,7 +373,12 @@
     if (isNew && !lockedRole) {
       try {
         const settings = await api("/settings");
-        if (settings.default_weekly_hours != null) {
+        // Only while the field is untouched: this answer can arrive after the
+        // admin has already entered other hours.
+        if (
+          settings.default_weekly_hours != null &&
+          weekly_hours === storedWeeklyHoursText
+        ) {
           weekly_hours = fmtDecimal(Number(settings.default_weekly_hours), 2);
         }
         smtpEnabled = !!settings.smtp_enabled;
@@ -383,7 +392,10 @@
         smtpEnabled = !!pubSettings.smtp_enabled;
       } catch {}
     }
-    if (isNew) {
+    // Only an admin chooses the categories here, and only an admin may load
+    // these lists. A team lead creates an assistant without them, and the
+    // server then makes every category available.
+    if (isNew && !lockedRole) {
       // Categories/absence categories default to "all enabled" (matching
       // the backend default), but shown as checkboxes so the admin can
       // deselect some before the user is even created.
@@ -402,7 +414,19 @@
     }
   });
 
+  // One save at a time: a second click would create the person twice, or fail
+  // with "email already in use" for the account the first click just created.
   async function save() {
+    if (saving) return;
+    saving = true;
+    try {
+      await submitForm();
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function submitForm() {
     error = "";
     if (requiresApprover && approver_ids.length === 0) {
       error = $t(
@@ -475,7 +499,7 @@
       if (isAssistantRole) {
         normalizedWeeklyHours = 0;
       } else {
-        const parsed = parseDecimal(weekly_hours);
+        const parsed = enteredWeeklyHours;
         if (!Number.isFinite(parsed)) {
           error = $t("Weekly hours are required.");
           return;
@@ -522,12 +546,14 @@
       if (isNew && password) {
         body.password = password;
       }
-      if (isNew) {
+      // A list that was never shown is left out, and the server then makes
+      // every category available. Sending it empty would mean "none at all",
+      // and the new person could not book anything.
+      if (isNew && allCategories.length > 0) {
         body.category_ids = selectedCategoryIds;
-        body.absence_category_ids = selectedAbsenceCategoryIds;
       }
-      if (!isNew) {
-        body.active = active;
+      if (isNew && allAbsenceCategories.length > 0) {
+        body.absence_category_ids = selectedAbsenceCategoryIds;
       }
       // Only admin users may have tracks_time=false; non-admin always sends true
       // to be consistent with the backend's auto-restore on demotion.
@@ -863,27 +889,6 @@
           </div>
         {/if}
       </div>
-      {#if !isNew}
-        <div class="field-toggle-row">
-          <div>
-            <div class="field-toggle-row-title">
-              {$t("Account active")}
-              <InfoTip
-                text={$t("Inactive users cannot log in.")}
-                label={$t("Account active")}
-              />
-            </div>
-          </div>
-          <button
-            class="zf-btn zf-btn-sm"
-            class:zf-btn-danger={!active}
-            type="button"
-            on:click={() => (active = !active)}
-          >
-            {active ? $t("Active") : $t("Inactive")}
-          </button>
-        </div>
-      {/if}
       {#if normalizedRole === "admin"}
         <div class="field-toggle-row">
           <div>
@@ -1046,7 +1051,7 @@
       <button class="zf-btn" on:click={() => dialog.close()}>
         {$t("Cancel")}
       </button>
-      <button class="zf-btn zf-btn-primary" on:click={save}>
+      <button class="zf-btn zf-btn-primary" disabled={saving} on:click={save}>
         {$t(isNew ? "Add User" : "Save")}
       </button>
     {/if}

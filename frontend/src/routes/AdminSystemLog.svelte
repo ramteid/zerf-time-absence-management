@@ -2,6 +2,7 @@
   import { api } from "../api.js";
   import { t } from "../i18n.js";
   import { fmtDateTime } from "../format.js";
+  import { toast } from "../stores.js";
   import LogList from "../LogList.svelte";
 
   const PAGE_SIZE = 100;
@@ -13,12 +14,17 @@
   let page = 0;
 
   async function loadPage(nextPage) {
-    const data = await api(
-      `/logs?limit=${PAGE_SIZE}&offset=${nextPage * PAGE_SIZE}`,
-    );
-    entries = data.entries;
-    total = data.total;
-    page = nextPage;
+    try {
+      const data = await api(
+        `/logs?limit=${PAGE_SIZE}&offset=${nextPage * PAGE_SIZE}`,
+      );
+      entries = data.entries;
+      total = data.total;
+      page = nextPage;
+    } catch (e) {
+      // The page shown before stays, with its own number.
+      toast($t(e?.message || "Error"), "error");
+    }
   }
   loadPage(0);
 

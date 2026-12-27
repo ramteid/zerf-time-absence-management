@@ -9,6 +9,7 @@
   import { toast } from "../stores.js";
   import { t } from "../i18n.js";
   import { passwordPayload } from "../lib/api/settingsApi.js";
+  import { isWholeNumberBetween } from "../lib/domain/numbers.js";
   import FormSection from "../lib/ui/FormSection.svelte";
   import FormField from "../lib/ui/FormField.svelte";
   import CheckField from "../lib/ui/CheckField.svelte";
@@ -16,6 +17,9 @@
   import InfoTip from "../lib/ui/InfoTip.svelte";
 
   let uploadSettings = {};
+  // False until the stored settings are on the page. Saving before that would
+  // write the empty form over them.
+  let loaded = false;
   let saving = false;
   let uploading = false;
 
@@ -23,34 +27,79 @@
   let uploadPassword = "";
   let clearPassword = false;
 
+  // What saving the form would send.
+  function requestBody(form, typedPassword, clearStored) {
+    const enabled = !!form.report_upload_enabled;
+    const url = (form.report_upload_url || "").trim();
+    return {
+      report_upload_enabled: enabled,
+      // The fields below the box are locked while it is off, so nobody can
+      // correct them there. What they still hold is left out, and the server
+      // keeps what it has; only an emptied link is sent, to remove it.
+      report_upload_url: enabled || !url ? url : undefined,
+      report_upload_password: passwordPayload(
+        enabled ? typedPassword : "",
+        clearStored,
+      ),
+      report_upload_day_of_month: enabled
+        ? form.report_upload_day_of_month
+        : undefined,
+    };
+  }
+
+  // The form as it was last loaded or saved. "Upload now" works with the
+  // stored settings, so it is only offered while the form shows just those:
+  // after a change it would upload to the old address, or not at all.
+  let storedForm = "";
+  $: formNow = JSON.stringify(
+    requestBody(uploadSettings, uploadPassword, clearPassword),
+  );
+  $: canUploadNow =
+    loaded && !!uploadSettings.report_upload_enabled && formNow === storedForm;
+
+  function showStored(storedSettings) {
+    uploadSettings = storedSettings;
+    uploadPassword = "";
+    clearPassword = false;
+    storedForm = JSON.stringify(requestBody(storedSettings, "", false));
+  }
+
   async function load() {
-    uploadSettings = await api("/settings");
+    try {
+      showStored(await api("/settings"));
+      loaded = true;
+    } catch (e) {
+      toast(e?.message || $t("Error"), "error");
+    }
   }
   load();
 
   async function save() {
-    if (
-      uploadSettings.report_upload_enabled &&
-      !(uploadSettings.report_upload_url || "").trim()
-    ) {
+    const body = requestBody(uploadSettings, uploadPassword, clearPassword);
+    if (body.report_upload_enabled && !body.report_upload_url) {
       toast(
         $t("A Nextcloud share URL is required to enable report PDF upload."),
         "error",
       );
       return;
     }
+    if (
+      body.report_upload_enabled &&
+      !isWholeNumberBetween(body.report_upload_day_of_month, 1, 28)
+    ) {
+      toast(
+        $t("{field}: enter a whole number from {min} to {max}.", {
+          field: $t("Upload day (1-28)"),
+          min: 1,
+          max: 28,
+        }),
+        "error",
+      );
+      return;
+    }
     saving = true;
     try {
-      const body = {
-        report_upload_enabled: !!uploadSettings.report_upload_enabled,
-        report_upload_url: uploadSettings.report_upload_url || "",
-        report_upload_password: passwordPayload(uploadPassword, clearPassword),
-        report_upload_day_of_month:
-          parseInt(uploadSettings.report_upload_day_of_month) || 5,
-      };
-      uploadSettings = await api("/settings/uploads", { method: "PUT", body });
-      uploadPassword = "";
-      clearPassword = false;
+      showStored(await api("/settings/uploads", { method: "PUT", body }));
       toast($t("Settings saved."), "ok");
     } catch (e) {
       toast(e?.message || $t("Error"), "error");
@@ -136,7 +185,7 @@
       <button
         class="zf-btn zf-btn-accent-soft"
         on:click={runNow}
-        disabled={uploading || saving || !uploadSettings.report_upload_enabled}
+        disabled={uploading || saving || !canUploadNow}
       >
         {uploading ? $t("Uploading...") : $t("Upload now")}
       </button>
@@ -145,7 +194,7 @@
     <button
       class="zf-btn zf-btn-primary"
       on:click={save}
-      disabled={saving || uploading}
+      disabled={saving || uploading || !loaded}
     >
       {saving ? $t("Saving...") : $t("Save")}
     </button>

@@ -288,7 +288,7 @@ describe("AdminUsers", () => {
       expect(assistantCheckbox().checked).toBe(true);
     });
 
-    it("sends only this setting and what the endpoint insists on", async () => {
+    it("sends only this setting", async () => {
       // Everything else on the settings object belongs to other pages. Left
       // out, the server keeps it — sending it back could overwrite a change
       // made there in the meantime.
@@ -300,17 +300,24 @@ describe("AdminUsers", () => {
       await settle();
       await settle();
 
-      const body = saveCalls()[0][1].body;
-      expect(body).toEqual({
-        ui_language: "de",
-        time_format: "24h",
-        timezone: "Europe/Berlin",
-        country: "DE",
-        region: "DE-BW",
+      expect(saveCalls()[0][1].body).toEqual({
         allow_team_lead_manage_assistants: true,
       });
-      expect(body).not.toHaveProperty("default_annual_leave_days");
-      expect(body).not.toHaveProperty("carryover_expiry_date");
+    });
+
+    it("keeps the box locked while the stored value is unknown", async () => {
+      // Unloaded, the box reads "off" whatever is stored. Ticking it would
+      // then not say what the admin meant to change.
+      const answer = apiMock.getMockImplementation();
+      apiMock.mockImplementation(async (requestPath, options) => {
+        if (requestPath === "/settings") throw new Error("Error");
+        return answer(requestPath, options);
+      });
+      component = mount(AdminUsers, { target });
+      await waitForText(target, assistantLabel);
+      await settle();
+
+      expect(assistantCheckbox().disabled).toBe(true);
     });
 
     it("puts the box back when saving fails", async () => {

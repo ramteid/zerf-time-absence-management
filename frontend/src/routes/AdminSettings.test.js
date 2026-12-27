@@ -22,18 +22,27 @@ const mockState = vi.hoisted(() => ({
     DE: ["DE-BW", "DE-BY"],
     US: ["US-CA"],
   },
+  failSettingsLoad: false,
+  failCountries: false,
+  failNameSave: false,
 }));
 
 const apiMock = vi.hoisted(() =>
   vi.fn(async (path, opts = {}) => {
     if (path === "/settings" && (!opts.method || opts.method === "GET")) {
+      if (mockState.failSettingsLoad) throw new Error("Error");
       return mockState.settings;
     }
     if (path === "/settings" && opts.method === "PUT") {
       mockState.settings = structuredClone(opts.body);
       return mockState.settings;
     }
+    if (path === "/users/1" && opts.method === "PUT") {
+      if (mockState.failNameSave) throw new Error("Error");
+      return {};
+    }
     if (path === "/holidays/countries") {
+      if (mockState.failCountries) throw new Error("boom");
       return mockState.countries;
     }
     if (path.startsWith("/holidays/regions/")) {
@@ -85,6 +94,9 @@ describe("AdminSettings", () => {
       timezone: "Europe/Berlin",
     });
     setLanguage("en");
+    mockState.failSettingsLoad = false;
+    mockState.failCountries = false;
+    mockState.failNameSave = false;
     apiMock.mockClear();
   });
 
@@ -203,6 +215,119 @@ describe("AdminSettings", () => {
     ]);
     expect(saveCall[1].body.organization_name).toBe("Forest Kindergarten");
     expect(saveCall[1].body.default_weekly_hours).toBe(40);
+  });
+
+  function putPaths() {
+    return apiMock.mock.calls
+      .filter(([, opts]) => opts?.method === "PUT")
+      .map(([path]) => path);
+  }
+
+  function enter(input, value) {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it("still shows the stored settings when the list of countries fails", async () => {
+    // The countries come from an outside service. While it was down, the whole
+    // page stayed empty, and saving it would have failed on the empty country.
+    mockState.failCountries = true;
+    mockState.settings = {
+      ...mockState.settings,
+      organization_name: "Forest Kindergarten",
+    };
+    component = mount(AdminSettings, { target });
+    await settle();
+    await settle();
+
+    expect(target.querySelector("#settings-org-name").value).toBe(
+      "Forest Kindergarten",
+    );
+    expect(target.querySelector("#settings-country").value).toBe("DE");
+
+    target.querySelector(".zf-btn-primary").click();
+    await settle();
+    expect(putPaths()).toEqual(["/settings"]);
+  });
+
+  it("cannot be saved when the stored settings did not load", async () => {
+    mockState.failSettingsLoad = true;
+    component = mount(AdminSettings, { target });
+    await settle();
+    await settle();
+
+    expect(target.querySelector(".zf-btn-primary").disabled).toBe(true);
+  });
+
+  it("refuses default weekly hours that are no usable number", async () => {
+    // Text used to reach the server as "no value" and cleared the stored hours.
+    component = mount(AdminSettings, { target });
+    await settle();
+    await settle();
+
+    for (const unusable of ["abc", "-1", "169"]) {
+      enter(target.querySelector("#settings-default-hours"), unusable);
+      await settle();
+      target.querySelector(".zf-btn-primary").click();
+      await settle();
+      expect(putPaths(), `"${unusable}" must not be sent`).toEqual([]);
+    }
+  });
+
+  it("does not show unsaved input to the rest of the app", async () => {
+    mockState.settings = {
+      ...mockState.settings,
+      organization_name: "Forest Kindergarten",
+    };
+    component = mount(AdminSettings, { target });
+    await settle();
+    await settle();
+
+    enter(target.querySelector("#settings-org-name"), "Something else");
+    await settle();
+
+    let shared;
+    const unsubscribe = appSettings.subscribe((value) => (shared = value));
+    unsubscribe();
+    expect(shared.organization_name).toBe("Forest Kindergarten");
+  });
+
+  describe("naming the first admin", () => {
+    beforeEach(() => {
+      currentUser.set({
+        id: 1,
+        first_name: "",
+        last_name: "",
+        must_configure_settings: true,
+      });
+    });
+
+    async function saveWithName() {
+      component = mount(AdminSettings, { target });
+      await settle();
+      await settle();
+      enter(target.querySelector("#admin-first-name"), "Ada");
+      enter(target.querySelector("#admin-last-name"), "Admin");
+      await settle();
+      target.querySelector(".zf-btn-primary").click();
+      await settle();
+      await settle();
+    }
+
+    it("saves the name before the settings", async () => {
+      await saveWithName();
+      expect(putPaths()).toEqual(["/users/1", "/settings"]);
+    });
+
+    it("keeps the setup open when the name could not be saved", async () => {
+      // Storing the settings ends the setup, and the name fields go away with
+      // it. The name would then be missing for good.
+      mockState.failNameSave = true;
+      await saveWithName();
+
+      expect(putPaths()).toEqual(["/users/1"]);
+      expect(target.querySelector("#admin-first-name").value).toBe("Ada");
+    });
   });
 
   it("shows every field with its label", async () => {

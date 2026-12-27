@@ -5,6 +5,7 @@ import {
   compareUsersByRoleThenName,
   findUserById,
   hasUserId,
+  sameUserIds,
   sortUsersByRoleThenName,
   timeTrackingUsers,
   userAvatarClass,
@@ -177,5 +178,17 @@ describe("users domain helpers", () => {
     sortUsersByRoleThenName(original);
     expect(original).toEqual(copy);
     expect(sortUsersByRoleThenName(null)).toEqual([]);
+  });
+
+  it("sameUserIds compares the people, not their order", () => {
+    expect(sameUserIds([1, 2], [2, 1])).toBe(true);
+    expect(sameUserIds([], [])).toBe(true);
+    expect(sameUserIds([1], [1, 2])).toBe(false);
+    expect(sameUserIds([1, 3], [1, 2])).toBe(false);
+  });
+
+  it("sameUserIds treats an unknown list as different from everything", () => {
+    expect(sameUserIds([], null)).toBe(false);
+    expect(sameUserIds(null, null)).toBe(false);
   });
 });

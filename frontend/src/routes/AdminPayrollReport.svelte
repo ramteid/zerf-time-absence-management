@@ -4,6 +4,7 @@
   import { toast } from "../stores.js";
   import { t, roleLabel } from "../i18n.js";
   import { fmtMonthLabel } from "../format.js";
+  import { isWholeNumberBetween } from "../lib/domain/numbers.js";
   import { sortUsersByRoleThenName } from "../lib/domain/users.js";
   import FormSection from "../lib/ui/FormSection.svelte";
   import FormField from "../lib/ui/FormField.svelte";
@@ -11,11 +12,18 @@
   import InfoTip from "../lib/ui/InfoTip.svelte";
 
   let settings = {};
+  // False until the stored settings are on the page. Saving before that would
+  // write the empty form over them.
+  let loaded = false;
   // Everyone who can appear in the report, for the exclusion list below.
   // Admins are never part of the report, so they are not offered here either.
   let selectableUsers = [];
   // IDs ticked in the "except" list — these people are left out of the report.
   let excludedUserIds = [];
+  // People left out who are not offered in that list right now, because their
+  // account is switched off or archived. Ticking somebody else must not drop
+  // them: once their account is back they would suddenly be in the report.
+  let hiddenExcludedUserIds = [];
   // Absence categories, loaded once so the read-only "included automatically"
   // list below can show each category's translated name and color.
   let categories = [];
@@ -26,6 +34,10 @@
   // comma-separated line once there are more than a couple of addresses.
   let recipientsInput = "";
   let recipientsTextarea;
+  // The form as it was last loaded or saved. "Send now" works with the stored
+  // settings, so it is only offered while the form shows just those: after a
+  // change it would send the old content to the old recipients.
+  let storedForm = "";
 
   // Why the backend sent nothing, mapped to what the admin should read. The
   // keys are the `skipped` values of POST /settings/payroll-report/send-now.
@@ -44,37 +56,55 @@
     recipientsTextarea.style.height = `${recipientsTextarea.scrollHeight}px`;
   }
 
-  async function load() {
-    const [loadedSettings, loadedCategories, loadedUsers] = await Promise.all([
-      api("/settings"),
-      api("/absence-categories/all"),
-      api("/users"),
-    ]);
-    settings = loadedSettings;
-    categories = loadedCategories;
-    // Only people who can actually show up in the report: deactivated accounts
-    // are filtered out here and archived ones never reach the endpoint, so a
-    // former colleague cannot linger in the list. Admins are never reported on.
-    selectableUsers = sortUsersByRoleThenName(
-      (loadedUsers || []).filter(
-        (user) => user.active && user.role !== "admin",
-      ),
-    );
-    excludedUserIds = loadedSettings.payroll_report_excluded_user_ids || [];
-    recipientsInput = (loadedSettings.payroll_report_recipients || []).join(
+  // Puts settings the server returned into the form.
+  async function showStored(storedSettings) {
+    const storedExcludedIds =
+      storedSettings.payroll_report_excluded_user_ids || [];
+    const isOffered = (id) => selectableUsers.some((user) => user.id === id);
+    settings = storedSettings;
+    excludedUserIds = storedExcludedIds.filter(isOffered);
+    hiddenExcludedUserIds = storedExcludedIds.filter((id) => !isOffered(id));
+    recipientsInput = (storedSettings.payroll_report_recipients || []).join(
       "\n",
+    );
+    storedForm = JSON.stringify(
+      requestBody(
+        settings,
+        recipientsInput,
+        excludedUserIds,
+        hiddenExcludedUserIds,
+      ),
     );
     await tick();
     resizeRecipientsTextarea();
   }
+
+  async function load() {
+    try {
+      const [loadedSettings, loadedCategories, loadedUsers] = await Promise.all(
+        [api("/settings"), api("/absence-categories/all"), api("/users")],
+      );
+      categories = loadedCategories;
+      // Only people who can actually show up in the report: deactivated
+      // accounts are filtered out here and archived ones never reach the
+      // endpoint, so a former colleague cannot linger in the list. Admins are
+      // never reported on.
+      selectableUsers = sortUsersByRoleThenName(
+        (loadedUsers || []).filter(
+          (user) => user.active && user.role !== "admin",
+        ),
+      );
+      await showStored(loadedSettings);
+      loaded = true;
+    } catch (e) {
+      toast(e?.message || $t("Error"), "error");
+    }
+  }
   load();
 
-  // Only IDs that still match a selectable person count — a stale ID left
-  // behind by a deleted account must not skew the "N of M included" summary.
-  $: excludedVisibleCount = selectableUsers.filter((user) =>
-    excludedUserIds.includes(user.id),
-  ).length;
-  $: includedCount = selectableUsers.length - excludedVisibleCount;
+  // Counts the people in the list only, so an ID left behind by a deleted
+  // account cannot skew the "N of M included" summary.
+  $: includedCount = selectableUsers.length - excludedUserIds.length;
 
   function parseRecipients(value) {
     return [
@@ -86,6 +116,42 @@
       ),
     ];
   }
+
+  // What saving the form would send.
+  function requestBody(form, recipientsText, excludedIds, hiddenExcludedIds) {
+    const enabled = !!form.payroll_report_enabled;
+    const recipients = parseRecipients(recipientsText);
+    return {
+      payroll_report_enabled: enabled,
+      // Recipients and send day are locked while the box is off, so nobody can
+      // correct them there. What they still hold is left out, and the server
+      // keeps what it has; only an emptied list is sent, to remove it.
+      payroll_report_recipients:
+        enabled || recipients.length === 0 ? recipients : undefined,
+      payroll_report_day_of_month: enabled
+        ? form.payroll_report_day_of_month
+        : undefined,
+      payroll_report_include_assistant_hours:
+        !!form.payroll_report_include_assistant_hours,
+      payroll_report_include_employee_hours:
+        !!form.payroll_report_include_employee_hours,
+      payroll_report_excluded_user_ids: [
+        ...excludedIds,
+        ...hiddenExcludedIds,
+      ].sort((a, b) => a - b),
+    };
+  }
+
+  $: formNow = JSON.stringify(
+    requestBody(
+      settings,
+      recipientsInput,
+      excludedUserIds,
+      hiddenExcludedUserIds,
+    ),
+  );
+  $: canSendNow =
+    loaded && !!settings.payroll_report_enabled && formNow === storedForm;
 
   // Categories the report currently includes automatically. The backend
   // includes sick-like and unpaid categories; this list only resolves the
@@ -110,53 +176,52 @@
     !!settings.payroll_report_include_assistant_hours ||
     !!settings.payroll_report_include_employee_hours;
 
+  // What is wrong with the form, or nothing when it can be saved. Mirrors the
+  // server's own checks so the admin gets a direct message.
+  function validationProblem(body) {
+    if (!body.payroll_report_enabled) return "";
+    if (body.payroll_report_recipients.length === 0) {
+      return $t(
+        "A recipient address is required to enable the payroll report.",
+      );
+    }
+    if (!isWholeNumberBetween(body.payroll_report_day_of_month, 1, 28)) {
+      return $t("{field}: enter a whole number from {min} to {max}.", {
+        field: $t("Send day (1-28)"),
+        min: 1,
+        max: 28,
+      });
+    }
+    if (!hasContent) {
+      return $t("Select at least one section for the payroll report.");
+    }
+    if (!settings.smtp_enabled) {
+      return $t(
+        "Email must be set up before the payroll report can be enabled.",
+      );
+    }
+    return "";
+  }
+
   async function save() {
-    const recipients = parseRecipients(recipientsInput);
-    if (settings.payroll_report_enabled) {
-      if (recipients.length === 0) {
-        toast(
-          $t("A recipient address is required to enable the payroll report."),
-          "error",
-        );
-        return;
-      }
-      if (!hasContent) {
-        toast(
-          $t("Select at least one section for the payroll report."),
-          "error",
-        );
-        return;
-      }
-      if (!settings.smtp_enabled) {
-        toast(
-          $t("Email must be set up before the payroll report can be enabled."),
-          "error",
-        );
-        return;
-      }
+    const body = requestBody(
+      settings,
+      recipientsInput,
+      excludedUserIds,
+      hiddenExcludedUserIds,
+    );
+    const problem = validationProblem(body);
+    if (problem) {
+      toast(problem, "error");
+      return;
     }
     saving = true;
     try {
-      const body = {
-        payroll_report_enabled: !!settings.payroll_report_enabled,
-        payroll_report_recipients: recipients,
-        payroll_report_day_of_month:
-          parseInt(settings.payroll_report_day_of_month) || 5,
-        payroll_report_include_assistant_hours:
-          !!settings.payroll_report_include_assistant_hours,
-        payroll_report_include_employee_hours:
-          !!settings.payroll_report_include_employee_hours,
-        payroll_report_excluded_user_ids: excludedUserIds,
-      };
       const saved = await api("/settings/payroll-report", {
         method: "PUT",
         body,
       });
-      settings = saved;
-      excludedUserIds = saved.payroll_report_excluded_user_ids || [];
-      recipientsInput = (saved.payroll_report_recipients || []).join("\n");
-      await tick();
-      resizeRecipientsTextarea();
+      await showStored(saved);
       toast($t("Settings saved."), "ok");
     } catch (e) {
       toast(e?.message || $t("Error"), "error");
@@ -342,7 +407,7 @@ buchhaltung@example.com"
       <button
         class="zf-btn zf-btn-accent-soft"
         on:click={sendNow}
-        disabled={sending || saving || !settings.payroll_report_enabled}
+        disabled={sending || saving || !canSendNow}
       >
         {#if sending}
           {$t("Sending...")}
@@ -357,7 +422,7 @@ buchhaltung@example.com"
     <button
       class="zf-btn zf-btn-primary"
       on:click={save}
-      disabled={saving || sending}
+      disabled={saving || sending || !loaded}
     >
       {saving ? $t("Saving...") : $t("Save")}
     </button>

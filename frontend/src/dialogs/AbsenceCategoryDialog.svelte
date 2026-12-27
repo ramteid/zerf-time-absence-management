@@ -4,13 +4,18 @@
   import { t } from "../i18n.js";
   import Dialog from "../Dialog.svelte";
   import InfoTip from "../lib/ui/InfoTip.svelte";
-  import { sortUsersByRoleThenName } from "../lib/domain/users.js";
+  import { sameUserIds, sortUsersByRoleThenName } from "../lib/domain/users.js";
 
   export let template;
   export let onClose;
   let dialog;
   $: isNew = !template.id;
-  let name = template.name || "";
+  // The seeded categories are stored under English names and shown translated.
+  // The stored name is sent back unless the field was edited, so saving never
+  // turns "Vacation" into its translation.
+  const canonicalName = template.name || "";
+  let name = template.id ? $t(canonicalName) : canonicalName;
+  let nameChanged = false;
   let color = template.color || "#5b8def";
   let sort_order = template.sort_order ?? 0;
   let active = template.active ?? true;
@@ -48,6 +53,12 @@
 
   let allUsers = [];
   let enabledUserIds = [];
+  // Who may use the category according to the server. Null while that is not
+  // known: before the lists arrived, when they could not be loaded, and once a
+  // save was sent whose outcome is unclear.
+  let storedUserIds = null;
+  let accessLoaded = false;
+  let accessLoadFailed = false;
   // Set once a new category's initial POST succeeds. If the follow-up
   // users-PUT then fails, retrying save() must reuse this id instead of
   // POSTing again — the category's slug is unique, so a second POST would
@@ -65,11 +76,19 @@
       ]);
       allUsers = sortUsersByRoleThenName(loadedUsers);
       // New categories default to visible for everyone, matching the
-      // backend's default when no explicit user list is saved yet.
-      enabledUserIds = isNew ? allUsers.map((u) => u.id) : loadedEnabled;
+      // backend's default when no explicit user list is saved yet. For an
+      // existing one only the people listed here count: nobody else has a box
+      // that could be ticked or cleared.
+      const listedUserIds = allUsers.map((user) => user.id);
+      storedUserIds = isNew
+        ? listedUserIds
+        : listedUserIds.filter((userId) => loadedEnabled.includes(userId));
+      enabledUserIds = [...storedUserIds];
+      accessLoaded = true;
     } catch {
-      allUsers = [];
-      enabledUserIds = [];
+      // The rest of the category can still be edited; who may use it stays as
+      // it is, because an empty list would take it away from everybody.
+      accessLoadFailed = true;
     }
   });
 
@@ -108,7 +127,7 @@
     saving = true;
     try {
       const body = {
-        name,
+        name: !isNew && !nameChanged ? canonicalName : name,
         color,
         sort_order: Number(sort_order),
         cost_type,
@@ -143,12 +162,14 @@
           body,
         });
       }
-      // New categories already default to enabled for everyone on the
-      // backend (see repository::absence_categories::create); only push an
-      // explicit list if the admin actually narrowed it down. This also
-      // means a failed or not-yet-finished /users fetch can't wipe the
-      // default down to "nobody" via an empty enabledUserIds.
-      if (!isNew || enabledUserIds.length < allUsers.length) {
+      // Only a changed list is sent. An untouched one could overwrite what
+      // somebody else saved in the meantime, and one that never arrived would
+      // take the category away from everybody. A new category is available to
+      // everyone on the server, which is what storedUserIds starts from.
+      if (accessLoaded && !sameUserIds(enabledUserIds, storedUserIds)) {
+        // Unknown until the server confirms, so a retry sends the list again
+        // even when the boxes were put back in between.
+        storedUserIds = null;
         await api("/absence-categories/" + categoryId + "/users", {
           method: "PUT",
           body: { user_ids: enabledUserIds },
@@ -171,7 +192,13 @@
 >
   <div>
     <label class="zf-label" for="abscat-name">{$t("Name")}</label>
-    <input id="abscat-name" class="zf-input" bind:value={name} required />
+    <input
+      id="abscat-name"
+      class="zf-input"
+      bind:value={name}
+      on:input={() => (nameChanged = true)}
+      required
+    />
   </div>
   <div class="field-row">
     <div>
@@ -362,7 +389,7 @@
       </div>
     {/if}
   </div>
-  {#if allUsers.length > 0}
+  {#if accessLoaded && allUsers.length > 0}
     <div class="mt-12">
       <div class="zf-label">{$t("Available to employees")}</div>
       <div class="zf-scroll-box">
@@ -386,6 +413,11 @@
           </tbody>
         </table>
       </div>
+    </div>
+  {/if}
+  {#if accessLoadFailed}
+    <div class="zf-form-note mt-12">
+      {$t("Could not load the list of employees.")}
     </div>
   {/if}
   <div class="error-text">{error}</div>

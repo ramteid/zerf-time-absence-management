@@ -5,6 +5,7 @@ import { setLanguage } from "../i18n.js";
 
 const mockState = vi.hoisted(() => ({
   settings: {},
+  failLoad: false,
 }));
 
 const toastMock = vi.hoisted(() => vi.fn());
@@ -12,10 +13,15 @@ const toastMock = vi.hoisted(() => vi.fn());
 const apiMock = vi.hoisted(() =>
   vi.fn(async (path, opts = {}) => {
     if (path === "/settings" && (!opts.method || opts.method === "GET")) {
+      if (mockState.failLoad) throw new Error("Error");
       return { ...mockState.settings };
     }
     if (path === "/settings/uploads" && opts.method === "PUT") {
-      mockState.settings = { ...mockState.settings, ...opts.body };
+      // Like the server: a field that is not sent keeps its stored value.
+      const sent = Object.fromEntries(
+        Object.entries(opts.body).filter(([, value]) => value !== undefined),
+      );
+      mockState.settings = { ...mockState.settings, ...sent };
       return { ...mockState.settings };
     }
     if (path === "/settings/uploads/report/run-now" && opts.method === "POST") {
@@ -54,6 +60,7 @@ describe("AdminTimesheets", () => {
     setLanguage("en");
     apiMock.mockClear();
     toastMock.mockClear();
+    mockState.failLoad = false;
     mockState.settings = {
       // The backups live on their own page but in the same object.
       backup_interval_days: 1,
@@ -233,6 +240,97 @@ describe("AdminTimesheets", () => {
       ),
     ).toBe(true);
     expect(toastMock).toHaveBeenCalledWith("Upload started.", "ok");
+  });
+
+  it("offers Upload now only for what is saved", async () => {
+    // The upload works with the stored settings. After typing another address
+    // it would still go to the old one.
+    component = mount(AdminTimesheets, { target });
+    await settle();
+    expect(buttonLabelled("Upload now").disabled).toBe(false);
+
+    enter(
+      target.querySelector("#report-upload-url"),
+      "https://cloud.example.com/s/other",
+    );
+    await settle();
+    expect(buttonLabelled("Upload now").disabled).toBe(true);
+
+    buttonLabelled("Save").click();
+    await settle();
+    expect(buttonLabelled("Upload now").disabled).toBe(false);
+  });
+
+  it("does not offer Upload now before switching the upload on is saved", async () => {
+    mockState.settings = {
+      ...mockState.settings,
+      report_upload_enabled: false,
+    };
+    component = mount(AdminTimesheets, { target });
+    await settle();
+
+    checkboxLabelled("Upload timesheets").click();
+    await settle();
+    expect(buttonLabelled("Upload now").disabled).toBe(true);
+
+    buttonLabelled("Save").click();
+    await settle();
+    expect(buttonLabelled("Upload now").disabled).toBe(false);
+  });
+
+  it("sends nothing it cannot save while the upload is switched off", async () => {
+    // These fields are locked while the box is off, so a bad value in one of
+    // them must not keep the upload from being switched off.
+    mockState.settings = {
+      ...mockState.settings,
+      report_upload_url: "not a share link",
+      report_upload_day_of_month: 31,
+    };
+    component = mount(AdminTimesheets, { target });
+    await settle();
+
+    checkboxLabelled("Upload timesheets").click();
+    await settle();
+    buttonLabelled("Save").click();
+    await settle();
+
+    expect(savedBody()).toEqual({
+      report_upload_enabled: false,
+      report_upload_url: undefined,
+      report_upload_password: undefined,
+      report_upload_day_of_month: undefined,
+    });
+  });
+
+  it("refuses an unusable upload day instead of saving another one", async () => {
+    // Anything that was no number used to be saved as the 5th.
+    component = mount(AdminTimesheets, { target });
+    await settle();
+
+    for (const unusable of ["", "0", "29", "2.5"]) {
+      toastMock.mockClear();
+      enter(target.querySelector("#report-upload-day"), unusable);
+      await settle();
+      buttonLabelled("Save").click();
+      await settle();
+
+      expect(toastMock, `"${unusable}"`).toHaveBeenCalledWith(
+        "Upload day (1-28): enter a whole number from 1 to 28.",
+        "error",
+      );
+    }
+    expect(saveWasSent()).toBe(false);
+  });
+
+  it("cannot be saved when the stored settings did not load", async () => {
+    // The empty form would otherwise replace what is stored.
+    mockState.failLoad = true;
+    component = mount(AdminTimesheets, { target });
+    await settle();
+
+    expect(buttonLabelled("Save").disabled).toBe(true);
+    expect(buttonLabelled("Upload now").disabled).toBe(true);
+    expect(toastMock).toHaveBeenCalledWith("Error", "error");
   });
 
   it("explains its fields behind info buttons", async () => {

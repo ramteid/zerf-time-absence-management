@@ -3,12 +3,16 @@
   import { toast } from "../stores.js";
   import { t } from "../i18n.js";
   import { passwordPayload as storedPasswordPayload } from "../lib/api/settingsApi.js";
+  import { isWholeNumberBetween } from "../lib/domain/numbers.js";
   import FormSection from "../lib/ui/FormSection.svelte";
   import FormField from "../lib/ui/FormField.svelte";
   import CheckField from "../lib/ui/CheckField.svelte";
   import StoredPasswordField from "../lib/ui/StoredPasswordField.svelte";
 
   let smtpSettings = {};
+  // False until the stored settings are on the page. Saving before that would
+  // write the empty form over them.
+  let loaded = false;
   let saving = false;
   let smtpPassword = "";
   let clearStoredPassword = false;
@@ -16,7 +20,13 @@
   let testResult = null;
 
   async function load() {
-    smtpSettings = await api("/settings");
+    try {
+      smtpSettings = await api("/settings");
+      loaded = true;
+    } catch (e) {
+      toast(e?.message || $t("Error"), "error");
+      return;
+    }
     if (smtpSettings.smtp_enabled) {
       testConnection(true);
     }
@@ -27,13 +37,28 @@
     return storedPasswordPayload(smtpPassword, clearStoredPassword);
   }
 
+  // Says what is wrong with the port, or nothing when it can be used.
+  function portProblem() {
+    if (isWholeNumberBetween(smtpSettings.smtp_port, 1, 65535)) return "";
+    return $t("{field}: enter a whole number from {min} to {max}.", {
+      field: $t("SMTP Port"),
+      min: 1,
+      max: 65535,
+    });
+  }
+
   async function save() {
+    const problem = portProblem();
+    if (problem) {
+      toast(problem, "error");
+      return;
+    }
     saving = true;
     try {
       const body = {
         smtp_enabled: !!smtpSettings.smtp_enabled,
         smtp_host: smtpSettings.smtp_host || "",
-        smtp_port: parseInt(smtpSettings.smtp_port) || 587,
+        smtp_port: smtpSettings.smtp_port,
         smtp_username: smtpSettings.smtp_username || "",
         smtp_password: passwordPayload(),
         smtp_from: smtpSettings.smtp_from || "",
@@ -74,13 +99,18 @@
   }
 
   async function testConnection(silent = false) {
+    const problem = portProblem();
+    if (problem) {
+      if (!silent) toast(problem, "error");
+      return;
+    }
     testing = true;
     testResult = null;
     try {
       const body = {
         smtp_enabled: true,
         smtp_host: smtpSettings.smtp_host || "",
-        smtp_port: parseInt(smtpSettings.smtp_port) || 587,
+        smtp_port: smtpSettings.smtp_port,
         smtp_username: smtpSettings.smtp_username || "",
         smtp_password: passwordPayload(),
         smtp_from: smtpSettings.smtp_from || "",
@@ -193,18 +223,18 @@
     </div>
   </FormSection>
 
+  <!-- Not tied to "Send emails": reminders also appear in the app, so they
+       can be switched on and off without a mail server. -->
   <FormSection title={$t("Reminders")}>
     <CheckField
       label={$t("Remind people of weeks not handed in")}
       info={$t("info_submission_reminders")}
       bind:checked={smtpSettings.submission_reminders_enabled}
-      disabled={!smtpSettings.smtp_enabled}
     />
     <CheckField
       label={$t("Remind approvers of open requests")}
       info={$t("info_approval_reminders")}
       bind:checked={smtpSettings.approval_reminders_enabled}
-      disabled={!smtpSettings.smtp_enabled}
     />
   </FormSection>
 
@@ -212,14 +242,14 @@
     <button
       class="zf-btn"
       on:click={() => testConnection()}
-      disabled={testing || saving}
+      disabled={testing || saving || !loaded}
     >
       {testing ? $t("Testing...") : $t("Test Connection")}
     </button>
     <button
       class="zf-btn zf-btn-primary"
       on:click={save}
-      disabled={saving || testing}
+      disabled={saving || testing || !loaded}
     >
       {saving ? $t("Saving...") : $t("Save")}
     </button>

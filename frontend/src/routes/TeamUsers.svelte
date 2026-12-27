@@ -24,7 +24,13 @@
   let restoreTarget = null;
 
   async function load() {
-    const loaded = await api("/team-users");
+    let loaded;
+    try {
+      loaded = await api("/team-users");
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+      return;
+    }
     // Groups by manageability (assistants after everyone else, matching every
     // other user list in the app), alphabetical by name within each group —
     // see compareTeamUserRows for why `can_manage` stands in for `role` here.

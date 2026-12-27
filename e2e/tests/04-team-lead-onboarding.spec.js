@@ -142,64 +142,35 @@ test("team lead: create an assistant", async () => {
   writeCredential("assistant", ASSISTANT.email, password);
 });
 
-// Discovered limitation, worked around here rather than silently ignored:
-// UserDialog's "Time Categories"/"Absence Categories" checklists (which
-// default a brand-new user to every active category) load their options via
-// GET /categories/all and /absence-categories/all — both admin-only
-// endpoints. When a *team lead* opens this same dialog to create an
-// assistant, that fetch gets a 403, is swallowed by an empty `catch {}`, and
-// the dialog silently submits an empty category list. The assistant is
-// created successfully, but with zero category access — they can't add a
-// time entry at all ("No categories available." in the Add Entry dialog)
-// until an admin grants access. There is no UserDialog edit-mode path to fix
-// this either (the checklist only renders for `isNew`); the only existing
-// admin surface that can grant access after the fact is each category's own
-// "Available to employees" list. This block exercises exactly that surface,
-// as an admin would have to in practice, before the assistant can do
-// anything in 07-assistant-workflows.spec.js.
-//
-// This must run *before* "team lead: edit the assistant" below, not after:
-// per PLAN.md's 2026-08-06 "Zugriff koppelt jetzt an Guthaben" addendum,
-// granting access to a leave-account category now resets the user's
-// entitlement to the category default (0 for assistants) so a visible
-// balance can never outlive the access decision that grants it — see
-// `UserDb::grant_leave_account_tx`. Granting access after manually setting
-// an entitlement would silently wipe it back to 0.
+// A team lead may not load the category lists, so the dialog creates the
+// assistant without naming any category, and the server makes all of them
+// available. It once sent empty lists instead: the assistant existed, but could
+// book nothing until an admin granted access. This checks the access as an
+// admin sees it; 07-assistant-workflows.spec.js then books with it.
 test.describe(() => {
   test.use({ storageState: storageStatePath("admin") });
 
-  test("admin: grant the assistant access to a time and an absence category", async ({
+  test("admin: the new assistant may book time and absences", async ({
     page,
   }) => {
     await page.goto("/settings/categories");
-    // "Core Duties" is the first seeded work category (see
-    // repository/categories.rs's INITIAL_CATEGORIES) — granting just this
-    // one is enough for the assistant to book a time entry.
-    await settingsListRow(page, "Core Duties")
-      .getByRole("button", { name: "Edit" })
-      .click();
-    let dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("Edit Category")).toBeVisible();
-    await dialog
-      .locator("tr", { hasText: ASSISTANT.firstName })
-      .locator('input[type="checkbox"]')
-      .check();
-    await dialog.getByRole("button", { name: "Save" }).click();
-    await expect(dialog).toBeHidden();
-
-    // Same fix on the absence side — "Vacation" is the first seeded absence
-    // category (see migrations/017_absence_categories.sql).
-    await settingsListRow(page, "Vacation")
-      .getByRole("button", { name: "Edit" })
-      .click();
-    dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("Edit Absence Category")).toBeVisible();
-    await dialog
-      .locator("tr", { hasText: ASSISTANT.firstName })
-      .locator('input[type="checkbox"]')
-      .check();
-    await dialog.getByRole("button", { name: "Save" }).click();
-    await expect(dialog).toBeHidden();
+    for (const [category, title] of [
+      ["Core Duties", "Edit Category"],
+      ["Vacation", "Edit Absence Category"],
+    ]) {
+      await settingsListRow(page, category)
+        .getByRole("button", { name: "Edit" })
+        .click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog.getByText(title)).toBeVisible();
+      await expect(
+        dialog
+          .locator("tr", { hasText: ASSISTANT.firstName })
+          .locator('input[type="checkbox"]'),
+      ).toBeChecked();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toBeHidden();
+    }
   });
 });
 
@@ -215,9 +186,7 @@ test("team lead: edit the assistant", async () => {
   // disables those inputs for the assistant role (assistants don't accrue
   // contract hours or overtime), but individual leave-account values remain
   // editable. Changing the first current-year account value proves the
-  // account-based update path works for a role-locked dialog too. This must
-  // run *after* the admin grants absence-category access above — see the
-  // comment there — or the entitlement set here would be wiped back to 0.
+  // account-based update path works for a role-locked dialog too.
   await dialog.locator('[id^="leave-account-"][id$="-current"]').first().fill("25");
   // Next year's value too: from late December on, the assistant's absence
   // request in 07 can fall into January (see assistantAbsenceDay in helpers.js).

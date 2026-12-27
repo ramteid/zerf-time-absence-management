@@ -1024,8 +1024,8 @@ Admins switch the reminders on or off in Settings → Email, section
 - **Remind people of weeks not handed in**
 - **Remind approvers of open requests**
 
-Each box switches the whole reminder, in the app and by email. Both need
-working email, so they cannot be ticked while **Send emails** is off.
+Each box switches the whole reminder, in the app and by email. While **Send
+emails** is off, reminders still appear in the app, so the boxes work then too.
 
 ### System error notifications (admin)
 
@@ -1697,7 +1697,9 @@ Settings, scoped strictly to their own assigned users:
   an admin can, via the regular Users page.
 - The **Add User** button only lets the lead create a new "Assistant" user.
   The role field is fixed and cannot be changed, and the new user's approver is
-  always the creating lead — no other role or approver can be chosen.
+  always the creating lead — no other role or approver can be chosen. The new
+  assistant can use every active category. An admin can restrict that later, see
+  [Managing categories](#managing-categories).
 - Admins are unaffected: they continue to use the full Users page and can
   create, manage, or delete users with any role, as described under [Admin
   workflow reference](#admin-workflow-reference).
@@ -1861,7 +1863,8 @@ not in the future.
   compared with changes.
 - If the person had no target before, for example as an assistant, the weeks
   before the date keep no target. Hours booked in those weeks stay visible in
-  the reports, but they do not count towards the flextime balance.
+  the reports, but they do not count towards the flextime balance. An empty week
+  from that time does not count as missing.
 - If a later change is already on record, the new one replaces it. From the
   chosen date on, what you saved applies.
 - Saving the form without changing the hours or days leaves the history as it
@@ -1933,9 +1936,8 @@ Restore brings an archived user back as an active account.
 
 Restore behavior:
 
-- The user becomes active again and can log in.
-- `must_change_password` is set to true, so the user is forced to set a new
-  password on first login.
+- The user becomes active again and can log in with their previous password.
+  They have to set a new one at the first login.
 - Approver assignments must be provided as part of the restore request; the
   user will have no approvers until they are set here.
 - Optionally, a new start date can be supplied. This resets the start date
@@ -2081,9 +2083,14 @@ Admins see all of it. A team lead sees only the **Team** group: the
 Auto-approval page for the people they approve and, if an admin allowed it, a
 Users page for their own assistants. With a single page there is no menu.
 
+Coming back to Zerf from another browser tab or app keeps what you have entered
+on a settings page but not saved yet.
+
 Every page is built the same way. Related fields sit together in a box with a
 heading. A form with fields has one **Save** button at the bottom right, and
-nothing changes before it is pressed. A box that stands alone — a person's
+nothing changes before it is pressed. If a value cannot be used, for example a
+day of the month above 28, the page says so and saves nothing. A box that stands
+alone — a person's
 auto-approval, or the permission for team leads — is saved the moment it is
 ticked. Explanations are not printed on the page: a small **ⓘ** next to a field
 or heading opens them, and a click anywhere else or the Escape key closes them
@@ -2093,6 +2100,7 @@ The settings in detail:
 
 | Setting | Page | Description |
 | --- | --- | --- |
+| Country and region | General | Decide which public holidays are entered. A change applies to this year and the years after it. Earlier years keep their holidays, so past target hours and leave days stay as they were. |
 | Timezone | General | Timezone name (e.g. `Europe/Berlin`). All date logic uses this timezone. |
 | Language | General | The language of the app, its emails and its PDFs, for everybody. |
 | Deadline (day of the month) | Rules | Day of the month (1–28) on which everybody who has not handed in all weeks of earlier months is reminded. Leave it empty for no such day. |
@@ -2129,7 +2137,7 @@ Backups are always kept on the server. When the upload is enabled as well, the b
 
 | Setting (Settings → Backups) | Description |
 | --- | --- |
-| Days between backups | How often the backup container runs a backup cycle. Default: 1 (daily). Changes take effect within one hour. |
+| Days between backups | How often the backup container runs a backup cycle, from 1 to 365 days. Default: 1 (daily). Changes take effect within one hour. |
 | Upload database backups | Activates the upload step in the backup container. |
 | Nextcloud share link | A Nextcloud public share URL in the form `https://cloud.example.com/s/<token>`. Only `https` links are accepted. |
 | Password | Optional password protecting the share. Stored securely and never shown again; tick **Clear stored password** to remove it. |
@@ -2159,7 +2167,7 @@ If a past month is changed after the PDF was already uploaded - for example an e
 | Password | Optional password protecting the share. |
 | Upload day (1-28) | The day of the month on which the previous month's PDFs are queued. Default: 5. Set this after your team's submission deadline to maximise how many employees are already submitted when the queue is first processed. |
 
-**Upload now** queues the previous month's PDFs for all employees immediately and uploads those whose month is already final. It uses the settings as they were last saved, so save a new share link first. Employees who are not yet ready are uploaded on subsequent daily checks. This does not prevent the scheduled monthly run from processing remaining entries.
+**Upload now** queues the previous month's PDFs for all employees immediately and uploads those whose month is already final. It uses the settings as they were last saved. After a change, the button is therefore only available again once you have saved. Employees who are not yet ready are uploaded on subsequent daily checks. This does not prevent the scheduled monthly run from processing remaining entries.
 
 If an upload fails - for example because the share does not allow replacing a PDF that is already there - or a queued PDF cannot be safely generated yet, admins who opted in to technical error notifications are alerted in the app and by email. The scheduled upload retries automatically on the next daily check.
 
@@ -2217,7 +2225,8 @@ tick individual people under **Leave these people out** - they are then left out
 entirely and no longer hold up its delivery.
 
 Administrators never appear in the payroll report and are not offered in the
-list. Deactivated and deleted accounts are not shown either.
+list. Deactivated and deleted accounts are not shown either. Somebody you left
+out stays left out if you archive and later restore them.
 
 Somebody who leaves is still in the report for the months they worked. If you
 archive an assistant at the end of the month, their last month's hours still
@@ -2382,7 +2391,10 @@ again.
 
 #### Sending a report right away
 
-The button names the month it will send, for example **Send August 2026 now**.
+The button works with the saved settings. After a change, it is only available
+again once you have saved.
+
+It names the month it will send, for example **Send August 2026 now**.
 Which month that is follows what is still owed:
 
 - As long as a past month still owes its report, the button sends the **oldest**
@@ -2498,7 +2510,8 @@ Categories define what employees can book time against.
   employees default to every existing category. Disabling a category for an
   employee only blocks *new* entries — their existing time entries in that
   category stay as they are and can still be corrected, and reports/exports
-  are unchanged.
+  are unchanged. Archived people are not in the table. They keep the access
+  they had and have it again once they are restored.
 
 #### Absence categories
 
@@ -2552,9 +2565,14 @@ Holidays define public holidays that are excluded from:
 
 Holidays are date-scoped. Load holiday data for the current and next year to
 ensure all checks work correctly into the near future.
-Auto-imported holidays are compared with the configured country/region source
-when Zerf ensures a year, so missing or changed imported holidays are refreshed
-without removing manually added holidays.
+Zerf enters the public holidays of the chosen country and region by itself and
+keeps this year and the next up to date. Holidays you added yourself are never
+removed by this.
+
+- Changing the country or region replaces the imported holidays of this year and
+  the next. Earlier years keep theirs.
+- Imported holidays of this year and the next cannot be deleted, because Zerf
+  would enter them again. In earlier years they can be deleted.
 
 A manually added holiday can be marked to repeat every year, optionally with
 a last year it still applies. This is useful for days your organization

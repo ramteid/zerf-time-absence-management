@@ -41,13 +41,16 @@
   // to tick and then forget to save.
   let allowTeamLeadManageAssistants = false;
   let savingAssistantSetting = false;
-  // The settings the page loaded; the save sends back the fields the endpoint
-  // insists on with every request.
+  // The settings as stored. The box stays locked until they are here: before
+  // that it shows "off" whatever is stored, and ticking it would act on a guess.
   let loadedSettings = null;
 
   async function load() {
-    const loaded = await api("/users");
-    users = sortUsersByRoleThenName(loaded);
+    try {
+      users = sortUsersByRoleThenName(await api("/users"));
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    }
     try {
       archivedUsers = sortUsersByRoleThenName(await getArchivedUsers());
     } catch (e) {
@@ -59,26 +62,22 @@
       smtpEnabled = !!loadedSettings.smtp_enabled;
       allowTeamLeadManageAssistants =
         !!loadedSettings.allow_team_lead_manage_assistants;
-    } catch {}
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    }
   }
   load();
 
   async function saveAssistantSetting() {
     savingAssistantSetting = true;
     try {
-      // Only this one setting changes. The endpoint still asks for language,
-      // time format, country and region with every save, so they are read
-      // fresh and sent back unchanged; everything left out stays as stored.
-      const current = await api("/settings");
-      const body = {
-        ui_language: current.ui_language,
-        time_format: current.time_format,
-        timezone: current.timezone || undefined,
-        country: current.country || "",
-        region: current.region || "",
-        allow_team_lead_manage_assistants: allowTeamLeadManageAssistants,
-      };
-      const saved = await api("/settings", { method: "PUT", body });
+      // Only this one setting is sent; the server keeps everything else.
+      const saved = await api("/settings", {
+        method: "PUT",
+        body: {
+          allow_team_lead_manage_assistants: allowTeamLeadManageAssistants,
+        },
+      });
       loadedSettings = saved;
       allowTeamLeadManageAssistants = !!saved.allow_team_lead_manage_assistants;
       // Sync the global settings store so other views see the updated value.
@@ -160,7 +159,7 @@
       label={$t("Team leads may create their own assistants")}
       info={$t("info_team_lead_assistants")}
       bind:checked={allowTeamLeadManageAssistants}
-      disabled={savingAssistantSetting}
+      disabled={!loadedSettings || savingAssistantSetting}
       on:change={saveAssistantSetting}
     />
   </FormSection>

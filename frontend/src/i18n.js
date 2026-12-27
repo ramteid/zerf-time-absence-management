@@ -315,7 +315,6 @@ const TRANSLATIONS = {
       "Your account has been deactivated. Please contact your administrator.",
     account_archived:
       "Your account has been archived. Please contact your administrator.",
-    "Account active": "Account active",
     "User activated.": "User activated.",
     Active: "Active",
     Inactive: "Inactive",
@@ -353,6 +352,16 @@ const TRANSLATIONS = {
     "Upload timesheets": "Upload timesheets",
     "Nextcloud share link": "Nextcloud share link",
     "Upload day (1-28)": "Upload day (1-28)",
+    "{field}: enter a whole number from {min} to {max}.":
+      "{field}: enter a whole number from {min} to {max}.",
+    "backup_interval_days must be between 1 and 365.":
+      "There must be 1 to 365 days between backups.",
+    "Could not load the list of countries.":
+      "Could not load the list of countries.",
+    "Could not load the list of employees.":
+      "Could not load the list of employees.",
+    "Default weekly hours must be between 0 and 168.":
+      "Default weekly hours must be between 0 and 168.",
     "Days between backups": "Days between backups",
     "Upload now": "Upload now",
     "Uploading...": "Uploading...",
@@ -462,8 +471,8 @@ const TRANSLATIONS = {
     "Select approver": "Select approver",
     "All users must have a replacement approver assigned.":
       "All users must have a replacement approver assigned.",
-    "Restore this archived account? The user will receive a temporary password and must change it on first login.":
-      "Restore this archived account? The user will receive a temporary password and must change it on first login.",
+    "Restore this archived account? The previous password still works and has to be changed at the next login.":
+      "Restore this archived account? The previous password still works and has to be changed at the next login.",
     "New start date (optional)": "New start date (optional)",
     "Reset start date to avoid flextime gap":
       "Reset start date to avoid flextime gap",
@@ -486,7 +495,7 @@ const TRANSLATIONS = {
     // --- Settings: explanations shown in the info popups ---
     info_organization_name: "Shown on the sign-in page and in the menu.",
     info_location:
-      "The app enters the public holidays of this country by itself. Pick the region too where holidays differ within the country.",
+      "The app enters the public holidays of this country by itself. Pick the region too where holidays differ within the country. A change applies to this year and the years after it. Earlier years keep their holidays.",
     info_language:
       "The language of the app, the emails and the PDFs. It is the same for everybody.",
     info_timezone:
@@ -513,7 +522,7 @@ const TRANSLATIONS = {
     info_holiday_add:
       "For days off that are not in the official calendar, such as a company outing. A day that repeats is entered for every year by itself.",
     info_holiday_list:
-      "The app enters the official holidays of the chosen country and region by itself. They are marked API. On a holiday nobody has to work: the day asks for no hours and costs no leave.",
+      "The app enters the official holidays of the chosen country and region by itself. They are marked API and cannot be deleted for this year and the next, because the app would enter them again. On a holiday nobody has to work: the day asks for no hours and costs no leave.",
     info_time_categories:
       "One of these is picked whenever working time is booked. A category that is switched off can no longer be picked. What was booked on it stays.",
     info_absence_categories:
@@ -537,7 +546,7 @@ const TRANSLATIONS = {
     info_payroll_except:
       "Anybody ticked here is left out of the report and does not hold it up.",
     info_payroll_send_now:
-      "Sends the named month right away as it stands now, with the hours approved so far. The automatic delivery stays: the complete report still goes out on the send day.",
+      "Sends the named month right away as it stands now, with the hours approved so far. The automatic delivery stays: the complete report still goes out on the send day. The saved settings are used, so save first.",
     info_timesheet_upload:
       "Puts last month's timesheets into the Nextcloud folder on the upload day, one PDF per person. A timesheet is only uploaded once everything is handed in and approved. Until then it follows later by itself.",
     info_timesheet_day:
@@ -659,6 +668,9 @@ const TRANSLATIONS = {
     "Password must be between 8 and 128 characters.":
       "Das Passwort muss zwischen 8 und 128 Zeichen lang sein.",
     "Weekly hours": "Wochenstunden",
+    "Weekly hours are required.": "Bitte Wochenstunden eingeben.",
+    "Weekly hours must be greater than 0 for this role.":
+      "Bei dieser Rolle müssen die Wochenstunden größer als 0 sein.",
     "Working days": "Arbeitstage",
     "Pick at least one weekday this person works.":
       "Wähle mindestens einen Wochentag aus, an dem diese Person arbeitet.",
@@ -1197,8 +1209,6 @@ const TRANSLATIONS = {
     "Cannot delete the last active admin.":
       "Der letzte aktive Administrator kann nicht gelöscht werden.",
     "User not found or inactive.": "Benutzer nicht gefunden oder inaktiv.",
-    "Inactive users cannot log in.":
-      "Inaktive Benutzer können sich nicht anmelden.",
     // tracks_time
     "Enable time tracking": "Zeiterfassung aktivieren",
     "Enable time tracking for this account":
@@ -1558,7 +1568,6 @@ const TRANSLATIONS = {
       "Ihr Konto wurde deaktiviert. Bitte wenden Sie sich an Ihren Administrator.",
     account_archived:
       "Ihr Konto wurde archiviert. Bitte wenden Sie sich an Ihren Administrator.",
-    "Account active": "Konto aktiv",
     "User activated.": "Benutzer aktiviert.",
     // Reports - labels and team report columns
     "Employee report": "Mitarbeiterbericht",
@@ -1591,6 +1600,16 @@ const TRANSLATIONS = {
     "Upload timesheets": "Stundenzettel hochladen",
     "Nextcloud share link": "Nextcloud-Freigabelink",
     "Upload day (1-28)": "Tag für den Upload (1-28)",
+    "{field}: enter a whole number from {min} to {max}.":
+      "{field}: Bitte eine ganze Zahl von {min} bis {max} eingeben.",
+    "backup_interval_days must be between 1 and 365.":
+      "Zwischen zwei Sicherungen müssen 1 bis 365 Tage liegen.",
+    "Could not load the list of countries.":
+      "Die Liste der Länder konnte nicht geladen werden.",
+    "Could not load the list of employees.":
+      "Die Liste der Personen konnte nicht geladen werden.",
+    "Default weekly hours must be between 0 and 168.":
+      "Die Standard-Wochenstunden müssen zwischen 0 und 168 liegen.",
     "Days between backups": "Tage zwischen zwei Sicherungen",
     "Upload now": "Jetzt hochladen",
     "Uploading...": "Wird hochgeladen...",
@@ -1700,8 +1719,8 @@ const TRANSLATIONS = {
     "Select approver": "Genehmiger auswählen",
     "All users must have a replacement approver assigned.":
       "Alle Benutzer müssen einen Ersatz-Genehmiger erhalten.",
-    "Restore this archived account? The user will receive a temporary password and must change it on first login.":
-      "Dieses archivierte Konto wiederherstellen? Der Benutzer erhält ein temporäres Passwort und muss es beim ersten Login ändern.",
+    "Restore this archived account? The previous password still works and has to be changed at the next login.":
+      "Dieses archivierte Konto wiederherstellen? Das bisherige Passwort gilt weiter und muss beim nächsten Anmelden geändert werden.",
     "New start date (optional)": "Neues Startdatum (optional)",
     "Reset start date to avoid flextime gap":
       "Startdatum zurücksetzen, um Gleitzeitlücke zu vermeiden",
@@ -1804,7 +1823,7 @@ const TRANSLATIONS = {
     // --- Settings: explanations shown in the info popups ---
     info_organization_name: "Steht auf der Anmeldeseite und im Menü.",
     info_location:
-      "Die App trägt die Feiertage dieses Landes von selbst ein. Die Region zählt, wo Feiertage im Land unterschiedlich sind.",
+      "Die App trägt die Feiertage dieses Landes von selbst ein. Die Region zählt, wo Feiertage im Land unterschiedlich sind. Eine Änderung gilt für dieses Jahr und die Jahre danach. Frühere Jahre behalten ihre Feiertage.",
     info_language:
       "Die Sprache der App, der E-Mails und der PDFs. Sie gilt für alle.",
     info_timezone:
@@ -1831,7 +1850,7 @@ const TRANSLATIONS = {
     info_holiday_add:
       "Für freie Tage, die nicht im amtlichen Kalender stehen, zum Beispiel einen Betriebsausflug. Ein Tag, der sich wiederholt, wird für jedes Jahr von selbst eingetragen.",
     info_holiday_list:
-      "Die amtlichen Feiertage für das eingestellte Land und die Region trägt die App von selbst ein. Sie sind mit API markiert. An einem Feiertag muss niemand arbeiten: Der Tag verlangt keine Stunden und kostet keinen Urlaub.",
+      "Die amtlichen Feiertage für das eingestellte Land und die Region trägt die App von selbst ein. Sie sind mit API markiert. Für dieses und das nächste Jahr lassen sie sich nicht löschen, weil die App sie wieder eintragen würde. An einem Feiertag muss niemand arbeiten: Der Tag verlangt keine Stunden und kostet keinen Urlaub.",
     info_time_categories:
       "Beim Eintragen von Arbeitszeit wird eine dieser Kategorien gewählt. Eine abgeschaltete Kategorie lässt sich nicht mehr wählen. Was schon darauf gebucht ist, bleibt.",
     info_absence_categories:
@@ -1855,7 +1874,7 @@ const TRANSLATIONS = {
     info_payroll_except:
       "Wer hier angehakt ist, fehlt in der Lohnmeldung und hält den Versand nicht auf.",
     info_payroll_send_now:
-      "Schickt den genannten Monat sofort so, wie er jetzt ist, mit den bisher genehmigten Zeiten. Der automatische Versand bleibt: Die vollständige Lohnmeldung geht am Versandtag trotzdem raus.",
+      "Schickt den genannten Monat sofort so, wie er jetzt ist, mit den bisher genehmigten Zeiten. Der automatische Versand bleibt: Die vollständige Lohnmeldung geht am Versandtag trotzdem raus. Es gelten die gespeicherten Einstellungen, also vorher speichern.",
     info_timesheet_upload:
       "Legt am Upload-Tag die Stundenzettel des letzten Monats in den Nextcloud-Ordner, ein PDF pro Person. Ein Stundenzettel wird erst hochgeladen, wenn alles eingereicht und genehmigt ist. Bis dahin kommt er später von selbst nach.",
     info_timesheet_day:

@@ -14,6 +14,13 @@ vi.mock("../api.js", () => ({
   api: apiMock,
 }));
 
+const toastMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../stores.js", async () => {
+  const actual = await vi.importActual("../stores.js");
+  return { ...actual, toast: toastMock };
+});
+
 vi.mock("../confirm.js", () => ({
   confirmDialog: vi.fn().mockResolvedValue(true),
 }));
@@ -43,6 +50,7 @@ describe("AdminHolidays", () => {
     setLanguage("en");
     settings.set({ ui_language: "en", time_format: "24h", timezone: "UTC" });
     apiMock.mockReset();
+    toastMock.mockClear();
   });
 
   afterEach(() => {
@@ -231,5 +239,72 @@ describe("AdminHolidays", () => {
     expect(postCall).toBeDefined();
     expect(postCall[1].body.recurring).toBe(true);
     expect(typeof postCall[1].body.recurrence_end_year).toBe("number");
+  });
+
+  function yearButton(label) {
+    return target.querySelector(`button[aria-label="${label}"]`);
+  }
+
+  it("shows the year that was asked for last, whichever answer comes last", async () => {
+    const currentYear = new Date().getFullYear();
+    const answers = new Map();
+    apiMock.mockImplementation(
+      (path) =>
+        new Promise((resolve) => {
+          answers.set(path, (name) =>
+            resolve([
+              { id: 1, holiday_date: "2026-01-01", name, is_auto: false },
+            ]),
+          );
+        }),
+    );
+    component = mount(AdminHolidays, { target });
+    await settle();
+    yearButton("Next year").click();
+    await settle();
+
+    answers.get(`/holidays?year=${currentYear + 1}`)("Next year's holiday");
+    await settle();
+    answers.get(`/holidays?year=${currentYear}`)("This year's holiday");
+    await settle();
+
+    expect(target.textContent).toContain("Next year's holiday");
+    expect(target.textContent).not.toContain("This year's holiday");
+  });
+
+  it("offers no deletion for imported holidays the app would enter again", async () => {
+    const imported = [
+      { id: 2, holiday_date: "2026-12-25", name: "Christmas", is_auto: true },
+    ];
+    apiMock.mockImplementation(async () => imported);
+    component = mount(AdminHolidays, { target });
+    await waitForText(target, "Christmas");
+    expect(yearButton("Delete")).toBeNull();
+
+    // Past years are not imported again, so deleting lasts there.
+    yearButton("Previous year").click();
+    await settle();
+    await waitForText(target, "Christmas");
+    expect(yearButton("Delete")).not.toBeNull();
+  });
+
+  it("still offers deletion for holidays the admin added", async () => {
+    apiMock.mockResolvedValue([
+      { id: 1, holiday_date: "2026-12-24", name: "Day off", is_auto: false },
+    ]);
+    component = mount(AdminHolidays, { target });
+    await waitForText(target, "Day off");
+
+    expect(yearButton("Delete")).not.toBeNull();
+  });
+
+  it("says so when the holidays could not be loaded", async () => {
+    apiMock.mockRejectedValue(new Error("Error"));
+    component = mount(AdminHolidays, { target });
+    await settle();
+
+    expect(toastMock).toHaveBeenCalledWith("Error", "error");
+    // "No holidays" would be a wrong answer: nobody knows.
+    expect(target.textContent).not.toContain("No holidays");
   });
 });

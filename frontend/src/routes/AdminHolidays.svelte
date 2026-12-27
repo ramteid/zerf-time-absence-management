@@ -11,12 +11,20 @@
   import CheckField from "../lib/ui/CheckField.svelte";
 
   let holidays = [];
+  // The year the rows above belong to. While another year is still loading, or
+  // could not be loaded, neither its rows nor "no holidays" would be true.
+  let loadedYear = null;
+  let latestRequest = 0;
+  $: shownHolidays = loadedYear === year ? holidays : [];
   let year = appTodayDate($settings?.timezone).getFullYear();
   let yearTouched = false;
   $: baseYear = appTodayDate($settings?.timezone).getFullYear();
   $: if (!yearTouched && year !== baseYear) {
     year = baseYear;
   }
+  // Covers the arrows as well as the year changing by itself once the
+  // organisation's time zone is known.
+  $: load(year);
   let newDate = "";
   let newName = "";
   let recurring = false;
@@ -46,32 +54,58 @@
     recurrenceEndYear = selectedYear + 10;
   }
 
-  async function load() {
-    holidays = await api(`/holidays?year=${year}`);
+  async function load(requestedYear) {
+    // Only the newest request may fill the list. Clicking through the years
+    // quickly can let an earlier year's answer arrive last.
+    const request = ++latestRequest;
+    try {
+      const rows = await api(`/holidays?year=${requestedYear}`);
+      if (request !== latestRequest) return;
+      holidays = rows;
+      loadedYear = requestedYear;
+    } catch (e) {
+      if (request !== latestRequest) return;
+      loadedYear = null;
+      toast($t(e?.message || "Error"), "error");
+    }
   }
-  load();
 
+  // The app imports the public holidays of this and the coming year again and
+  // again, so a deleted one would soon be back. Earlier years are never
+  // imported again; there, deleting lasts.
+  $: canDelete = (holiday) => !holiday.is_auto || loadedYear < baseYear;
+
+  let adding = false;
   async function add() {
-    if (!newDate || !newName) {
+    if (adding) return;
+    if (!newDate || !newName.trim()) {
       toast($t("Date and name required"), "error");
       return;
     }
-    await api("/holidays", {
-      method: "POST",
-      body: {
-        holiday_date: newDate,
-        name: newName,
-        recurring,
-        recurrence_end_year: recurring && hasEnd ? recurrenceEndYear : null,
-      },
-    });
-    newDate = "";
-    newName = "";
-    recurring = false;
-    hasEnd = false;
-    recurrenceEndYear = null;
-    toast($t("Holiday added."), "ok");
-    load();
+    adding = true;
+    try {
+      await api("/holidays", {
+        method: "POST",
+        body: {
+          holiday_date: newDate,
+          name: newName,
+          recurring,
+          recurrence_end_year: recurring && hasEnd ? recurrenceEndYear : null,
+        },
+      });
+      newDate = "";
+      newName = "";
+      recurring = false;
+      hasEnd = false;
+      recurrenceEndYear = null;
+      toast($t("Holiday added."), "ok");
+      load(year);
+    } catch (e) {
+      // The input stays, so the admin can correct the date and try again.
+      toast($t(e?.message || "Error"), "error");
+    } finally {
+      adding = false;
+    }
   }
 
   async function del(holiday) {
@@ -90,8 +124,12 @@
       }))
     )
       return;
-    await api("/holidays/" + holiday.id, { method: "DELETE" });
-    load();
+    try {
+      await api("/holidays/" + holiday.id, { method: "DELETE" });
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    }
+    load(year);
   }
 </script>
 
@@ -110,7 +148,6 @@
         on:click={() => {
           yearTouched = true;
           year--;
-          load();
         }}
       >
         <Icon name="ChevLeft" size={16} />
@@ -122,7 +159,6 @@
         on:click={() => {
           yearTouched = true;
           year++;
-          load();
         }}
       >
         <Icon name="ChevRight" size={16} />
@@ -166,7 +202,7 @@
       </div>
     {/if}
     <div class="zf-form-actions section-actions">
-      <button class="zf-btn zf-btn-primary" on:click={add}>
+      <button class="zf-btn zf-btn-primary" disabled={adding} on:click={add}>
         <Icon name="Plus" size={13} />{$t("Add")}
       </button>
     </div>
@@ -177,7 +213,7 @@
     info={$t("info_holiday_list")}
     flush
   >
-    {#each holidays as h (h.id)}
+    {#each shownHolidays as h (h.id)}
       <div class="zf-list-row">
         <span class="tab-num holiday-date">{fmtDate(h.holiday_date)}</span>
         <span class="holiday-name">{h.name}</span>
@@ -194,17 +230,19 @@
             {$t("Recurring")}
           </span>
         {/if}
-        <button
-          class="zf-btn zf-btn-ghost zf-btn-sm zf-btn-danger"
-          aria-label={$t("Delete")}
-          title={$t("Delete")}
-          on:click={() => del(h)}
-        >
-          <Icon name="Trash" size={13} />
-        </button>
+        {#if canDelete(h)}
+          <button
+            class="zf-btn zf-btn-ghost zf-btn-sm zf-btn-danger"
+            aria-label={$t("Delete")}
+            title={$t("Delete")}
+            on:click={() => del(h)}
+          >
+            <Icon name="Trash" size={13} />
+          </button>
+        {/if}
       </div>
     {/each}
-    {#if holidays.length === 0}
+    {#if loadedYear === year && holidays.length === 0}
       <div class="zf-empty fs-14">
         {$t("No holidays for {year}.", { year })}
       </div>

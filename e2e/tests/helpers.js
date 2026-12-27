@@ -563,6 +563,15 @@ export async function openExplanation(page, label) {
   return page.getByRole("note");
 }
 
+// Waits until a settings page shows what is stored. The page puts the stored
+// settings into its form once they arrive, so anything entered before that is
+// silently replaced. Save stays disabled until then, which makes it the signal.
+export async function settingsFormLoaded(page) {
+  await expect(
+    page.getByRole("button", { name: "Save", exact: true }),
+  ).toBeEnabled();
+}
+
 // Hostname and port of the SMTP server the e2e stack runs (see
 // docker-compose.e2e.yml). The app reaches it over the internal `private`
 // network, so this is a container name, not a host address.
@@ -572,23 +581,12 @@ export const E2E_SMTP_PORT = "1025";
 // Fills the Settings -> Email form. Does not save — callers decide whether to
 // press Save, because saving in the enabled state makes the backend re-verify
 // the connection and reject a host it cannot reach.
-//
-// AdminEmail.svelte's load() replaces the whole local settings object once
-// GET /settings resolves, so anything typed before that lands is silently
-// wiped. Waiting for that response first is what makes the fill stick.
-// `.endsWith` (not `.includes`) matters: App.svelte's boot also requests
-// /api/v1/settings/public, which would otherwise resolve this too early.
 export async function fillSmtpSettings(
   page,
   { host, port = "587", from, encryption = "starttls", enabled },
 ) {
-  const settingsLoaded = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/api/v1/settings") &&
-      response.request().method() === "GET",
-  );
   await page.goto("/settings/email");
-  await settingsLoaded;
+  await settingsFormLoaded(page);
 
   // `exact` matters: the box's info button is labelled "Show explanation:
   // Send emails", which a loose label match would pick up as well.

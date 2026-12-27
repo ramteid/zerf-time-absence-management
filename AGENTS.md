@@ -137,7 +137,10 @@ minute that exists, and a repeated time resolves to its first occurrence.
 
 - Auth cleanup: purge expired sessions and login attempts (hourly)
 - Notification cleanup: delete notifications older than 90 days (daily)
-- Holiday scheduler: ensure current and next year holidays exist (weekly, Monday noon)
+- Holiday scheduler: ensure current and next year holidays exist (weekly, Monday noon).
+  Imported holidays are replaced for this year and later only, also when the
+  country or region changes: every target is recomputed on each query, so
+  removing a past year's holidays would rewrite balances that are long settled
 - Submission reminder scheduler. On the deadline day `run_check` reminds
   everybody who tracks time, with the question that fits the contract: people
   with a target schedule about every week not handed in, empty ones included
@@ -271,6 +274,12 @@ The payroll report's absence rows are the deliberate exception: they union per
 *person* across categories, because their question is "how many working days
 was this person absent", and a document claiming five absent days in a week
 somebody works four is wrong whatever the days were booked as.
+
+**Who may use a category** is saved as a full list, and the dialogs offer only
+people who are not archived. `CategoryDb` and `AbsenceCategoryDb` therefore
+leave archived people out of the comparison (`UserDb::archived_user_ids_tx`):
+reading their absence from the list as "access withdrawn" took every category
+and leave entitlement from somebody who was restored later.
 
 **A leave day is worth one of the contract's own working days.** It did not
 use to be: a leave day removed one *potential* day of target
@@ -511,6 +520,13 @@ error rather than as the edge case it is.
 `reports::weeks_in_month_to_judge` decides *which* weeks a completeness check
 sees: every week that overlaps the period and has already started, the one being
 worked included. A week belongs to a month as soon as any of its days do.
+Days on which the contract had no work target (`WeeklyHoursHistory::has_target_on`
+is false: somebody was an assistant then, or time tracking was off) ask for
+nothing. `reports::excuse_days_without_target` puts them next to the holidays
+and absences in every week check, the approval of a week and the submission
+reminder included. Without it, everybody promoted from assistant had each empty
+week of the earlier time counted as missing, for good. Bookings on those days
+still have to be handed in and decided.
 Whether a week is already *due* is `reports::due_through`: **from its Friday**,
 when the working week is effectively over and can be handed in — the rule the
 month-end reminder (`unsubmitted_weeks_in_month`) always applied to the week
@@ -1084,6 +1100,8 @@ syntax. A component that uses `on:` directives and event attributes
 | `src/dialogs/` | Modal dialogs (AbsenceDialog, EntryDialog, CategoryDialog, etc.) |
 | `src/routes/` | Page components (Time, Absences, Calendar, Reports, Admin*, Account) |
 | `src/lib/app/settingsNav.js` | The settings menu: pages, groups and the permission each page needs. Menu and route guards both read it |
+| `src/lib/app/routeTarget.js` | Which path a signed-in person gets to see (route guards) |
+| `src/lib/app/tabReturn.js` | Refreshes the open page when the browser tab is shown again |
 | `src/lib/ui/` | Shared form parts: `FormSection`, `FormField`, `CheckField`, `InfoTip`, `StoredPasswordField` |
 | `src/styles/` | Global stylesheet modules, imported in order by `index.css` |
 
@@ -1091,8 +1109,8 @@ syntax. A component that uses `on:` directives and event attributes
 
 The settings menu is defined once, in `lib/app/settingsNav.js`. `SettingsNav.svelte`
 draws it (a link column beside the page above 1024px, one grouped dropdown below)
-and `App.svelte` takes its route guards from the same list, so a page is never
-offered to somebody who is then turned away. Admins see five groups; a team lead
+and `lib/app/routeTarget.js` takes the route guards from the same list, so a page
+is never offered to somebody who is then turned away. Admins see five groups; a team lead
 sees only "Team". A new settings page is added there and nowhere else.
 
 Every settings page has the same anatomy, and a new one must follow it:
@@ -1106,7 +1124,25 @@ Every settings page has the same anatomy, and a new one must follow it:
   button is the primary **Save**. A box that stands alone (a person's
   auto-approval, the team-lead permission) saves when it is ticked instead.
 - Each page sends only its own fields. `PUT /settings` leaves everything it is
-  not sent untouched, which is what lets General and Rules share it.
+  not sent untouched, language and country included, which is what lets
+  General, Rules and the box on the Users page share it. The upload endpoint
+  checks a link or day only for the side that was sent. A page must never read
+  and send back a field it does not show: that undoes another admin's change.
+- **Save stays disabled until the stored settings are on the page** (`loaded`),
+  and a failed load says so. An empty form that can be saved wipes what is
+  stored. The global `settings` store gets a copy, never the form's own object.
+- **A number that cannot be used is refused with a message**
+  (`isWholeNumberBetween` in `lib/domain/numbers.js`), never replaced by a
+  default. `parseInt(x) || 5` saved a number nobody had entered.
+- **A "now" button works with the stored settings**, so Upload now and Send now
+  are only enabled while the form equals what is stored. Fields locked by an
+  unticked box are left out of the request (only an emptied one is sent), or a
+  bad value nobody can edit would block the whole page.
+- **A list that did not load is unknown, not empty.** The category dialogs send
+  the people list, and `UserDialog` the category lists, only when they were
+  loaded; the category dialogs also only when it changed. An empty list means
+  "nobody" or "nothing" to the server. A team lead cannot load the category
+  lists at all, so an assistant they created used to have no category.
 - **Explanations are never printed on the page.** They go into the `info` prop
   of `FormSection` / `FormField` / `CheckField` (or a bare `InfoTip`), which
   shows them in a popup behind a small info button. Their texts are the `info_*`
@@ -1114,6 +1150,15 @@ Every settings page has the same anatomy, and a new one must follow it:
   as when the last backup ran. Dialogs follow the same rule.
 - Texts are short and plain, and say what a setting does for the people using
   the app, not how it is stored.
+
+### Coming back to the browser tab
+
+`App.svelte` re-reads the signed-in person whenever the tab is shown again. The
+open page must survive that, so it depends on a plain path and the day it was
+built on, never on the user object: `lib/app/routeTarget.js` works out the path
+a person gets to see. Pages that show other people's changes register their
+reload with `onTabReturn` (`lib/app/tabReturn.js`) and refresh in place.
+Settings pages do not register, because a reload would replace unsaved input.
 
 ### Styling
 

@@ -155,38 +155,76 @@ describe("AdminWorkRules", () => {
     ).toBe("4");
   });
 
-  it("sends the general settings back unchanged with every save", async () => {
-    // The endpoint insists on language, time format, country and region. They
-    // are edited on the "General" page, so this page must not alter them.
+  it("sends only the fields of this page", async () => {
+    // Everything else on the settings object belongs to other pages. Left out,
+    // the server keeps it; sending it back could undo what another admin
+    // changed there while this page was open.
     const body = await mountAndSave(() => {});
 
-    expect(body.ui_language).toBe("en");
-    expect(body.time_format).toBe("24h");
-    expect(body.timezone).toBe("Europe/Berlin");
-    expect(body.country).toBe("DE");
-    expect(body.region).toBe("DE-BW");
-    // Fields of other pages are left out, so the server keeps them.
-    expect(body).not.toHaveProperty("organization_name");
-    expect(body).not.toHaveProperty("default_weekly_hours");
-    expect(body).not.toHaveProperty("allow_team_lead_manage_assistants");
+    for (const field of [
+      "ui_language",
+      "time_format",
+      "timezone",
+      "country",
+      "region",
+      "organization_name",
+      "default_weekly_hours",
+      "allow_team_lead_manage_assistants",
+    ]) {
+      expect(body, field).not.toHaveProperty(field);
+    }
+    // So there is no need to read the settings again before saving either.
+    expect(
+      apiMock.mock.calls.filter(
+        ([path, opts]) => path === "/settings" && !opts?.method,
+      ),
+    ).toHaveLength(1);
   });
 
-  it("does not put back general settings that changed while the page was open", async () => {
-    // Somebody else (or another tab) switches the language and the region on
-    // the "General" page after this page has loaded. Saving the rules must
-    // send what is stored now, not what this page saw when it opened.
-    const body = await mountAndSave(() => {
-      mockState.settings = {
-        ...mockState.settings,
-        ui_language: "de",
-        region: "DE-BY",
-      };
-    });
+  it("does not show unsaved input to the rest of the app", async () => {
+    await mountAndSave(() => {});
+    enter(target.querySelector("#settings-submission-deadline"), "20");
+    await settle();
 
-    expect(body.ui_language).toBe("de");
-    expect(body.region).toBe("DE-BY");
-    // This page's own field still comes from its form.
-    expect(body.submission_deadline_day).toBe(5);
+    let shared;
+    const unsubscribe = appSettings.subscribe((value) => (shared = value));
+    unsubscribe();
+    expect(shared.submission_deadline_day).toBe(5);
+  });
+
+  it("refuses an unusable deadline", async () => {
+    await mountPage();
+
+    for (const unusable of ["0", "29", "3.5"]) {
+      enter(target.querySelector("#settings-submission-deadline"), unusable);
+      await settle();
+      target.querySelector(".zf-btn-primary").click();
+      await settle();
+      expect(saveWasSent(), `"${unusable}" must not be sent`).toBe(false);
+    }
+  });
+
+  it("refuses an empty or unusable certificate threshold", async () => {
+    // Empty used to look saved, while the server silently kept the old number.
+    await mountPage();
+
+    for (const unusable of ["", "0", "31"]) {
+      enter(
+        target.querySelector("#settings-medical-certificate-threshold"),
+        unusable,
+      );
+      await settle();
+      target.querySelector(".zf-btn-primary").click();
+      await settle();
+      expect(saveWasSent(), `"${unusable}" must not be sent`).toBe(false);
+    }
+  });
+
+  it("cannot be saved when the stored rules did not load", async () => {
+    apiMock.mockRejectedValueOnce(new Error("Error"));
+    await mountPage();
+
+    expect(target.querySelector(".zf-btn-primary").disabled).toBe(true);
   });
 
   it("saves a changed deadline and certificate threshold", async () => {

@@ -1,5 +1,6 @@
 <script>
   import { api } from "../api.js";
+  import { absenceCategories, categories, toast } from "../stores.js";
   import { t } from "../i18n.js";
   import Icon from "../Icons.svelte";
   import CategoryDialog from "../dialogs/CategoryDialog.svelte";
@@ -12,13 +13,33 @@
   let adminAbsenceCategories = [];
 
   async function load() {
-    adminCategories = await api("/categories/all");
+    try {
+      adminCategories = await api("/categories/all");
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    }
   }
   async function loadAbsence() {
-    adminAbsenceCategories = await api("/absence-categories/all");
+    try {
+      adminAbsenceCategories = await api("/absence-categories/all");
+    } catch (e) {
+      toast($t(e?.message || "Error"), "error");
+    }
   }
   load();
   loadAbsence();
+
+  // The other pages read the categories the signed-in person may book from
+  // these stores, which are filled when the app starts. After a change they
+  // are read again, or a new category would be missing there until the page is
+  // reloaded. Failing to do so costs nothing else: the old list stays.
+  async function refreshBookable(store, path) {
+    try {
+      store.set(await api(path));
+    } catch {
+      // The next start of the app reads them again.
+    }
+  }
 
   // A brand-new category defaulting to sort_order 0 would jump ahead of
   // every seeded category (Vacation is 1, Core Duties is 1, etc.) and
@@ -117,7 +138,10 @@
     template={showDialog}
     onClose={(changed) => {
       showDialog = null;
-      if (changed) load();
+      if (changed) {
+        load();
+        refreshBookable(categories, "/categories");
+      }
     }}
   />
 {/if}
@@ -127,7 +151,10 @@
     template={showAbsenceDialog}
     onClose={(changed) => {
       showAbsenceDialog = null;
-      if (changed) loadAbsence();
+      if (changed) {
+        loadAbsence();
+        refreshBookable(absenceCategories, "/absence-categories");
+      }
     }}
   />
 {/if}

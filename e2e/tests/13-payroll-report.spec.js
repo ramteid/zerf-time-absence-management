@@ -19,6 +19,7 @@ import {
   enableSmtpForE2E,
   openExplanation,
   readCredentials,
+  settingsFormLoaded,
   signIn,
   storageStatePath,
   writeCredential,
@@ -67,6 +68,7 @@ test.describe("payroll report configuration", () => {
 
   test("admin: turn the payroll report on", async ({ page }) => {
     await page.goto("/settings/payroll-report");
+    await settingsFormLoaded(page);
 
     // `exact`: the box's info button carries the same words in its own
     // label ("Show explanation: ...").

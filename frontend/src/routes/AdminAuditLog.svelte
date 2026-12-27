@@ -3,7 +3,7 @@
   import { t, auditTableLabel, auditActionLabel } from "../i18n.js";
   import { fmtDateTime, fmtDateShort } from "../format.js";
   import { entryTimeRange } from "../lib/domain/time.js";
-  import { settings } from "../stores.js";
+  import { settings, toast } from "../stores.js";
   import LogList from "../LogList.svelte";
   import {
     actionClass,
@@ -39,15 +39,20 @@
     .catch(() => {});
 
   async function loadPage(nextPage) {
-    // Runs concurrently with the (usually already-resolved) user-name fetch
-    // rather than waiting on it first.
-    const [data] = await Promise.all([
-      api(`/audit-log?limit=${PAGE_SIZE}&offset=${nextPage * PAGE_SIZE}`),
-      usersLoaded,
-    ]);
-    log = data.entries;
-    total = data.total;
-    page = nextPage;
+    try {
+      // Runs concurrently with the (usually already-resolved) user-name fetch
+      // rather than waiting on it first.
+      const [data] = await Promise.all([
+        api(`/audit-log?limit=${PAGE_SIZE}&offset=${nextPage * PAGE_SIZE}`),
+        usersLoaded,
+      ]);
+      log = data.entries;
+      total = data.total;
+      page = nextPage;
+    } catch (e) {
+      // The page shown before stays, with its own number.
+      toast($t(e?.message || "Error"), "error");
+    }
   }
   loadPage(0);
 

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, unmount } from "svelte";
+import { get } from "svelte/store";
 import AdminCategories from "./AdminCategories.svelte";
+import { absenceCategories } from "../stores.js";
 import { setLanguage } from "../i18n.js";
 
 const apiMock = vi.hoisted(() => vi.fn());
@@ -141,5 +143,34 @@ describe("AdminCategories", () => {
     const notes = target.querySelectorAll('[role="note"]');
     expect(notes.length).toBe(1);
     expect(notes[0].textContent).toContain("kinds of absence");
+  });
+
+  it("hands a changed category to the pages where it is booked", async () => {
+    // Those pages use the lists loaded when the app started. A new category
+    // would otherwise be missing there until the browser page is reloaded.
+    const bookable = [{ id: 9, name: "Special leave", color: "#0ea5e9" }];
+    apiMock.mockImplementation(async (path, options) => {
+      if (path === "/absence-categories/all") {
+        return [{ ...bookable[0], active: true, cost_type: "none" }];
+      }
+      if (path === "/absence-categories") return bookable;
+      if (path === "/absence-categories/9" && options?.method === "PUT") {
+        return {};
+      }
+      return [];
+    });
+    absenceCategories.set([]);
+    component = mount(AdminCategories, { target });
+    await waitForText(target, "Special leave");
+
+    target.querySelector('button[aria-label="Edit"]').click();
+    await settle();
+    [...target.querySelectorAll("dialog button")]
+      .find((button) => button.textContent.trim() === "Save")
+      .click();
+    await settle();
+    await settle();
+
+    expect(get(absenceCategories)).toEqual(bookable);
   });
 });

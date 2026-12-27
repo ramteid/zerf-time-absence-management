@@ -840,4 +840,205 @@ describe("UserDialog", () => {
     expect(putCall[1].body).not.toHaveProperty("category_ids");
     expect(putCall[1].body).not.toHaveProperty("absence_category_ids");
   });
+
+  const existingEmployee = {
+    id: 7,
+    first_name: "Grace",
+    last_name: "Green",
+    role: "employee",
+    email: "grace@example.com",
+    weekly_hours: 40,
+    workdays_per_week: 5,
+    work_weekdays: [1, 2, 3, 4, 5],
+    start_date: "2023-01-01",
+    approver_ids: [5],
+    active: true,
+    tracks_time: true,
+  };
+
+  function buttonNamed(label) {
+    return [...target.querySelectorAll("button")].find(
+      (button) => button.textContent.trim() === label,
+    );
+  }
+
+  function enter(selector, value) {
+    const field = target.querySelector(selector);
+    field.value = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function requestTo(path, method) {
+    return apiMock.mock.calls.find(
+      ([called, options]) => called === path && options?.method === method,
+    );
+  }
+
+  it("does not take every category away from an assistant a team lead creates", async () => {
+    // A team lead may not load the category lists. The failed request used to
+    // count as "no categories", and the new assistant could book nothing.
+    apiMock.mockImplementation(async (path, options) => {
+      if (path === "/leave-accounts") return leaveAccountDefinitions;
+      if (path === "/settings/public") return { smtp_enabled: false };
+      if (path === "/team-users" && options?.method === "POST") {
+        return { temporary_password: "Temp!12345678" };
+      }
+      throw new Error("Forbidden");
+    });
+    component = mount(UserDialog, {
+      target,
+      props: {
+        template: {},
+        lockedRole: "assistant",
+        apiBase: "/team-users",
+        onClose: vi.fn(),
+      },
+    });
+    await waitForText(target, "Education leave");
+    await settle();
+
+    enter("#user-first-name", "Alex");
+    enter("#user-last-name", "Assistant");
+    enter("#user-email", "alex@example.com");
+    await settle();
+    buttonNamed("Add User").click();
+    await settle();
+
+    const created = requestTo("/team-users", "POST");
+    expect(created).toBeTruthy();
+    // Left out, the server makes every category available.
+    expect(created[1].body.category_ids).toBeUndefined();
+    expect(created[1].body.absence_category_ids).toBeUndefined();
+    const requested = apiMock.mock.calls.map(([path]) => path);
+    expect(requested).not.toContain("/categories/all");
+    expect(requested).not.toContain("/absence-categories/all");
+  });
+
+  it("leaves category access to the server when a list could not be loaded", async () => {
+    apiMock.mockImplementation(async (path, options) => {
+      if (path === "/users" && options?.method === "POST") {
+        return { temporary_password: "Temp!12345678" };
+      }
+      if (path === "/users") return [];
+      if (path === "/settings") return { default_weekly_hours: 39 };
+      if (path === "/leave-accounts") return leaveAccountDefinitions;
+      if (path === "/categories/all") throw new Error("Error");
+      if (path === "/absence-categories/all") {
+        return [{ id: 10, name: "Vacation" }];
+      }
+      return [];
+    });
+    component = mount(UserDialog, {
+      target,
+      props: { template: { role: "admin" }, onClose: vi.fn() },
+    });
+    await waitForText(target, "Absence Categories");
+    await settle();
+    buttonNamed("Add User").click();
+    await settle();
+
+    const body = requestTo("/users", "POST")[1].body;
+    expect(body.category_ids).toBeUndefined();
+    expect(body.absence_category_ids).toEqual([10]);
+  });
+
+  it("creates the person once however often the button is clicked", async () => {
+    let finishCreating;
+    apiMock.mockImplementation(async (path, options) => {
+      if (path === "/users" && options?.method === "POST") {
+        return new Promise((resolve) => {
+          finishCreating = () =>
+            resolve({ temporary_password: "Temp!12345678" });
+        });
+      }
+      if (path === "/settings") return { default_weekly_hours: 39 };
+      if (path === "/leave-accounts") return leaveAccountDefinitions;
+      return [];
+    });
+    component = mount(UserDialog, {
+      target,
+      props: { template: { role: "admin" }, onClose: vi.fn() },
+    });
+    await waitForText(target, "Education leave");
+    await settle();
+
+    const button = buttonNamed("Add User");
+    button.click();
+    button.click();
+    await settle();
+
+    expect(button.disabled).toBe(true);
+    expect(
+      apiMock.mock.calls.filter(
+        ([path, options]) => path === "/users" && options?.method === "POST",
+      ),
+    ).toHaveLength(1);
+    finishCreating();
+    await settle();
+  });
+
+  it("does not change hours that were only rounded for display", async () => {
+    // 38.333 is shown as 38.33. Saving another field used to store the rounded
+    // number and record it as a change of the contract.
+    component = mount(UserDialog, {
+      target,
+      props: {
+        template: { ...existingEmployee, weekly_hours: 38.333 },
+        onClose: vi.fn(),
+      },
+    });
+    await waitForText(target, "Education leave");
+    expect(target.querySelector("#user-weekly-hours").value).toBe("38.33");
+    expect(target.textContent).not.toContain("Changes apply from");
+
+    enter("#user-last-name", "Greene");
+    await settle();
+    buttonNamed("Save").click();
+    await settle();
+
+    const body = requestTo("/users/7", "PUT")[1].body;
+    expect(body.last_name).toBe("Greene");
+    expect(body.weekly_hours).toBe(38.333);
+    expect(body).not.toHaveProperty("changes_from");
+  });
+
+  it("keeps hours the admin entered before the default arrived", async () => {
+    let answerSettings;
+    apiMock.mockImplementation(async (path) => {
+      if (path === "/settings") {
+        return new Promise((resolve) => {
+          answerSettings = () => resolve({ default_weekly_hours: 35 });
+        });
+      }
+      if (path === "/leave-accounts") return leaveAccountDefinitions;
+      return [];
+    });
+    component = mount(UserDialog, {
+      target,
+      props: { template: { role: "employee" }, onClose: vi.fn() },
+    });
+    await waitForText(target, "Education leave");
+    await settle();
+
+    enter("#user-weekly-hours", "20");
+    await settle();
+    answerSettings();
+    await settle();
+
+    expect(target.querySelector("#user-weekly-hours").value).toBe("20");
+  });
+
+  it("offers no switch for a state only archiving can change", async () => {
+    // "Account active" was shown, but the server never read it.
+    component = mount(UserDialog, {
+      target,
+      props: { template: existingEmployee, onClose: vi.fn() },
+    });
+    await waitForText(target, "Education leave");
+    expect(target.textContent).not.toContain("Account active");
+
+    buttonNamed("Save").click();
+    await settle();
+    expect(requestTo("/users/7", "PUT")[1].body).not.toHaveProperty("active");
+  });
 });

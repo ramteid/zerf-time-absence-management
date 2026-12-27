@@ -35,6 +35,15 @@ export function hasUserId(users, userId) {
   );
 }
 
+// Whether two lists name the same people, in any order. An unknown list (null)
+// equals nothing.
+export function sameUserIds(firstIds, secondIds) {
+  if (!firstIds || !secondIds) return false;
+  const first = new Set(firstIds);
+  const second = new Set(secondIds);
+  return first.size === second.size && [...first].every((id) => second.has(id));
+}
+
 export function userFullName(user, fallback = "") {
   if (!user) return fallback;
   const name = [user.first_name, user.last_name].filter(Boolean).join(" ");

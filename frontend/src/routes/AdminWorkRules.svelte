@@ -4,13 +4,12 @@
   // sick note needs a medical certificate.
   //
   // These values are stored in the same settings object as the "General" page's
-  // and saved through the same endpoint. That endpoint insists on language,
-  // time format, country and region with every save, so this page sends them
-  // back exactly as they are stored at that moment and adds only its own
-  // fields.
+  // and saved through the same endpoint. Saving here sends only this page's own
+  // fields; the server leaves everything else as it is.
   import { api } from "../api.js";
   import { settings as appSettings, toast } from "../stores.js";
   import { t, fmtDecimal, parseDecimal } from "../i18n.js";
+  import { isWholeNumberBetween } from "../lib/domain/numbers.js";
   import FormSection from "../lib/ui/FormSection.svelte";
   import FormField from "../lib/ui/FormField.svelte";
   import CheckField from "../lib/ui/CheckField.svelte";
@@ -67,57 +66,99 @@
     return value == null || value === "";
   }
 
-  // What is wrong with the form, as a translation key, or null when it can be
-  // saved. Mirrors the server's own checks so the admin gets a direct message
-  // instead of a round trip.
-  function validationError() {
-    if (!settingsForm.auto_break_enabled) return null;
-    if (isEmpty(breakThresholdStr)) return "Please enter the break threshold.";
-    if (isEmpty(settingsForm.auto_break_deduction_minutes)) {
-      return "Please enter the break deduction minutes.";
+  // The message for a number field whose value cannot be used, or "" when it
+  // is a whole number in range.
+  function wholeNumberProblem(value, field, min, max) {
+    if (isWholeNumberBetween(value, min, max)) return "";
+    return $t("{field}: enter a whole number from {min} to {max}.", {
+      field: $t(field),
+      min,
+      max,
+    });
+  }
+
+  // What is wrong with the break rules, or "" when they can be saved.
+  function breakRulesProblem() {
+    if (!settingsForm.auto_break_enabled) return "";
+    if (isEmpty(breakThresholdStr)) {
+      return $t("Please enter the break threshold.");
     }
+    if (isEmpty(settingsForm.auto_break_deduction_minutes)) {
+      return $t("Please enter the break deduction minutes.");
+    }
+    const deductionProblem = wholeNumberProblem(
+      settingsForm.auto_break_deduction_minutes,
+      "Break length (minutes)",
+      1,
+      480,
+    );
+    if (deductionProblem) return deductionProblem;
+
     const hasSecondThreshold = !isEmpty(breakThresholdStr2);
     const hasSecondDeduction = !isEmpty(
       settingsForm.auto_break_deduction_minutes_2,
     );
     if (hasSecondThreshold !== hasSecondDeduction) {
-      return "Please enter both second threshold and second deduction, or leave both empty.";
+      return $t(
+        "Please enter both second threshold and second deduction, or leave both empty.",
+      );
     }
-    if (settingsForm.auto_break_forbid_long_stretch) {
-      const minRestMinutes = settingsForm.auto_break_min_rest_minutes;
-      if (
-        !Number.isInteger(minRestMinutes) ||
-        minRestMinutes < 1 ||
-        minRestMinutes > 480
-      ) {
-        return "Please enter the minimum break length as a whole number of minutes between 1 and 480.";
-      }
+    if (hasSecondDeduction) {
+      const secondDeductionProblem = wholeNumberProblem(
+        settingsForm.auto_break_deduction_minutes_2,
+        "Longer break (minutes)",
+        1,
+        480,
+      );
+      if (secondDeductionProblem) return secondDeductionProblem;
     }
-    return null;
+    if (
+      settingsForm.auto_break_forbid_long_stretch &&
+      !isWholeNumberBetween(settingsForm.auto_break_min_rest_minutes, 1, 480)
+    ) {
+      return $t(
+        "Please enter the minimum break length as a whole number of minutes between 1 and 480.",
+      );
+    }
+    return "";
+  }
+
+  // What is wrong with the form, or "" when it can be saved. Mirrors the
+  // server's own checks so the admin gets a direct message instead of a round
+  // trip.
+  function formProblem() {
+    const deadlineProblem = isEmpty(settingsForm.submission_deadline_day)
+      ? ""
+      : wholeNumberProblem(
+          settingsForm.submission_deadline_day,
+          "Deadline (day of the month)",
+          1,
+          28,
+        );
+    return (
+      breakRulesProblem() ||
+      deadlineProblem ||
+      // An emptied field used to be skipped by the server, which kept the old
+      // number while the page reported the save as successful.
+      wholeNumberProblem(
+        settingsForm.medical_certificate_threshold_days,
+        "Sick days in a row before a certificate is needed",
+        1,
+        30,
+      )
+    );
   }
 
   async function save() {
-    const problem = validationError();
+    const problem = formProblem();
     if (problem) {
-      toast($t(problem), "error");
+      toast(problem, "error");
       return;
     }
     saving = true;
     try {
       const breaksOn = !!settingsForm.auto_break_enabled;
-      // Language, time format, timezone, country and region belong to the
-      // "General" page. They are read again right before saving instead of
-      // being taken from what this page loaded: had somebody changed them in
-      // the meantime (another tab, another admin), sending the old values
-      // would quietly put them back — and a country put back replaces the
-      // public holidays as well.
-      const stored = await api("/settings");
       const body = {
-        ui_language: stored.ui_language,
-        time_format: stored.time_format,
-        timezone: stored.timezone || undefined,
-        country: stored.country || "",
-        region: stored.region || "",
         // An emptied field is sent as null, which clears the stored deadline.
         // Leaving it out would keep the old one.
         submission_deadline_day: isEmpty(settingsForm.submission_deadline_day)
@@ -150,8 +191,10 @@
       const saved = await api("/settings", { method: "PUT", body });
       settingsForm = saved;
       syncFloatStrings(saved);
-      // The time page reads the break rules from this store.
-      appSettings.set(saved);
+      // The time page reads the break rules from this store. It gets a copy:
+      // the form writes into its own object while the admin types, and the rest
+      // of the app must only see what is stored.
+      appSettings.set({ ...saved });
       toast($t("Settings saved."), "ok");
     } catch (e) {
       toast($t(e?.message || "Error"), "error");

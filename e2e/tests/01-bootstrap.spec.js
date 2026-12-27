@@ -13,7 +13,11 @@
 // need to reference is defined in that shared, non-test module instead.
 
 import { test, expect } from "@playwright/test";
-import { storageStatePath, writeCredential } from "./helpers.js";
+import {
+  settingsFormLoaded,
+  storageStatePath,
+  writeCredential,
+} from "./helpers.js";
 import { ADMIN } from "./users.js";
 
 // A manually-managed context/page (rather than the `page` test fixture) is
@@ -67,19 +71,16 @@ test("admin: sign in and complete first-run settings", async () => {
 
   // A brand-new admin always has must_configure_settings=true until country
   // and default weekly hours are set — the
-  // SPA's router (App.svelte resolveRoute) redirects any route to
+  // SPA's router (lib/app/routeTarget.js) redirects any route to
   // /settings/general until that's done, even if the admin tries to go
   // straight to e.g. /dashboard. This is the app's own "you can't use Zerf
   // until basic settings exist" guard, not something this test enforces.
   await page.waitForURL("**/settings/general");
 
-  // AdminSettings.svelte's load() fetches both the current settings object
-  // and the Nager.Date country list asynchronously, then *replaces* the
-  // whole local form object (settingsForm = loadedSettings) once both
-  // resolve. If we started typing into the form before that replacement
-  // landed, our input would be silently wiped. Waiting for the Germany
-  // option to exist in the <select> is a reliable signal that the country
-  // list (and therefore the whole load) has finished.
+  // The page loads two things on their own: the stored settings, which replace
+  // whatever was typed before they arrived, and the Nager.Date country list.
+  // The form can be filled once both are there.
+  await settingsFormLoaded(page);
   await page
     .locator('#settings-country option[value="DE"]')
     .waitFor({ state: "attached" });

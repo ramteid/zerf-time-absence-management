@@ -85,7 +85,11 @@ const apiMock = vi.hoisted(() =>
       return mockState.users;
     }
     if (path === "/settings/payroll-report" && opts.method === "PUT") {
-      mockState.settings = { ...mockState.settings, ...opts.body };
+      // Like the server: a field that is not sent keeps its stored value.
+      const sent = Object.fromEntries(
+        Object.entries(opts.body).filter(([, value]) => value !== undefined),
+      );
+      mockState.settings = { ...mockState.settings, ...sent };
       return mockState.settings;
     }
     if (
@@ -171,6 +175,21 @@ describe("AdminPayrollReport", () => {
     }
     target.remove();
   });
+
+  function buttonStartingWith(label) {
+    return [...target.querySelectorAll("button")].find((button) =>
+      button.textContent.trim().startsWith(label),
+    );
+  }
+
+  function savedReportBody() {
+    const saveCall = apiMock.mock.calls.find(
+      ([path, opts]) =>
+        path === "/settings/payroll-report" && opts?.method === "PUT",
+    );
+    expect(saveCall).toBeTruthy();
+    return saveCall[1].body;
+  }
 
   it("shows the automatically included categories as a read-only list", async () => {
     component = mount(AdminPayrollReport, { target });
@@ -442,6 +461,95 @@ describe("AdminPayrollReport", () => {
       "error",
     );
     sendNowFails.value = false;
+  });
+
+  it("offers Send now only for what is saved", async () => {
+    // Sending works with the stored settings. After typing another recipient
+    // the report would still go to the old one.
+    component = mount(AdminPayrollReport, { target });
+    await settle();
+    const sendButton = () => buttonStartingWith("Send August 2026 now");
+    expect(sendButton().disabled).toBe(false);
+
+    const recipients = target.querySelector("#payroll-recipients");
+    recipients.value = "new-office@example.com";
+    recipients.dispatchEvent(new Event("input"));
+    await settle();
+    expect(sendButton().disabled).toBe(true);
+
+    clickButton(target, "Save");
+    await settle();
+    expect(sendButton().disabled).toBe(false);
+  });
+
+  it("keeps people left out whose account is switched off right now", async () => {
+    // Dana (4) is not in the list because the account is deactivated. Dropping
+    // the choice with an unrelated save would put them into the report as soon
+    // as the account is back.
+    mockState.settings.payroll_report_excluded_user_ids = [4];
+    component = mount(AdminPayrollReport, { target });
+    await settle();
+    expect(target.textContent).toContain("2 of 2 people included");
+
+    [...target.querySelectorAll('.check-list input[type="checkbox"]')]
+      .find((box) => box.value === "2")
+      .click();
+    await settle();
+    clickButton(target, "Save");
+    await settle();
+
+    expect(savedReportBody().payroll_report_excluded_user_ids).toEqual([2, 4]);
+    expect(target.textContent).toContain("1 of 2 people included");
+  });
+
+  it("can be switched off whatever the locked fields hold", async () => {
+    mockState.settings.payroll_report_recipients = ["no address"];
+    mockState.settings.payroll_report_day_of_month = 31;
+    component = mount(AdminPayrollReport, { target });
+    await settle();
+
+    target.querySelector('input[type="checkbox"]').click();
+    await settle();
+    clickButton(target, "Save");
+    await settle();
+
+    const body = savedReportBody();
+    expect(body.payroll_report_enabled).toBe(false);
+    expect(body.payroll_report_recipients).toBeUndefined();
+    expect(body.payroll_report_day_of_month).toBeUndefined();
+  });
+
+  it("refuses an unusable send day instead of saving another one", async () => {
+    // Anything that was no number used to be saved as the 5th.
+    component = mount(AdminPayrollReport, { target });
+    await settle();
+
+    const day = target.querySelector("#payroll-day");
+    for (const unusable of ["", "0", "29"]) {
+      toastMock.mockClear();
+      day.value = unusable;
+      day.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      clickButton(target, "Save");
+      await settle();
+
+      expect(toastMock, `"${unusable}"`).toHaveBeenCalledWith(
+        "Send day (1-28): enter a whole number from 1 to 28.",
+        "error",
+      );
+    }
+    expect(apiMock.mock.calls.some(([, opts]) => opts?.method === "PUT")).toBe(
+      false,
+    );
+  });
+
+  it("cannot be saved when the stored settings did not load", async () => {
+    apiMock.mockRejectedValueOnce(new Error("Error"));
+    component = mount(AdminPayrollReport, { target });
+    await settle();
+
+    expect(buttonStartingWith("Save").disabled).toBe(true);
+    expect(toastMock).toHaveBeenCalledWith("Error", "error");
   });
 
   it("refuses to enable the report before email is set up", async () => {
